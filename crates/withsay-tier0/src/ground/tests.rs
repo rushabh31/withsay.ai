@@ -552,9 +552,24 @@ fn g10_refusals() {
     assert_eq!(one("There were 5 open incidents.", &ragged), Absent);
     let planned = TABLES.replace("Open incidents\n", "Open incidents we expect\n");
     assert_eq!(one("There were 5 open incidents.", &planned), Absent);
-    // A caption of verbs alone names nothing to count.
-    let verbs = "Hired\n| Name |\n|---|\n| A |\n| B |";
-    assert_eq!(one("We hired 5 people.", verbs), Absent);
+    // A caption of verbs alone names nothing to count ("we" is not a word of it).
+    for verbs in [
+        "Hired\n| Hired |\n|---|\n| A |\n| B |",
+        "We hired\n| Hired |\n|---|\n| A |\n| B |",
+    ] {
+        assert_eq!(one("We hired 5 people.", verbs), Absent);
+    }
+    // A row is one of the captioned thing only when the first column names it and no column counts several.
+    let grouped = "Open incidents\n| Team | Open |\n|---|---|\n| Auth | 5 |\n| Search | 4 |\n| Payments | 3 |";
+    assert_eq!(one("There were 12 open incidents.", grouped), Absent);
+    assert_eq!(one("There were 3 open incidents.", grouped), Absent);
+    let counted = TABLES.replace("| Severity |", "| Count |");
+    assert_eq!(one("There were 3 open incidents.", &counted), Absent);
+    // Section rows and elided rows are not rows of the thing.
+    let sections = TABLES.replace("| Slow search | Search | Low |", "| **EU** |  |  |");
+    assert_eq!(one("There were 2 open incidents.", &sections), Absent);
+    let elided = TABLES.replace("| Slow search | Search | Low |", "| … | … | … |");
+    assert_eq!(one("There were 2 open incidents.", &elided), Absent);
     // The claimed number stated anywhere blocks the contradiction (as row 6).
     let cell = TABLES.replace("| Low |", "| 5 |");
     assert_eq!(one("There were 5 open incidents.", &cell), Absent);
@@ -718,9 +733,9 @@ proptest! {
     #[test]
     fn stating_the_count_never_contradicts(rows in prop::collection::vec(prop::sample::select(vec!["Login", "Search", "Billing", "Total", "", "Grand total"]), 0..8),
                                            n in 2u32..10, q in prop::sample::select(vec!["", "at least ", "over ", "about "])) {
-        let mut table = String::from("Open incidents\n| Incident | Count |\n|---|---|\n");
+        let mut table = String::from("Open incidents\n| Incident | Team |\n|---|---|\n");
         for r in &rows {
-            table.push_str(&format!("| {r} | 1 |\n"));
+            table.push_str(&format!("| {r} | Auth |\n"));
         }
         let claim = format!("There were {q}{n} open incidents.");
         let row = format!("{table}| Other | {n} |\n");

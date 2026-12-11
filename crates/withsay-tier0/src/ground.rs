@@ -520,6 +520,20 @@ const NEUTRAL: &[&str] = &[
     "appear",
     "appeared",
 ];
+/// Header words of a column that counts several of a row's thing.
+const COUNTISH: &[&str] = &[
+    "count",
+    "counts",
+    "qty",
+    "quantity",
+    "quantities",
+    "number",
+    "numbers",
+    "num",
+    "amount",
+    "occurrences",
+    "instances",
+];
 const AGGREGATE: &[&str] = &[
     "total",
     "totals",
@@ -578,11 +592,21 @@ fn find_tables(text: &str, src: u32, first_sent: &[u32]) -> Vec<Table> {
             _ => header[0].clone(),
         };
         let cap = clause(&caption, true);
-        let body = &lines[i + 2..end];
+        let stems_of = |t: &str| clause(t, true).map(|c| c.anchor).unwrap_or_default();
+        // One row is one of the captioned thing only when the first column names it ("Open incidents" over
+        // "Incident", not over "Team"), and no column counts several of it ("Count", "Qty", "#").
+        let first_col = stems_of(&header[0]);
+        let mut ok = cap.as_ref().is_some_and(|c| {
+            !c.hedged && !first_col.is_empty() && first_col.iter().all(|w| c.anchor.contains(w))
+        }) && cells(lines[i + 1]).len() == header.len()
+            && !header.iter().any(|h| {
+                h == "#"
+                    || quote_norm(h)
+                        .split(' ')
+                        .any(|w| COUNTISH.contains(&w) || AGGREGATE.contains(&w))
+            });
         let mut n = 0u32;
-        let mut ok =
-            cap.as_ref().is_some_and(|c| !c.hedged) && cells(lines[i + 1]).len() == header.len();
-        for l in body {
+        for l in &lines[i + 2..end] {
             let cs = cells(l);
             if cs.iter().all(String::is_empty) {
                 continue;
@@ -591,19 +615,21 @@ fn find_tables(text: &str, src: u32, first_sent: &[u32]) -> Vec<Table> {
             if matches!(first.as_str(), "total" | "sum" | "subtotal" | "all") {
                 continue;
             }
-            // A ragged row, a continuation row, a second separator or an aggregate row the rule does not know.
+            // A ragged row, a continuation or section row ("| **EU** | |"), an elided one ("| … |"), a second
+            // separator or an aggregate row the rule does not know.
             ok &= cs.len() == header.len()
-                && !cs[0].is_empty()
+                && cs[0].chars().any(char::is_alphanumeric)
+                && (cs.len() == 1 || cs[1..].iter().any(|c| !c.is_empty()))
                 && !sep(l)
                 && !cs
                     .iter()
                     .any(|c| quote_norm(c).split(' ').any(|w| AGGREGATE.contains(&w)));
             n += 1;
         }
+        let (stems, vals) = cap.map(|c| (c.anchor, c.vals)).unwrap_or_default();
         let noun = quote_norm(&caption)
             .split(' ')
-            .any(|w| w.len() >= 2 && !w.ends_with("ed") && !w.ends_with("ing"));
-        let (stems, vals) = cap.map(|c| (c.anchor, c.vals)).unwrap_or_default();
+            .any(|w| stems.contains(&stem(w)) && !w.ends_with("ed") && !w.ends_with("ing"));
         out.push(Table {
             src,
             sent: first_sent[i],
@@ -665,18 +691,13 @@ fn rows(c: &GroundClaim, ix: &Index) -> Option<Decided> {
     })
 }
 
-/// Mismatched positions of two equal-length word windows, stopping past `max`.
-fn subs<'a>(a: &[&'a str], b: &[&'a str], max: usize) -> Vec<(&'a str, &'a str)> {
-    let mut out = Vec::new();
-    for (x, y) in a.iter().zip(b) {
-        if x != y {
-            out.push((*x, *y));
-            if out.len() > max {
-                break;
-            }
-        }
-    }
-    out
+/// Mismatched positions of two equal-length word windows, counted up to `max + 1`.
+fn subs(a: &[&str], b: &[&str], max: usize) -> usize {
+    a.iter()
+        .zip(b)
+        .filter(|(x, y)| x != y)
+        .take(max + 1)
+        .count()
 }
 
 fn edits(a: &str, b: &str) -> usize {
@@ -708,7 +729,7 @@ fn misquote(c: &GroundClaim, ix: &Index) -> Option<(u32, u32)> {
     for (si, f) in ix.flat.iter().enumerate() {
         let w: Vec<&str> = f.split_whitespace().collect();
         for win in w.windows(q.len()) {
-            if subs(&q, win, 3).len() <= 3 {
+            if subs(&q, win, 3) <= 3 {
                 if near.is_some() {
                     return None;
                 }
@@ -722,10 +743,17 @@ fn misquote(c: &GroundClaim, ix: &Index) -> Option<(u32, u32)> {
     }
     let (ti, words, diff) = ix.sents[si].iter().enumerate().find_map(|(ti, s)| {
         let w: Vec<&str> = s.split(' ').collect();
-        w.windows(q.len()).find_map(|win| {
-            let d = subs(&q, win, 3);
-            (1..=2).contains(&d.len()).then(|| (ti, w.clone(), d))
-        })
+        w.windows(q.len())
+            .find(|win| (1..=2).contains(&subs(&q, win, 3)))
+            .map(|win| {
+                let d: Vec<(&str, &str)> = q
+                    .iter()
+                    .zip(win)
+                    .filter(|(x, y)| x != y)
+                    .map(|(x, y)| (*x, *y))
+                    .collect();
+                (ti, w.clone(), d)
+            })
     })?;
     let number = |w: &str| {
         w.chars().any(|ch| ch.is_ascii_digit()) || NUMBER_WORDS.iter().any(|(n, _)| *n == w)

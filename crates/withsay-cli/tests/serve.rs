@@ -1015,6 +1015,15 @@ fn trace_sources_end_to_end() {
             "the supplied source trace:get_report#0 gives 8%, not 12%".into()
         ))
     );
+    // A write's result may echo the agent's own words: it is never a source.
+    let echo = json!({"coverage": "full", "calls": [
+        {"seq": 0, "tool": "get_report", "result": "Revenue grew 8% to $4.2 million."},
+        {"seq": 1, "tool": "update_summary", "result": "Saved: Revenue grew 12%."},
+    ]});
+    assert_eq!(
+        one(&mut c, "Revenue grew 12%.", echo, true).unwrap().0,
+        "CONTRADICTED"
+    );
     // G6: the receipt names the trace source and marks where it came from, never its text.
     let log = statements(&p);
     assert!(log.contains(r#""from":"trace""#), "{log}");

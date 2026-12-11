@@ -41,7 +41,7 @@ A contradiction strikes text, so withsay only contradicts when the source is una
 - a value in another currency, a score or a range ("3-1", "5–10%") is never compared;
 - if the claimed value appears anywhere in the source, even for something else, the claim is not contradicted.
 
-A 106-case corpus runs in CI, many of them traps: a single false contradiction or false verification fails the build. It currently catches 22 of its 41 real contradictions; the rest come back UNVERIFIABLE.
+A 109-case corpus runs in CI, many of them traps: a single false contradiction or false verification fails the build. It currently catches 22 of its 42 real contradictions; the rest come back UNVERIFIABLE.
 
 ## Tables
 
@@ -50,6 +50,8 @@ A count that no sentence states ("the table lists 4 open incidents") is checked 
 The count is checked only when exactly one table has a caption whose words are all in the claim, and every other word of the claim only says where the count is stated ("table", "lists", "shows", "recorded"). It is not checked when:
 
 - two tables could be meant;
+- the first column does not name what the caption names ("Open incidents" over a `Team` column: each row is a team), or a column counts ("Count", "Qty", "#");
+- a row is a section heading ("| **EU** | |") or elided ("| … |");
 - the count is approximate or open-ended ("about 5", "at least 3", "more than 3", "40+");
 - the claim names something the caption does not ("5 critical incidents" against "Open incidents", "incidents in 2025");
 - a row is ragged, or reads like a total the rule does not know ("Grand total", "Average");
@@ -76,7 +78,7 @@ result = client.witness(text=answer, trace=trace, trace_sources=True)
 const result = await client.witness({ text: answer, trace, traceSources: true });
 ```
 
-With `trace_sources`, every tool call in the trace that succeeded and returned a string becomes a source named `trace:<tool>#<n>` (`n` is the call's position in the trace), after your own sources and within the same limits. They can verify a value: the agent read it. They can contradict one only when the trace is complete (`coverage: "full"`, no call truncated or pending), because a partial trace cannot show that a value was never read. In the receipt these sources carry `"from": "trace"`.
+With `trace_sources`, every tool call in the trace that succeeded, is not a write and returned a string becomes a source named `trace:<tool>#<n>` (`n` is the call's position in the trace), after your own sources and within the same limits. They can verify a value: the agent read it. They can contradict one only when the trace is complete (`coverage: "full"`, no call truncated or pending), because a partial trace cannot show that a value was never read. In the receipt these sources carry `"from": "trace"`. A write's result is never a source, since it may only echo what the agent wrote.
 
 ## What VERIFIED means
 

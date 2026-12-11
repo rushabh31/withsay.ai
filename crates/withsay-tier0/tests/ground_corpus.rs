@@ -605,6 +605,25 @@ const CASES: &[Case] = &[
         // 2 rows, but 3 is in the table: perhaps the rows are kinds of incident.
         truth: &[("3", 'U')],
     },
+    Case {
+        name: "trap: a table of groups, not of the counted thing",
+        source: "Open incidents\n| Team | Open |\n|---|---|\n| Auth | 5 |\n| Search | 4 |\n| Payments | 3 |",
+        text: "There were 12 open incidents. There were 3 open incidents.",
+        // Three rows, but each row is a team: 12 is the total, 3 is the number of teams.
+        truth: &[("12", 'V'), ("3", 'C')],
+    },
+    Case {
+        name: "trap: section rows",
+        source: "Signed customers\n| Customer | Seats |\n|---|---|\n| **EU** | |\n| Acme | 400 |\n| **US** | |\n| Globex | 25 |",
+        text: "There were 2 signed customers.",
+        truth: &[("2", 'V')],
+    },
+    Case {
+        name: "trap: an elided table",
+        source: "Signed customers\n| Customer | Region |\n|---|---|\n| Acme | EU |\n| Globex | US |\n| … | … |",
+        text: "There were 2 signed customers. There were 3 signed customers.",
+        truth: &[("2", 'U'), ("3", 'U')],
+    },
     // ---- §17 G11: misquotes.
     Case {
         name: "press release misquoted",

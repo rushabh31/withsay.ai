@@ -169,6 +169,20 @@ fn mcp_sources_come_from_the_operator() {
     );
     assert_eq!(res["isError"], json!(true));
 
+    // Too many values to ground: the report is still witnessed, without grounding.
+    let many: Vec<String> = (1..=70).map(|i| format!("revenue grew {i}%")).collect();
+    let text = many.join("; ");
+    let claims = json!({"claims": [{"verb": "refunded", "object": "order", "id": "A-17", "tool": "refund_order", "text": text}]});
+    let (r, _) = session_with(
+        &env,
+        &p,
+        &["--write", "refund_order", "--source", "q3.txt=q3.txt"],
+        claims,
+    );
+    let v = &r[2]["result"]["structuredContent"]["verdicts"];
+    assert_eq!(v.as_array().map(Vec::len), Some(1), "{r:?}");
+    assert_eq!(v[0]["rule"], "matched");
+
     // Read once at start; a missing file, a bad pair or more than 16 is a usage error.
     let mcp = |extra: &[&str]| {
         let mut args = vec!["--root", ".", "mcp"];

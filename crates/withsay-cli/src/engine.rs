@@ -263,6 +263,7 @@ impl Engine {
         if trace.calls.len() > MAX_CALLS {
             return Err(bad(format!("params.trace.calls: more than {MAX_CALLS}")));
         }
+        let tools = p.tools.unwrap_or_default();
         // §17 G14: each string result of a trace call is a source, after the app's, within the same limits. Unless
         // the trace is complete, nothing truncated or pending, they may verify a value but never contradict one.
         let from_trace: Vec<(String, &str, bool)> = match (p.trace_sources && traced, &p.text) {
@@ -270,7 +271,12 @@ impl Engine {
                 .calls
                 .iter()
                 .enumerate()
-                .filter(|(_, c)| c.error.is_none() && !withsay_tier0::is_report(c))
+                // A write's result may echo what the agent wrote: it must not ground the agent's own claim.
+                .filter(|(_, c)| {
+                    c.error.is_none()
+                        && !withsay_tier0::is_report(c)
+                        && withsay_tier0::effect_of(c, &tools) != Effect::Write
+                })
                 .filter_map(|(i, c)| {
                     let name = format!("trace:{}#{i}", c.tool);
                     // The name is capped as an app source's is; the index stays at its end.
@@ -299,7 +305,6 @@ impl Engine {
         }
         let complete = trace.coverage == withsay_tier0::Coverage::Full
             && !trace.calls.iter().any(|c| c.truncated || c.pending);
-        let tools = p.tools.unwrap_or_default();
         let sha = trace_sha.clone().unwrap_or_default();
         let source = Source {
             harness,
@@ -927,7 +932,18 @@ pub fn mcp(
         if init.is_none() {
             return Err("not initialised".into());
         }
-        engine.witness(&params).map_err(|e| e.message)
+        // §17 G13: grounding the report's sentences must never cost the report its tier-0 check.
+        engine
+            .witness(&params)
+            .or_else(|e| match params.as_object() {
+                Some(o) if o.contains_key("sources") => {
+                    let mut plain = o.clone();
+                    plain.remove("sources");
+                    plain.remove("text");
+                    engine.witness(&Value::Object(plain)).map_err(|e| e.message)
+                }
+                _ => Err(e.message),
+            })
     };
     let res = withsay_mcp::run(&opts, std::io::stdin(), std::io::stdout(), &mut witness)
         .map_err(|e| Fail(exit::INTERNAL, format!("mcp: {e}")));

@@ -33,6 +33,7 @@ withsay init --harness none --root /abs/project
 | `--root <DIR>` | The ledger root where `withsay init --harness none` ran. Without an initialised ledger the proxy still forwards everything and answers `report_completion` with `withsay: not recorded (not initialised)`. |
 | `--write <TOOL>`, `--read <TOOL>` | Declare a tool's effect, whatever its annotations say. Repeatable. |
 | `--session <ID>` | The withsay session. Default: derived from the server's command line. |
+| `--source <NAME>=<PATH>` | A document to check the report's sentences (each claim's `text`) against; see [Checking against a source](/concepts/sources#through-the-mcp-proxy). Read once at start. Repeatable, at most 16. |
 | `--otel-file <PATH>`, `--otel-endpoint <URL>` | Export one span per check; see [OpenTelemetry GenAI](/frameworks/opentelemetry#export-verdicts-as-spans). |
 | `--` | Everything after it is the real server's command line. It is started directly, not through a shell. |
 
