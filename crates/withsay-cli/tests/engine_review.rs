@@ -56,6 +56,29 @@ fn review7_verified_withdraws_only_its_own_sessions_erratum() {
     assert_eq!(w(&mut c, refunded(), "tenant-b"), "VERIFIED");
     assert_eq!(active(&mut c, Some("tenant-b")).len(), 0);
     assert_eq!(active(&mut c, Some("tenant-a")).len(), 1);
+
+    // Same text active in two sessions, A's older: A's repeat cites A's erratum, and A's VERIFIED
+    // withdraws A's, not the newer one from C.
+    let erratum = |c: &mut Client, s: &str| {
+        c.ok("witness", json!({"trace": read_only(), "context": ctx(s)}))["verdicts"][0]["erratum_id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let a_id = active(&mut c, Some("tenant-a"))[0]["erratum_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let c_id = erratum(&mut c, "tenant-c");
+    assert_ne!(c_id, a_id);
+    assert_eq!(
+        erratum(&mut c, "tenant-a"),
+        a_id,
+        "a repeat cites its own session's erratum"
+    );
+    assert_eq!(w(&mut c, refunded(), "tenant-a"), "VERIFIED");
+    assert_eq!(active(&mut c, Some("tenant-a")).len(), 0);
+    assert_eq!(active(&mut c, Some("tenant-c")).len(), 1);
     drop(d);
     verify(&env, &p);
 }

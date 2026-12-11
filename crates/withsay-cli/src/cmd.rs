@@ -531,7 +531,11 @@ fn reprobe(
         if nv == Verdict::Verified {
             let active = wr
                 .index()
-                .active_erratum_for_text(claim.claim_type, &claim.text_sha256)
+                .active_erratum_for_text(
+                    claim.claim_type,
+                    &claim.text_sha256,
+                    claim.source.session.as_deref(),
+                )
                 .map_err(internal)?;
             if let Some(row) = active {
                 undo_strikes(paths, dir, &row.erratum.erratum_id);

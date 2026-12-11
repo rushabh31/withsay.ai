@@ -266,7 +266,7 @@ fn index_queries_and_rebuild() {
                 .unwrap(),
             i.erratum("E-0001").unwrap(),
             i.erratum_for_claim(&c.id).unwrap(),
-            i.active_erratum_for_text(ClaimType::GitPush, &c.text_sha256)
+            i.active_erratum_for_text(ClaimType::GitPush, &c.text_sha256, Some("sess-1"))
                 .unwrap(),
             i.active_errata().unwrap(),
         )

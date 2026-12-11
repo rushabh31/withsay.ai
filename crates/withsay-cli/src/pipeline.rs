@@ -232,7 +232,7 @@ pub fn record(
         let claim = &w.extracted.claim;
         let active = wr
             .index()
-            .active_erratum_for_text(claim.claim_type, &claim.text_sha256)
+            .active_erratum_for_text(claim.claim_type, &claim.text_sha256, session)
             .map_err(|e| miette!("{e}"))?;
         let a = wr
             .append(&ReceiptBody::Verdict {

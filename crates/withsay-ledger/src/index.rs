@@ -459,16 +459,19 @@ impl Index {
         &self,
         claim_type: ClaimType,
         text_sha256: &str,
+        session: Option<&str>,
     ) -> Result<Option<ErratumRow>, LedgerError> {
+        // The same text may be active in several sessions: the caller's own session wins (None
+        // matches claims without one), then the newest.
         Ok(self
             .conn
             .query_row(
                 &format!(
                     "{ECOLS} JOIN claim c ON c.id = e.claim_id
                      WHERE e.status = 'active' AND c.type = ?1 AND c.text_sha256 = ?2
-                     ORDER BY r.idx DESC, e.updated_idx DESC LIMIT 1"
+                     ORDER BY (c.session IS ?3) DESC, r.idx DESC, e.updated_idx DESC LIMIT 1"
                 ),
-                (claim_type.as_str(), text_sha256),
+                (claim_type.as_str(), text_sha256, session),
                 erratum_row,
             )
             .optional()?)
