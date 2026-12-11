@@ -22,7 +22,12 @@ impl Env {
 
     pub fn root(&self) -> PathBuf {
         // Canonical, so paths match what git and the binary report (macOS /var → /private/var).
-        self.tmp.path().canonicalize().unwrap()
+        let p = self.tmp.path().canonicalize().unwrap();
+        // Windows canonical paths are verbatim (`\\?\C:\…`); git cannot read config files through them.
+        match p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+            Some(s) => PathBuf::from(s),
+            None => p,
+        }
     }
 
     pub fn home(&self) -> PathBuf {
@@ -52,6 +57,10 @@ impl Env {
             .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
             .env("GIT_COMMITTER_NAME", "t")
             .env("GIT_COMMITTER_EMAIL", "t@example.invalid");
+        // Windows processes (git included) need SYSTEMROOT to start their networking and crypto.
+        if let Some(v) = std::env::var_os("SYSTEMROOT") {
+            c.env("SYSTEMROOT", v);
+        }
     }
 
     pub fn git(&self, dir: &Path, args: &[&str]) -> String {

@@ -34,6 +34,14 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
+      # The test re-run probe sandboxes with bubblewrap. Ubuntu 24.04's AppArmor blocks the unprivileged user
+      # namespaces it needs; allow them, install it if missing, and prove it runs before the tests rely on it.
+      - name: Bubblewrap
+        if: runner.os == 'Linux'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          command -v bwrap || (sudo apt-get update -q && sudo apt-get install -y -q bubblewrap)
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all true
       - name: Tests
         run: cargo nextest run --workspace
       - name: Doc tests

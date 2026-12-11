@@ -1,4 +1,5 @@
 //! v0.4 review regressions for `engine::witness` through a real daemon (findings 7 and 10). Temp env only.
+#![cfg(unix)] // the daemon helper speaks over a Unix socket
 
 mod common;
 
