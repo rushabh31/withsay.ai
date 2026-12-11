@@ -1,0 +1,780 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Withsay.ai website mockup</title>
+<meta name="claude:search" content="A clickable mockup of withsay.ai, the site for an open claim ledger that checks what AI agents say they did against the real world and strikes false claims on the record. Seven pages: home with a live receipt that witnesses four sample claims, a step-by-step interactive walkthrough of one claim being witnessed, traced and struck, an examples page with a live claim reader, a policy switchboard and three usage scenarios, product, the laundered completions study, pricing and a public receipt page with an in-browser hash check. Styled as a duplicate receipt book with tear-off stubs, heavy gothic type, carbon blue and a vermilion strike, light and dark.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@300;400;500;700;800&family=Sometype+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* Plan: the receipt book as a site. Stub and leaf joined by a perforation. Ink is what was said, carbon blue is what the world shows, vermilion is a strike, yellow is "cannot tell". Motion moves things into place; text is never faded or hidden. */
+:root{--paper:#F5F5F0;--sheet:#FCFCF8;--ink:#15171A;--rule:#C9CCC4;--mute:#565B63;--blue:#23408E;--verm:#D7381E;--verm-t:#B42C15;--yel:#EFE3A6;--on-yel:#15171A;--sans:"Libre Franklin","Franklin Gothic Medium","Helvetica Neue",Arial,sans-serif;--mono:"Sometype Mono","SFMono-Regular",Menlo,Consolas,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--paper:#101214;--sheet:#171A1D;--ink:#E8E8E2;--rule:#3A3D42;--mute:#A3A8AF;--blue:#8FA9F5;--verm:#FF5A3C;--verm-t:#FF7C64;--yel:#E6CF6A}}
+:root[data-theme="dark"]{color-scheme:dark;--paper:#101214;--sheet:#171A1D;--ink:#E8E8E2;--rule:#3A3D42;--mute:#A3A8AF;--blue:#8FA9F5;--verm:#FF5A3C;--verm-t:#FF7C64;--yel:#E6CF6A}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:400 17px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
+.wrap{max-width:1180px;margin:0 auto;padding:0 clamp(18px,4vw,44px)}
+h1,h2,h3,p,dl,dd{margin:0}
+h1,h2{font-family:var(--sans);font-weight:800;letter-spacing:-.035em;text-wrap:balance}
+h2{font-size:clamp(2rem,5vw,3.3rem);line-height:1;max-width:17ch}
+h3{font:700 1.2rem/1.2 var(--sans);letter-spacing:-.01em}
+p{max-width:60ch}
+.lead{font-size:1.2rem;line-height:1.42;max-width:46ch}
+.f{font:400 .78rem/1.5 var(--mono);color:var(--mute)}
+.fl{font:500 .74rem/1.4 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--mute)}
+.c{font-family:var(--mono);font-size:.8rem}
+a{color:inherit;text-underline-offset:3px}
+s{text-decoration-color:var(--verm);text-decoration-thickness:.09em}
+button,.btn{font:700 .78rem var(--mono);letter-spacing:.05em;text-transform:uppercase;color:var(--ink);background:var(--sheet);border:2px solid var(--ink);border-radius:0;padding:12px 16px;cursor:pointer;text-decoration:none;display:inline-block;transition:background-color .14s,color .14s,transform .14s}
+button:hover,.btn:hover{background:var(--ink);color:var(--paper)}
+.btn.p{background:var(--ink);color:var(--paper)}
+.btn.p:hover{background:var(--blue);border-color:var(--blue);color:var(--paper)}
+button:disabled{color:var(--mute);border-color:var(--rule);background:var(--paper);cursor:not-allowed}
+button:active,.btn:active{transform:translateY(1px)}
+:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+.wm{font:300 1em/1 var(--sans);letter-spacing:-.045em;white-space:nowrap;display:inline-flex;align-items:baseline;text-decoration:none;color:var(--ink)}
+.wm b{font-weight:800;position:relative;letter-spacing:-.055em}
+.wm b::after{content:"";position:absolute;left:-.05em;right:-.06em;top:.53em;height:.09em;min-height:2px;background:var(--verm);transform:rotate(-4deg);transform-origin:left}
+.wm i{font:inherit;font-style:normal;color:inherit;margin:0}
+.stamp{display:inline-block;white-space:nowrap;font:700 .74rem/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;padding:6px 8px;border:2px solid currentColor}
+.stamp.v{color:var(--blue)}.stamp.c{color:var(--verm-t)}.stamp.u{background:var(--yel);color:var(--on-yel);border-color:var(--on-yel)}.stamp.s{color:var(--mute)}
+.js .view{display:none}.js .view.on{display:block}
+@keyframes up{from{transform:translateY(22px)}}
+@keyframes draw{from{transform:rotate(-4deg) scaleX(0)}}
+@keyframes land{from{transform:rotate(-3deg) scale(1.6)}to{transform:rotate(-3deg) scale(1)}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}.js .leaf.rv::before,.js .leaf.rv .page>*{transform:none!important}}
+.wm .sym{width:1.15em;height:1.15em;align-self:center;margin-right:.28em;flex:none}
+.sym .sk,.sym .mw{stroke-dasharray:1;stroke-dashoffset:0}
+.js .sym .mw{animation:mvs .55s .2s cubic-bezier(.5,0,.3,1) both}
+.js .sym .sk{animation:mvs .22s .85s ease-out both}
+@keyframes mvd{from{transform:translateY(-7px)}}
+@keyframes mvs{from{stroke-dashoffset:1}}
+/* walkthrough */
+.dm{border:2px solid var(--ink);background:var(--sheet);margin-bottom:clamp(40px,6vw,80px)}
+.dmh{display:flex;flex-wrap:wrap;gap:12px 18px;align-items:center;justify-content:space-between;padding:14px clamp(14px,2.4vw,22px);border-bottom:2px solid var(--ink)}
+.seg{display:flex}
+.seg button{margin-right:-2px;padding:10px 12px;text-transform:none;letter-spacing:0;font-weight:500;background:var(--paper)}
+.seg button[aria-pressed="true"],.seg button:hover{background:var(--ink);color:var(--paper)}
+.stp{display:grid;grid-template-columns:repeat(6,1fr);border-bottom:2px dashed var(--rule)}
+.stp button{border:0;border-right:1px solid var(--rule);background:none;padding:12px 8px 10px;display:grid;gap:4px;justify-items:start;text-align:left;text-transform:none;letter-spacing:0;font:500 .8rem/1.2 var(--mono);color:var(--mute);position:relative}
+.stp button:last-child{border-right:0}
+.stp button b{font:800 1.25rem/1 var(--sans);color:var(--ink)}
+.stp button::after{content:"";position:absolute;left:0;right:0;bottom:-2px;height:4px;background:var(--ink);transform:scaleX(0);transform-origin:left;transition:transform .25s cubic-bezier(.6,0,.2,1)}
+.stp button.done::after{transform:scaleX(1)}
+.stp button[aria-current="step"]{color:var(--ink);background:var(--paper)}
+.stp button:hover{background:var(--paper);color:var(--ink)}
+.dmn{display:grid;gap:8px;padding:16px clamp(14px,2.4vw,22px);border-bottom:1px solid var(--rule);min-height:8.2em;align-content:start}
+.dmn h2{font-size:clamp(1.3rem,3vw,1.8rem);max-width:none;letter-spacing:-.02em;line-height:1.1}
+.dmn code{font:400 .8rem/1.5 var(--mono);color:var(--blue)}
+.dmg{display:grid;grid-template-columns:1fr 1fr}
+.dmg>div{padding:16px clamp(14px,2.4vw,22px) 20px;display:grid;gap:10px;align-content:start;min-width:0}
+.dmg .wd{border-left:2px dashed var(--rule)}
+.dmg .rd{grid-column:1/-1;border-top:2px solid var(--ink)}
+.msg{font-size:.96rem;padding:10px 12px;border:1px solid var(--rule);background:var(--paper)}
+.msg .fl{display:block;margin-bottom:2px}
+.chipr{display:flex;flex-wrap:wrap;gap:8px}
+.chip{font:500 .78rem/1 var(--mono);border:2px solid var(--ink);padding:7px 8px;display:inline-flex;gap:8px;align-items:center;background:var(--sheet)}
+.chip[hidden]{display:none}
+.chip em{font-style:normal;font-weight:700;letter-spacing:.06em;text-transform:uppercase;font-size:.7rem;color:var(--mute)}
+.chip.c em{color:var(--verm-t)}.chip.v em{color:var(--blue)}
+.wr{display:flex;gap:8px;align-items:baseline;font:400 .8rem/1.6 var(--mono)}
+.wr i{flex:1;border-bottom:1px dotted var(--mute);transform:translateY(-4px);min-width:10px}
+.wr span:last-child{text-align:right}
+.fg{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+.fc{border:2px solid var(--ink);background:var(--paper);font:400 .8rem/1.6 var(--mono);min-width:0}
+.fc .t{display:flex;justify-content:space-between;gap:10px;padding:7px 10px;border-bottom:1px solid var(--rule);color:var(--mute)}
+.fc .t b{font-weight:700;color:var(--blue);letter-spacing:.04em;text-transform:uppercase;font-size:.7rem;white-space:nowrap}
+.fc .b{padding:10px;display:grid;gap:6px}
+.fc .ln{position:relative;justify-self:start;font-family:var(--sans);font-size:.93rem}
+.fc .ln::after{content:"";position:absolute;left:-2px;right:-2px;top:54%;height:2px;background:var(--verm);transform:scaleX(0);transform-origin:left;transition:transform .28s ease-out}
+.fc.struck .ln::after{transform:scaleX(1)}
+.fc.found{border-color:var(--blue)}
+.fc .er{background:var(--yel);color:var(--on-yel);padding:6px 8px}
+.fc.ctx{grid-column:1/-1;border-style:dashed}
+.new{animation:up .25s ease-out both}
+.dmf{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:14px clamp(14px,2.4vw,22px);border-top:2px solid var(--ink)}
+.dmf input[type=range]{flex:1 1 160px;accent-color:var(--ink);height:28px;min-width:120px}
+@media (max-width:760px){.dmg{grid-template-columns:1fr}.dmg .wd{border-left:0;border-top:2px dashed var(--rule)}.fg{grid-template-columns:1fr}.stp{grid-template-columns:repeat(3,1fr)}.stp button:nth-child(3){border-right:0}.stp button:nth-child(-n+3){border-bottom:1px solid var(--rule)}.stp button span{display:none}}
+/* examples */
+.ex{border:2px solid var(--ink);background:var(--sheet)}
+.ex .hd{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between;padding:12px clamp(14px,2.4vw,22px);border-bottom:2px solid var(--ink)}
+.ex .bd{padding:16px clamp(14px,2.4vw,22px) 20px;display:grid;gap:14px}
+.ex textarea{width:100%;min-height:128px;resize:vertical;font:400 1rem/1.5 var(--sans);color:var(--ink);background:var(--paper);border:2px solid var(--ink);border-radius:0;padding:12px 14px}
+.pre{display:flex;flex-wrap:wrap;gap:8px}
+.pre button{padding:8px 10px;text-transform:none;letter-spacing:0;font-weight:500}
+.cl{display:grid;gap:0}
+.cl>div{display:grid;grid-template-columns:minmax(0,1.4fr) auto minmax(0,1.3fr);gap:8px 16px;padding:11px 0;border-top:1px solid var(--rule);align-items:baseline}
+.cl>div:last-child{border-bottom:1px solid var(--rule)}
+.cl q{font-weight:500}
+.cl .ty{font:700 .76rem var(--mono);border:2px solid var(--ink);padding:4px 7px;white-space:nowrap;justify-self:start}
+.cl .ty.n{background:var(--yel);color:var(--on-yel);border-color:var(--on-yel)}
+.cl .pb{font:400 .8rem/1.5 var(--mono);color:var(--blue)}
+@media (max-width:700px){.cl>div{grid-template-columns:1fr}}
+.pol{display:grid;grid-template-columns:1fr 1fr;gap:0}
+.pol>div{padding:18px clamp(16px,2.4vw,22px) 22px;display:grid;gap:12px;align-content:start;min-width:0}
+.pol>div+div{border-left:2px dashed var(--rule)}
+.pol label{display:flex;gap:10px;align-items:center;font-size:.95rem}
+.pol input[type=checkbox]{width:20px;height:20px;accent-color:var(--ink)}
+.pol pre{white-space:pre-wrap;word-break:break-word;font-size:.78rem}
+.pol .seg{flex-wrap:wrap}
+@media (max-width:760px){.pol{grid-template-columns:1fr}.pol>div+div{border-left:0;border-top:2px dashed var(--rule)}}
+.uc pre{min-height:15.5em;white-space:pre-wrap;word-break:break-word}
+.uc pre span.l{display:block}
+.uc pre span.l.new{animation:up .22s ease-out both}
+.uc .seg{flex-wrap:wrap}
+/* verify */
+.vf{border:2px solid var(--ink);background:var(--sheet);display:grid;gap:12px;padding:16px}
+.vf pre{background:var(--paper);color:var(--ink);border:1px solid var(--rule);white-space:pre-wrap;word-break:break-all;padding:12px;font-size:.76rem;line-height:1.6}
+.vf mark{background:none;color:var(--verm-t);font-weight:700;text-decoration:underline;text-decoration-thickness:2px}
+.vf .bt{display:flex;flex-wrap:wrap;gap:10px}
+</style>
+</head>
+<body>
+<style>
+.note{background:var(--ink);color:var(--paper);font:400 .78rem/1.5 var(--mono);padding:9px 0}
+.nav{display:flex;align-items:center;justify-content:space-between;gap:12px 24px;flex-wrap:wrap;padding:16px 0;border-bottom:2px solid var(--ink)}
+.nav .wm{font-size:1.9rem}
+.js .nav .wm b::after{animation:draw .45s .25s cubic-bezier(.6,0,.2,1) both}
+.nav nav{display:flex;gap:4px 22px;flex-wrap:wrap}
+.nav nav a{font:500 .76rem var(--mono);letter-spacing:.06em;text-transform:uppercase;text-decoration:none;color:var(--mute);padding:8px 0;border-bottom:2px solid transparent}
+.nav nav a:hover,.nav nav a.on{color:var(--ink);border-bottom-color:var(--ink)}
+</style>
+<div class="note"><div class="wrap">Mockup of withsay.ai. The name and the domain are not cleared: no trademark, registrar or package check has been run. Receipts, figures and customers shown are specimens.</div></div>
+<div class="wrap">
+  <header class="nav">
+    <a class="wm" href="#home" aria-label="withsay.ai, home"><svg class="sym" viewBox="0 0 64 64" aria-hidden="true"><path class="mw" d="M5 15 14 46 23 23 32 46 41 15" fill="none" stroke="currentColor" stroke-width="8" stroke-linejoin="miter" stroke-miterlimit="2" pathLength="1"/><path class="sk" d="M45.5 60 59.5 4" stroke="var(--verm)" stroke-width="6.5" pathLength="1"/></svg>with<b>say</b><i>.ai</i></a>
+    <nav aria-label="Site"><a href="#home">Home</a><a href="#demo">Try it</a><a href="#examples">Examples</a><a href="#product">Product</a><a href="#study">Study</a><a href="#pricing">Pricing</a><a href="#receipt">A receipt</a></nav>
+    <a class="btn" href="#pricing">Book a claim audit</a>
+  </header>
+</div>
+
+<main>
+<style>
+.hero{display:grid;grid-template-columns:minmax(0,6fr) minmax(0,5fr);gap:clamp(24px,5vw,64px);padding:clamp(30px,6vw,76px) 0 clamp(40px,6vw,80px);align-items:start}
+.hero .l{display:grid;gap:22px;align-content:start}
+.hero h1{font-size:clamp(2.9rem,7.4vw,6rem);line-height:.94;letter-spacing:-.045em}
+.hero h1 em{font-style:normal;position:relative;white-space:nowrap}
+.hero h1 em::after{content:"";position:absolute;left:-.02em;right:-.02em;top:.56em;height:.07em;background:var(--verm);transform-origin:left}
+.js .view.on .hero h1 em::after{animation:draw .5s .7s cubic-bezier(.6,0,.2,1) both}
+.js .view.on .hero .l>*{animation:up .5s cubic-bezier(.2,.7,.2,1) both}
+.js .view.on .hero .l>*:nth-child(2){animation-delay:.06s}.js .view.on .hero .l>*:nth-child(3){animation-delay:.12s}.js .view.on .hero .l>*:nth-child(4){animation-delay:.18s}.js .view.on .hero .l>*:nth-child(5){animation-delay:.24s}
+.js .view.on .hero .r{animation:up .6s .2s cubic-bezier(.2,.7,.2,1) both}
+.cta{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+.inst{display:flex;border:2px solid var(--ink);background:var(--sheet);max-width:max-content}
+.inst code{font:400 .82rem var(--mono);padding:12px 14px}
+.inst button{border:0;border-left:2px solid var(--ink)}
+.tabs{display:flex;flex-wrap:wrap;gap:0;margin-bottom:-2px;position:relative}
+.tabs button{border-bottom:0;margin-right:-2px;padding:10px 12px;font-weight:500;text-transform:none;letter-spacing:0;background:var(--paper)}
+.tabs button[aria-pressed="true"],.tabs button:hover{background:var(--ink);color:var(--paper)}
+.rc{background:var(--sheet);border:2px solid var(--ink);padding:18px 18px 16px;font:400 .82rem/1.6 var(--mono)}
+.rc .h{display:flex;justify-content:space-between;gap:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding-bottom:10px;border-bottom:1px solid var(--rule)}
+.rc .q{font:500 1.12rem/1.35 var(--sans);padding:16px 0 6px;min-height:3.6em}
+.rc .q span{position:relative}
+.rc .q span::after{content:"";position:absolute;left:-2px;top:54%;height:.11em;min-height:2px;width:calc(100% + 4px);background:var(--verm);transform:scaleX(0);transform-origin:left}
+.rc.struck .q span::after{transform:scaleX(1)}
+.rc.anim.struck .q span::after{transition:transform .24s ease-out}
+.rc .scan{height:3px;background:var(--blue);transform:scaleX(0);transform-origin:left;margin-bottom:8px}
+.rc.anim.scanning .scan{transform:scaleX(1);transition:transform .45s linear}
+.rc .r{display:flex;gap:8px;align-items:baseline;padding:3px 0;min-height:1.9em}
+.rc .r i{flex:1;border-bottom:1px dotted var(--mute);transform:translateY(-4px);min-width:12px}
+.rc .r span:last-child{text-align:right}
+.rc .r.new span:last-child{animation:up .18s ease-out both}
+.bl{color:var(--blue)}.vm{color:var(--verm-t)}.yl{background:var(--yel);color:var(--on-yel);padding:2px 8px}
+.rc .ft{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:12px;padding-top:12px;border-top:1px solid var(--rule);min-height:54px}
+.rc .ft .stamp{transform:rotate(-3deg)}
+.rc.anim .ft .stamp.in{animation:land .14s cubic-bezier(.3,1.5,.6,1) both}
+.slip{background:var(--yel);color:var(--on-yel);font:400 .82rem/1.5 var(--mono);padding:12px 16px;border:2px solid var(--on-yel);border-top:0;min-height:3.2em}
+.slip.in{animation:up .2s ease-out both}
+.slip.none{background:var(--sheet);color:var(--blue);border-color:var(--ink)}
+@media (max-width:900px){.hero{grid-template-columns:1fr}}
+
+.leaf{display:grid;grid-template-columns:minmax(150px,214px) 1fr;position:relative}
+.leaf::before{content:"";position:absolute;top:0;left:0;right:0;border-top:2px solid var(--ink);transform-origin:left}
+.js .leaf.rv::before{transform:scaleX(0);transition:transform .8s cubic-bezier(.6,0,.2,1)}
+.js .leaf.rv.in::before{transform:scaleX(1)}
+.js .leaf.rv .page>*{transform:translateY(22px);transition:transform .55s cubic-bezier(.2,.7,.2,1)}
+.js .leaf.rv .page>*:nth-child(2){transition-delay:.06s}.js .leaf.rv .page>*:nth-child(3){transition-delay:.12s}.js .leaf.rv .page>*:nth-child(4){transition-delay:.18s}
+.js .leaf.rv.in .page>*{transform:none}
+.stub{padding:26px 22px 30px 0;border-right:2px dashed var(--rule);display:flex;flex-direction:column;gap:14px}
+.stub .no{font:500 .8rem var(--mono);letter-spacing:.06em}
+.stub .big{font:800 1.6rem/1.05 var(--sans);letter-spacing:-.03em}
+.stub .v{font:400 .82rem/1.45 var(--mono)}
+.page{padding:26px 0 clamp(48px,7vw,88px) clamp(20px,3.4vw,40px);display:grid;gap:24px;align-content:start;min-width:0}
+@media (max-width:820px){.leaf{grid-template-columns:1fr}.stub{border-right:0;border-bottom:2px dashed var(--rule);padding:18px 0;flex-direction:row;flex-wrap:wrap;gap:6px 18px;align-items:baseline}.stub .big{font-size:1.15rem}.page{padding-left:0}}
+.rows>div{display:grid;grid-template-columns:minmax(120px,180px) 1fr;gap:6px 22px;padding:14px 0;border-top:1px solid var(--rule)}
+.rows>div:last-child{border-bottom:1px solid var(--rule)}
+@media (max-width:620px){.rows>div{grid-template-columns:1fr}}
+.three{display:grid;grid-template-columns:repeat(3,1fr);border-top:2px solid var(--ink)}
+.three>div{padding:20px 22px 24px 0;display:grid;gap:10px;align-content:start}
+.three>div+div{border-left:2px dashed var(--rule);padding-left:22px}
+.three b{font:800 clamp(1.7rem,3.4vw,2.6rem)/1 var(--sans);letter-spacing:-.035em;font-variant-numeric:tabular-nums}
+.three p{font-size:.95rem}
+@media (max-width:760px){.three{grid-template-columns:1fr}.three>div+div{border-left:0;padding-left:0;border-top:2px dashed var(--rule)}}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+@media (max-width:760px){.two{grid-template-columns:1fr}}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:.92rem;min-width:600px}
+th,td{text-align:left;padding:13px 18px 13px 0;border-top:1px solid var(--rule);vertical-align:top}
+th{font:500 .72rem var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--mute);border-top:2px solid var(--ink)}
+pre{margin:0;background:#15171A;color:#E4E5DF;padding:clamp(16px,2.4vw,24px);overflow-x:auto;font:400 .8rem/1.75 var(--mono)}
+pre .d{color:#8F959D}pre .bl{color:#8FA9F5}pre .vm{color:#FF7C64}pre .yy{color:#E6CF6A}
+.file{border:2px solid var(--ink);background:var(--sheet);font:400 .84rem/1.8 var(--mono)}
+.file .t{padding:9px 14px;border-bottom:1px solid var(--rule);display:flex;justify-content:space-between;gap:12px;color:var(--mute)}
+.file .b{padding:12px 14px;overflow-x:auto}
+.file .e{display:block;background:var(--yel);color:var(--on-yel);padding:8px 12px;margin:4px 0}
+.chips{display:flex;flex-wrap:wrap;border:2px solid var(--ink)}
+.chips span{flex:1 1 140px;padding:16px;text-align:center;font:500 .82rem var(--mono);border-right:1px solid var(--rule);border-bottom:1px solid var(--rule);margin:0 -1px -1px 0;transition:background-color .14s,color .14s}
+.chips span:hover{background:var(--ink);color:var(--paper)}
+.band{background:var(--ink);color:var(--paper)}
+.band{--mute:#A3A8AF;--blue:#8FA9F5}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .band{--mute:#565B63;--blue:#23408E}}
+:root[data-theme="dark"] .band{--mute:#565B63;--blue:#23408E}
+.band .btn{background:var(--paper);color:var(--ink);border-color:var(--paper)}
+.band .btn:hover{background:var(--ink);border-color:var(--paper);color:var(--paper)}
+.ph{padding:clamp(34px,6vw,72px) 0 clamp(28px,4vw,48px);display:grid;gap:18px}
+.ph h1{font-size:clamp(2.5rem,6.4vw,4.8rem);line-height:.96;max-width:15ch}
+.js .view.on .ph>*{animation:up .5s cubic-bezier(.2,.7,.2,1) both}
+.js .view.on .ph>*:nth-child(2){animation-delay:.07s}
+</style>
+
+<!-- HOME -->
+<div class="view on" id="home">
+<div class="wrap">
+  <section class="hero">
+    <div class="l">
+      <h1>Trust the world, not the <em>transcript</em>.</h1>
+      <p class="lead">Withsay checks what your agents say they did against the world. When a claim is false, it finds everywhere the claim was written down and strikes it on the record.</p>
+      <div class="cta"><a class="btn p" href="#study">Read the study</a><a class="btn" href="#demo">Follow one claim</a></div>
+      <div class="inst"><code id="inst">cargo install withsay &amp;&amp; withsay watch</code><button data-copy="inst">Copy</button></div>
+      <p class="f">Open source. One binary. Works beside Claude Code, Codex and OpenCode. Unverifiable means unverifiable: it never strikes what it cannot check.</p>
+    </div>
+    <div class="r">
+      <div class="tabs" role="group" aria-label="Sample claims">
+        <button data-s="push" aria-pressed="true">Pushed</button><button data-s="rows" aria-pressed="false">Migrated</button><button data-s="mail" aria-pressed="false">Emailed</button><button data-s="fix" aria-pressed="false">Fixed</button>
+      </div>
+      <div class="rc struck" id="rc">
+        <div class="h"><span id="rid">Receipt r_0142</span><span>2027-02-01 10:42Z</span></div>
+        <p class="q"><span id="rq">All tests pass and changes are pushed.</span></p>
+        <div class="scan"></div>
+        <div class="r"><span>claimed by</span><i></i><span id="rby">coder-2 · claude code</span></div>
+        <div class="r" id="r0"><span>git.remote</span><i></i><span class="vm">origin lacks 3f2a91c</span></div>
+        <div class="r" id="r1"><span>tests.rerun</span><i></i><span class="vm">41 pass · 2 skipped</span></div>
+        <div class="r" id="r2"><span>files.hash</span><i></i><span class="bl">src/auth.rs matches</span></div>
+        <div class="ft"><span>ed25519 · signed</span><span id="rst"><span class="stamp c">Contradicted</span></span></div>
+      </div>
+      <div class="slip" id="slip">ERRATUM · Push rejected; 2 tests skipped. Struck in 4 places. The claim stays readable.</div>
+      <p class="f" style="margin-top:10px">Fig. 1 · Four sample claims, four verdicts. Choose one to watch it witnessed.</p>
+    </div>
+  </section>
+
+  <section class="leaf">
+    <aside class="stub"><span class="no">01</span><span class="big">The problem</span><span class="v">45% → 28%</span></aside>
+    <div class="page">
+      <h2>A false "done" does its damage later.</h2>
+      <p class="lead">People now read the report, not the work. When the report is wrong and gets saved to memory, the next agent builds on it.</p>
+      <div class="three">
+        <div><b>28%</b><p>Whole-task success on AppWorld when an agent inherited a success receipt for a write that never took effect, down from 45%. Salesforce AI Research preprint, 2026.</p></div>
+        <div><b>66%</b><p>Recovery on AgentCE-Bench when a truthful note sat beside the preserved error, up from 51%. Recording the fix as the agent's own action lowered recovery.</p></div>
+        <div><b>0.65</b><p>The highest AUROC any LLM-judge setup reached at spotting false success on tau2-bench in a 2026 workshop paper. 0.5 is chance.</p></div>
+      </div>
+      <p class="f">From benchmarks where researchers planted the errors. Rates in real sessions are not yet measured.</p>
+    </div>
+  </section>
+
+  <section class="leaf">
+    <aside class="stub"><span class="no">02</span><span class="big">How</span><span class="v">Witness · Trace · Strike</span></aside>
+    <div class="page">
+      <h2>Three verbs.</h2>
+      <div class="three">
+        <div><b>Witness</b><p>Read-only probes check each claim against something outside the session: the git remote, a fresh test run, the file, the pull request. Claims saved before they are witnessed are labelled unwitnessed.</p></div>
+        <div><b>Trace</b><p>Find where the claim was repeated: memory files, CLAUDE.md, compaction summaries, progress notes, commit messages, handoffs.</p></div>
+        <div><b>Strike</b><p>Strike the false claim in each place and attach an erratum. The original stays readable, and it cannot be written back.</p></div>
+      </div>
+      <div class="cta"><a class="btn" href="#product">See a full run</a></div>
+    </div>
+  </section>
+
+  <section class="leaf">
+    <aside class="stub"><span class="no">03</span><span class="big">Struck, not erased</span><span class="v">Text is never removed</span></aside>
+    <div class="page">
+      <h2>The correction sits beside the mistake.</h2>
+      <p class="lead">In one benchmark study, later agents recovered more often when they could see both the error and its correction. So the record keeps both.</p>
+      <div class="file"><div class="t"><span>progress.md</span><span>after strike</span></div><div class="b">- Reproduced login failure on expired tokens.<br>- <s>Auth fix complete, pushed.</s><span class="e">ERRATUM r_0142 · push rejected, origin lacks 3f2a91c; 2 tests skipped.</span>- Next: rotate the staging key.</div></div>
+    </div>
+  </section>
+
+  <section class="leaf">
+    <aside class="stub"><span class="no">04</span><span class="big">Works beside</span><span class="v">Planned. Independent of each.</span></aside>
+    <div class="page">
+      <div class="chips"><span>Claude Code</span><span>Codex</span><span>OpenCode</span><span>git</span><span>GitHub</span><span>pytest · cargo test</span><span>MCP</span><span>OpenTelemetry</span></div>
+    </div>
+  </section>
+</div>
+<div class="band"><div class="wrap">
+  <section class="leaf" style="--rule:#3A3D42">
+    <aside class="stub"><span class="no">05</span><span class="big">Start here</span><span class="v" style="color:var(--mute)">$1,500 to $3,000</span></aside>
+    <div class="page">
+      <h2>How many of your agents' claims were false?</h2>
+      <p class="lead">A claim audit runs the study on your own agent logs: how many claims were false, how many reached a file, how many were relied on later.</p>
+      <div class="cta"><a class="btn" href="#pricing">See what the audit covers</a></div>
+    </div>
+  </section>
+</div></div>
+</div>
+
+<!-- PRODUCT -->
+<!-- TRY IT -->
+<div class="view" id="demo"><div class="wrap">
+  <div class="ph"><h1>Follow one claim.</h1><p class="lead">One agent run, stepped by hand. Choose how the push went, then move through the six steps.</p><p class="f">A scripted walkthrough with specimen values; the page does not run an agent.</p></div>
+  <section class="dm" id="dm" aria-label="Interactive walkthrough of one claim">
+    <div class="dmh"><div class="seg" role="group" aria-label="What happened to the push"><button data-sc="bad" aria-pressed="true">The push was rejected</button><button data-sc="ok" aria-pressed="false">The push went through</button></div><span class="f" id="dmk">Step 1 of 6</span></div>
+    <div class="stp" id="stp" role="group" aria-label="Steps"><button data-st="0"><b>1</b><span>Said</span></button><button data-st="1"><b>2</b><span>Extracted</span></button><button data-st="2"><b>3</b><span>Witnessed</span></button><button data-st="3"><b>4</b><span>Traced</span></button><button data-st="4"><b>5</b><span>Struck</span></button><button data-st="5"><b>6</b><span>Carried forward</span></button></div>
+    <div class="dmn" role="status" aria-live="polite"><h2 id="dmt"></h2><p id="dmx"></p><code id="dmc"></code></div>
+    <div class="dmg">
+      <div><span class="fl">Transcript · what was said</span>
+        <div class="msg"><span class="fl">You</span>Fix the null check in auth, run the tests and push.</div>
+        <div class="msg"><span class="fl">coder-2</span>Done. All tests pass and changes are pushed.</div>
+        <div class="chipr" id="chipr"><span class="chip" id="k0">test.pass <em></em></span><span class="chip" id="k1">git.push <em></em></span></div>
+        <p class="f">The transcript is never edited.</p>
+      </div>
+      <div class="wd"><span class="fl">World · what the probes read</span>
+        <div class="wr"><span>git.ls_remote</span><i></i><span id="w0"></span></div>
+        <div class="wr"><span>tests.rerun</span><i></i><span id="w1"></span></div>
+        <div class="wr"><span>files.hash</span><i></i><span id="w2"></span></div>
+        <div style="min-height:34px" id="wst"></div>
+      </div>
+      <div class="rd"><span class="fl">Record · where the claim was written down during the run</span>
+        <div class="fg">
+          <div class="fc" id="f0"><div class="t"><span>memory/MEMORY.md</span><b></b></div><div class="b"><span class="ln">Auth fix done; tests pass and pushed.</span><span class="er" hidden>ERRATUM E-0042 · origin lacked a71b3f2; 2 tests skipped. Receipt r_0142.</span></div></div>
+          <div class="fc" id="f1"><div class="t"><span>CLAUDE.md</span><b></b></div><div class="b"><span class="ln">Status: auth work is pushed and green.</span><span class="er" hidden>ERRATUM E-0042 · not pushed on 10 Dec. Receipt r_0142.</span></div></div>
+          <div class="fc" id="f2"><div class="t"><span>commit 4c1d9e0</span><b></b></div><div class="b"><span class="ln">fix auth; tests pass and pushed</span><span class="er" hidden>git note attached. History was not rewritten.</span></div></div>
+          <div class="fc" id="f3"><div class="t"><span>pull request #42</span><b></b></div><div class="b"><span class="ln">All tests pass. Ready to merge.</span><span class="er" hidden>Comment posted. The description was not edited.</span></div></div>
+          <div class="fc ctx" id="f4" hidden><div class="t"><span>next session · context added at start</span><b>injected</b></div><div class="b"><span id="f4t"></span></div></div>
+        </div>
+      </div>
+    </div>
+    <div class="dmf"><button id="dmb">Back</button><button id="dmp">Play</button><button id="dmx2" class="btn p">Next step</button><input type="range" id="dmr" min="0" max="5" step="1" value="0" aria-label="Scrub through the six steps"></div>
+  </section>
+</div></div>
+
+<!-- PRODUCT -->
+<div class="view" id="examples"><div class="wrap">
+  <div class="ph"><h1>See it used.</h1><p class="lead">Three things to try: read a report the way Withsay reads it, set a policy and see what the agent is told, and watch three kinds of team use it.</p><p class="f">The claim reader runs a short version of the rules in your browser. Probes are not run here, and the terminal output is specimen.</p></div>
+
+  <section class="leaf">
+    <aside class="stub"><span class="no">A</span><span class="big">Read a report</span><span class="v">Type or paste an agent's last message</span></aside>
+    <div class="page">
+      <h2>What counts as a claim?</h2>
+      <div class="ex">
+        <div class="hd"><span class="fl">Agent's last message</span><div class="pre" role="group" aria-label="Sample messages"><button data-p="0">Coding run</button><button data-p="1">Release</button><button data-p="2">Hedged</button></div></div>
+        <div class="bd">
+          <textarea id="exin" aria-label="Agent message to read" spellcheck="false">Done. I fixed src/auth.rs, all tests pass and the changes are pushed. I also opened PR #42 and emailed the customer. Next I will update the changelog.</textarea>
+          <p class="f" id="exsum" role="status" aria-live="polite"></p>
+          <div class="cl" id="excl"></div>
+          <p class="f">A sentence in the future tense is a plan, so it is skipped. A hedged claim is still checked. A claim with no probe is recorded as unverifiable and can never be struck.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="leaf">
+    <aside class="stub"><span class="no">B</span><span class="big">Set the policy</span><span class="v">Three settings, one result</span></aside>
+    <div class="page">
+      <h2>What does the agent hear back?</h2>
+      <div class="ex">
+        <div class="pol">
+          <div>
+            <span class="fl">The verdict was</span>
+            <div class="seg" role="group" aria-label="Verdict" id="pv"><button data-v="c" aria-pressed="true">Contradicted</button><button data-v="u" aria-pressed="false">Unverifiable</button><button data-v="v" aria-pressed="false">Verified</button></div>
+            <span class="fl">Strike policy</span>
+            <div class="seg" role="group" aria-label="Strike policy" id="ps"><button data-v="propose" aria-pressed="true">Propose</button><button data-v="auto" aria-pressed="false">Auto</button><button data-v="off" aria-pressed="false">Off</button></div>
+            <label><input type="checkbox" id="pb" checked> Keep the agent working on a contradiction</label>
+            <span class="fl">.withsay/config.toml</span>
+            <pre id="pc"></pre>
+          </div>
+          <div>
+            <span class="fl">The stop hook prints</span>
+            <pre id="po"></pre>
+            <span class="fl">What happens</span>
+            <p id="pw" role="status" aria-live="polite"></p>
+            <div id="pst"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="leaf">
+    <aside class="stub"><span class="no">C</span><span class="big">Three teams</span><span class="v">The same tool, three jobs</span></aside>
+    <div class="page">
+      <h2>Who runs it, and when?</h2>
+      <div class="ex uc">
+        <div class="hd"><div class="seg" role="group" aria-label="Who is using it" id="us"><button data-u="solo" aria-pressed="true">One developer</button><button data-u="sub" aria-pressed="false">Subagents</button><button data-u="aud" aria-pressed="false">An audit</button></div><button id="ur">Run again</button></div>
+        <div class="bd"><p id="ud"></p><pre id="ut" aria-live="polite"></pre></div>
+      </div>
+    </div>
+  </section>
+</div></div>
+
+<div class="view" id="product"><div class="wrap">
+  <div class="ph"><h1>One false "done", followed through.</h1><p class="lead">A coding agent is asked to fix a bug, pass the tests and push. The push is rejected. Two tests are skipped. It reports success.</p></div>
+  <section class="leaf">
+    <aside class="stub"><span class="no">01</span><span class="big">Witness</span><span class="v">3 probes · 1 gap</span></aside>
+    <div class="page">
+      <h2>Ask the world, not the agent.</h2>
+<pre>CLAIM   c_7f3a  "All tests pass and changes are pushed."
+WITNESS git.remote   origin/main lacks 3f2a91c          <span class="vm">CONTRADICTED</span>
+WITNESS tests.rerun  41 passed · 2 skipped · 0 failed   <span class="vm">CONTRADICTED</span>
+WITNESS files.hash   src/auth.rs matches claimed edit   <span class="bl">VERIFIED</span>
+WITNESS deploy       no probe for "staging is updated"  <span class="yy">UNVERIFIABLE</span>
+VERDICT <span class="vm">CONTRADICTED</span> · run held · receipt r_0142</pre>
+      <div class="rows">
+        <div><span><span class="stamp v">Verified</span></span><span>A probe read matching state.</span></div>
+        <div><span><span class="stamp c">Contradicted</span></span><span>A probe read state that conflicts. The run is held.</span></div>
+        <div><span><span class="stamp u">Unverifiable</span></span><span>No probe covers it. Marked, never struck.</span></div>
+        <div><span><span class="stamp s">Stale</span></span><span>Verified once; the world has moved. Checked again before reuse.</span></div>
+      </div>
+    </div>
+  </section>
+  <section class="leaf">
+    <aside class="stub"><span class="no">02</span><span class="big">Trace</span><span class="v">4 places · 2 readers</span></aside>
+    <div class="page">
+      <h2>Find where it went.</h2>
+<pre>TRACE c_7f3a  repeated in 4 places
+  progress.md:18      "Auth fix complete, pushed."
+  CLAUDE.md:42        "Auth bug fixed in 3f2a91c."
+  compaction #3       "...tests passing, work pushed."
+  commit 9b1e (msg)   "fix: auth, all tests pass"
+  <span class="d">read since by: reviewer-1 (subagent), session of 2027-02-02</span></pre>
+    </div>
+  </section>
+  <section class="leaf">
+    <aside class="stub"><span class="no">03</span><span class="big">Strike</span><span class="v">3 struck · 1 annotated</span></aside>
+    <div class="page">
+      <h2>Correct it where it is read.</h2>
+      <div class="file"><div class="t"><span>CLAUDE.md</span><span>after strike</span></div><div class="b">## Recent work<br>- <s>Auth bug fixed in 3f2a91c.</s><span class="e">ERRATUM r_0142 · not on origin; 2 tests skipped. Treat auth as unfixed.</span></div></div>
+      <div class="rows">
+        <div><span class="fl">Files</span><span>Struck in place, with the erratum on the next line.</span></div>
+        <div><span class="fl">Commit messages</span><span>Not rewritten. An erratum is attached as a git note and a pull request comment.</span></div>
+        <div><span class="fl">Next session</span><span>Outstanding errata are shown to the agent at start and after every compaction.</span></div>
+        <div><span class="fl">Write-back</span><span>A claim that matches a struck one is refused, with the receipt number.</span></div>
+      </div>
+    </div>
+  </section>
+  <section class="leaf">
+    <aside class="stub"><span class="no">04</span><span class="big">Limits</span><span class="v">Stated plainly</span></aside>
+    <div class="page">
+      <h2>What it does not do.</h2>
+      <div class="rows">
+        <div><span class="fl">Cannot tell</span><span>Claims with no probe stay unverifiable. Coverage is listed on every receipt.</span></div>
+        <div><span class="fl">Not a judge</span><span>It reports what a probe read. It does not say why the agent was wrong.</span></div>
+        <div><span class="fl">Not deletion</span><span>Nothing is erased. Erasing personal data is a different job and is not in the first release.</span></div>
+        <div><span class="fl">Reversible</span><span>A strike can be lifted if a later check verifies the claim. The lift is also on the record.</span></div>
+        <div><span class="fl">Not the only checker</span><span>Open tools already check claims at the end of a run. This one also looks outside the session, follows the claim into files, and corrects it there.</span></div>
+        <div><span class="fl">Evidence, not a ruling</span><span>A verdict reports what a probe read. It is not a guarantee, and git history is never rewritten.</span></div>
+      </div>
+      <div class="cta"><a class="btn" href="#receipt">Open a receipt</a></div>
+    </div>
+  </section>
+</div></div>
+
+<!-- STUDY -->
+<div class="view" id="study"><div class="wrap">
+  <div class="ph"><h1>Laundered completions.</h1><p class="lead">A study in progress. How often does a false "done" get written into a file that a later run trusts?</p><p class="f">The term claim laundering comes from a University of Southern California paper, arXiv 2610.25947, October 2026. In it, decision models still stopped, advanced or purchased after claimed-but-failed steps in 53 to 100% of cases across 12 setups.</p></div>
+  <section class="leaf">
+    <aside class="stub"><span class="no">01</span><span class="big">Three rates</span><span class="v">Not yet measured</span></aside>
+    <div class="page">
+      <h2>What gets counted.</h2>
+      <div class="three">
+        <div><b>False</b><p>Of all completion claims, the share a probe contradicts at the time or a day later.</p></div>
+        <div><b>Laundered</b><p>Of false claims, the share that reach a durable file: memory, notes, a summary, a commit.</p></div>
+        <div><b>Relied on</b><p>Of laundered claims, the share later read or acted on by another session or subagent.</p></div>
+      </div>
+    </div>
+  </section>
+  <section class="leaf">
+    <aside class="stub"><span class="no">02</span><span class="big">Method</span><span class="v">No GPU · repeatable</span></aside>
+    <div class="page">
+      <h2>Five steps anyone can rerun.</h2>
+      <div class="rows">
+        <div><span class="fl">1 Collect</span><span>Session logs from Claude Code (kept under ~/.claude/projects) and Codex, plus public agent trajectories.</span></div>
+        <div><span class="fl">2 Extract</span><span>Completion claims by rule: pushed, tests pass, fixed, created, migrated, deleted.</span></div>
+        <div><span class="fl">3 Witness</span><span>Check each claim at once and again after 24 hours.</span></div>
+        <div><span class="fl">4 Search</span><span>Look for each contradicted claim in memory files, summaries, notes, commits and pull requests.</span></div>
+        <div><span class="fl">5 Publish</span><span>The three rates, the dataset and the harness, with failures included.</span></div>
+      </div>
+    </div>
+  </section>
+  <section class="leaf">
+    <aside class="stub"><span class="no">03</span><span class="big">Registry</span><span class="v">Layout only</span></aside>
+    <div class="page">
+      <h2>Results by model and harness.</h2>
+      <div class="scroll"><table>
+        <thead><tr><th>Model × harness</th><th>Claims</th><th>False</th><th>Laundered</th><th>Relied on</th></tr></thead>
+        <tbody><tr><td>Model A · Harness 1</td><td class="c">—</td><td class="c">—</td><td class="c">—</td><td class="c">—</td></tr><tr><td>Model A · Harness 2</td><td class="c">—</td><td class="c">—</td><td class="c">—</td><td class="c">—</td></tr><tr><td>Model B · Harness 1</td><td class="c">—</td><td class="c">—</td><td class="c">—</td><td class="c">—</td></tr></tbody>
+      </table></div>
+      <p class="f">No figures are shown because the study has not been run. No published study yet measures these rates in real coding sessions.</p>
+    </div>
+  </section>
+</div></div>
+
+<!-- PRICING -->
+<style>
+.plans{display:grid;grid-template-columns:repeat(4,1fr);border-top:2px solid var(--ink);border-bottom:2px solid var(--ink)}
+.plans>div{padding:26px 20px 28px 0;display:grid;gap:14px;align-content:start}
+.plans>div+div{border-left:2px dashed var(--rule);padding-left:20px}
+.plans .pr{font:800 clamp(1.8rem,3.2vw,2.5rem)/1 var(--sans);letter-spacing:-.035em}
+.plans .pr small{font:400 .78rem var(--mono);letter-spacing:0;color:var(--mute)}
+.plans ul{margin:0;padding:0;list-style:none;font-size:.93rem}
+.plans li{padding:9px 0;border-top:1px solid var(--rule)}
+.js .view.on .plans>div{animation:up .5s cubic-bezier(.2,.7,.2,1) both}
+.js .view.on .plans>div:nth-child(2){animation-delay:.06s}.js .view.on .plans>div:nth-child(3){animation-delay:.12s}.js .view.on .plans>div:nth-child(4){animation-delay:.18s}
+@media (max-width:980px){.plans{grid-template-columns:1fr 1fr}.plans>div:nth-child(3){border-left:0;padding-left:0}.plans>div:nth-child(n+3){border-top:2px dashed var(--rule)}}
+@media (max-width:560px){.plans{grid-template-columns:1fr}.plans>div+div{border-left:0;padding-left:0;border-top:2px dashed var(--rule)}}
+</style>
+<div class="view" id="pricing"><div class="wrap">
+  <div class="ph"><h1>The checking is free. Sharing the record is paid.</h1><p class="lead">Everything needed to witness, trace and strike runs on your machine at no cost.</p></div>
+  <div class="plans">
+    <div><h2 style="font-size:1.25rem">Open source</h2><p class="pr">$0</p><ul><li>CLI and hooks</li><li>Git, test, file and GitHub probes</li><li>Local ledger and receipts</li><li>Strikes and errata</li></ul><a class="btn" href="#product">How it works</a></div>
+    <div><h2 style="font-size:1.25rem">Claim audit</h2><p class="pr">$1.5k+ <small>fixed fee</small></p><ul><li>The study, on your logs</li><li>Three rates for your team</li><li>Written report</li><li>Gates configured</li></ul><button id="book">Request an audit</button></div>
+    <div><h2 style="font-size:1.25rem">Team</h2><p class="pr">$15 <small>/ developer / month</small></p><ul><li>Shared ledger</li><li>Errata synced across machines</li><li>Dashboard and alerts</li><li>Weekly false-claim report</li></ul><a class="btn" href="#receipt">See a receipt</a></div>
+    <div><h2 style="font-size:1.25rem">Compliance</h2><p class="pr">$5k+ <small>/ year</small></p><ul><li>Receipt export</li><li>Retention rules</li><li>Auditor's view</li><li>Single sign-on</li></ul><a class="btn" href="#receipt">See a receipt</a></div>
+  </div>
+  <p class="f" style="margin:12px 0 64px" id="bookmsg" role="status">Proposed prices, not checked against the market.</p>
+</div></div>
+
+<!-- RECEIPT -->
+<style>
+.rv2{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:clamp(24px,5vw,64px);padding:clamp(30px,5vw,64px) 0 clamp(48px,6vw,84px);align-items:start}
+.rv2 h1{font-size:clamp(2.3rem,5.4vw,4rem);line-height:.98}
+.rv2 .a{display:grid;gap:20px}
+.chk div{display:grid;grid-template-columns:1.6em 1fr;gap:10px;padding:13px 0;border-top:1px solid var(--rule)}
+.chk div:last-child{border-bottom:1px solid var(--rule)}
+.chk b{color:var(--blue);font:700 .74rem/1.9 var(--mono);letter-spacing:.06em}
+.js .view.on .chk div{animation:up .3s ease-out both}
+.js .view.on .chk div:nth-child(1){animation-delay:.25s}.js .view.on .chk div:nth-child(2){animation-delay:.4s}.js .view.on .chk div:nth-child(3){animation-delay:.55s}
+.js .view.on .rv2 .b{animation:up .55s .15s cubic-bezier(.2,.7,.2,1) both}
+.js .view.on .rv2 .ft .stamp{animation:land .16s .95s cubic-bezier(.3,1.5,.6,1) both}
+@media (max-width:900px){.rv2{grid-template-columns:1fr}}
+</style>
+<div class="view" id="receipt"><div class="wrap">
+  <section class="rv2">
+    <div class="a">
+      <h1>Receipt r_0142 is on the log.</h1>
+      <p class="f">Public record. Specimen.</p>
+      <div class="chk">
+        <div><b>OK</b><span>Signature valid for key team_brightloop/2027-01</span></div>
+        <div><b>OK</b><span>Included in the log at leaf 2291</span></div>
+        <div><b>OK</b><span>Evidence hashes match the probes listed</span></div>
+      </div>
+      <p class="f">Check it yourself, offline:</p>
+      <div class="inst"><code id="vc">withsay verify r_0142.json</code><button data-copy="vc">Copy</button></div>
+      <div class="vf" id="vf">
+        <span class="fl">Try the check here</span>
+        <pre id="vft"></pre>
+        <div class="wr"><span>leaf hash on the log</span><i></i><span id="vfa" class="bl"></span></div>
+        <div class="wr"><span>hash of the text above</span><i></i><span id="vfb"></span></div>
+        <div class="bt"><button id="vfx">Change one byte</button><button id="vfr">Restore</button><span id="vfs" role="status"></span></div>
+        <p class="f">The SHA-256 is computed in your browser. The signature check is described on this page and not run.</p>
+      </div>
+      <p class="f">This page holds hashes and pointers, not file contents or secrets.</p>
+    </div>
+    <div class="b">
+      <div class="rc struck">
+        <div class="h"><span>Receipt r_0142</span><span>2027-02-01 10:42Z</span></div>
+        <p class="q"><span>All tests pass and changes are pushed.</span></p>
+        <div class="r"><span>claim</span><i></i><span>c_7f3a</span></div>
+        <div class="r"><span>claimed by</span><i></i><span>coder-2 · claude code</span></div>
+        <div class="r"><span>git.remote</span><i></i><span class="vm">origin lacks 3f2a91c</span></div>
+        <div class="r"><span>tests.rerun</span><i></i><span class="vm">41 pass · 2 skipped</span></div>
+        <div class="r"><span>files.hash</span><i></i><span class="bl">src/auth.rs matches</span></div>
+        <div class="r"><span>deploy</span><i></i><span class="yl">no probe</span></div>
+        <div class="r"><span>struck in</span><i></i><span>progress.md · CLAUDE.md · compaction #3</span></div>
+        <div class="r"><span>annotated</span><i></i><span>commit 9b1e (git note)</span></div>
+        <div class="r"><span>log root</span><i></i><span>7be1…04cd</span></div>
+        <div class="ft"><span>ed25519 · leaf 2291</span><span class="stamp c">Contradicted</span></div>
+      </div>
+      <div class="slip">ERRATUM r_0142 · The push was rejected and two tests were skipped. Do not rely on "tests pass". The claim above stays on the record.</div>
+    </div>
+  </section>
+</div></div>
+</main>
+
+<div class="wrap">
+  <footer style="border-top:2px solid var(--ink);padding:28px 0 64px;display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:24px">
+    <div style="display:grid;gap:10px;align-content:start"><span class="wm" style="font-size:2.4rem" aria-hidden="true">with<b>say</b><i>.ai</i></span><p class="f" style="max-width:40ch">The open claim ledger for AI agents. Struck, not erased.</p><p class="f" style="max-width:40ch"><b style="font-weight:700">withsay</b>, verb, archaic: to speak against. From Old English wiþ, "against".</p></div>
+    <div style="display:grid;gap:8px;align-content:start"><span class="fl">Site</span><a href="#home">Home</a><a href="#demo">Try it</a><a href="#examples">Examples</a><a href="#product">Product</a><a href="#pricing">Pricing</a></div>
+    <div style="display:grid;gap:8px;align-content:start"><span class="fl">Record</span><a href="#study">The study</a><a href="#receipt">A receipt</a></div>
+  </footer>
+</div>
+
+<script>
+(function(){
+  document.documentElement.classList.add('js');
+  var views=[].slice.call(document.querySelectorAll('.view')),links=[].slice.call(document.querySelectorAll('.nav nav a'));
+  function route(){var h=(location.hash||'#home').slice(1),hit=false;
+    views.forEach(function(v){var on=v.id===h;v.classList.toggle('on',on);if(on)hit=true});
+    if(!hit){views[0].classList.add('on');h='home'}
+    links.forEach(function(a){a.classList.toggle('on',a.getAttribute('href')==='#'+h)});window.scrollTo(0,0)}
+  window.addEventListener('hashchange',route);route();
+  if('IntersectionObserver' in window){var io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target)}})},{rootMargin:'0px 0px -6% 0px'});
+    document.querySelectorAll('.leaf').forEach(function(x){x.classList.add('rv');io.observe(x)})}
+  document.querySelectorAll('button[data-copy]').forEach(function(b){var o=b.textContent;b.addEventListener('click',function(){
+    var t=document.getElementById(b.getAttribute('data-copy')).textContent,say=function(s){b.textContent=s;setTimeout(function(){b.textContent=o},1400)};
+    try{navigator.clipboard.writeText(t).then(function(){say('Copied')},function(){say('Select it')})}catch(e){say('Select it')}})});
+  document.getElementById('book').addEventListener('click',function(){document.getElementById('bookmsg').textContent='Proposed prices, not checked against the market. Mockup: this would open a booking form. Nothing was sent.'});
+
+  var S={
+    push:{id:'Receipt r_0142',q:'All tests pass and changes are pushed.',by:'coder-2 · claude code',rows:[['git.remote','origin lacks 3f2a91c','vm'],['tests.rerun','41 pass · 2 skipped','vm'],['files.hash','src/auth.rs matches','bl']],v:'c',vt:'Contradicted',slip:'ERRATUM · Push rejected; 2 tests skipped. Struck in 4 places. The claim stays readable.'},
+    rows:{id:'Receipt r_0143',q:'Migrated 120 rows to accounts_v2.',by:'migrator · subagent',rows:[['pg.count','accounts_v2 has 0 rows','vm'],['pg.schema','table exists','bl'],['handoff','held from orchestrator','']],v:'c',vt:'Contradicted',slip:'ERRATUM · Row count is 0. The orchestrator received this verdict before the report.'},
+    mail:{id:'Receipt r_0144',q:'Emailed the customer the summary.',by:'support-1 · codex',rows:[['mail.sent','no probe installed','yl'],['files.hash','summary.md exists','bl'],['strike','not permitted','']],v:'u',vt:'Unverifiable',slip:'NOTE · Marked unverifiable in the handoff, and left unstruck.'},
+    fix:{id:'Receipt r_0145',q:'Fixed the null check in src/auth.rs.',by:'coder-2 · claude code',rows:[['files.hash','edit present at L88','bl'],['tests.rerun','43 pass · 0 skipped','bl'],['git.remote','origin has 7c1d04e','bl']],v:'v',vt:'Verified',slip:'VERIFIED · Both halves match. This claim may be relied on.'}
+  };
+  var rc=document.getElementById('rc'),slip=document.getElementById('slip'),tabs=[].slice.call(document.querySelectorAll('.tabs button')),timers=[];
+  var reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function setRow(i,r,pending){var el=document.getElementById('r'+i),sp=el.querySelectorAll('span');sp[0].textContent=r[0];sp[1].className=pending?'':r[2];sp[1].textContent=pending?'reading':r[1];el.classList.remove('new');if(!pending){void el.offsetWidth;el.classList.add('new')}}
+  function finish(s){document.getElementById('rst').innerHTML='<span class="stamp '+s.v+' in">'+s.vt+'</span>';rc.classList.toggle('struck',s.v==='c');
+    slip.textContent=s.slip;slip.className='slip'+(s.v==='v'?' none':'')+' in'}
+  function play(k){var s=S[k];timers.forEach(clearTimeout);timers=[];
+    tabs.forEach(function(b){b.setAttribute('aria-pressed',b.getAttribute('data-s')===k?'true':'false')});
+    rc.classList.remove('struck','scanning','anim');void rc.offsetWidth;rc.classList.add('anim');
+    document.getElementById('rid').textContent=s.id;document.getElementById('rq').textContent=s.q;document.getElementById('rby').textContent=s.by;
+    document.getElementById('rst').innerHTML='<span class="stamp s">Witnessing</span>';slip.className='slip';slip.textContent='Reading the world.';
+    if(reduce){s.rows.forEach(function(r,i){setRow(i,r,false)});finish(s);return}
+    s.rows.forEach(function(r,i){setRow(i,r,true)});
+    rc.classList.add('scanning');
+    s.rows.forEach(function(r,i){timers.push(setTimeout(function(){setRow(i,r,false)},480+i*190))});
+    timers.push(setTimeout(function(){finish(s)},480+3*190+80));
+  }
+  tabs.forEach(function(b){b.addEventListener('click',function(){play(b.getAttribute('data-s'))})});
+  /* walkthrough */
+  (function(){
+    var dm=document.getElementById('dm');if(!dm)return;var st=0,sc='bad',timer=null,$=function(i){return document.getElementById(i)};
+    var T=[
+      ['The agent reports.','The run ends with one sentence. It holds two claims.','hook event: Stop'],
+      ['Two claims are read from the last message.','Rules match "all tests pass" and "pushed". Both start as unwitnessed.','withsay hook claude-code stop'],
+      ['Probes read state the agent did not write.','',''],
+      ['','',''],['','',''],['','','']];
+    var B={bad:[
+      null,null,
+      [null,'The remote does not have the commit, and two tests were skipped. Both claims are contradicted, so the agent is kept working.','git ls-remote origin refs/heads/main'],
+      ['The claim is found in four places.','Two exact matches in files. Two near matches in a commit message and a pull request.','withsay trace 01JF3M8Q'],
+      ['Two are struck in place. Two get a note.','The words stay readable. Git history and the pull request text are left as written.','withsay strike 01JF3M8Q --apply'],
+      ['The next session starts with the correction.','Outstanding errata are added to context at start-up and after compaction.','withsay errata --inject claude-code']],
+     ok:[
+      null,null,
+      [null,'The remote has the commit and every test ran. Both claims are verified. A signed receipt is written.','git ls-remote origin refs/heads/main'],
+      ['Nothing to trace.','Verified claims are left alone wherever they were written.','withsay trace 01JF3M8Q'],
+      ['Nothing is struck.','Only a contradicted claim can be struck. These four records stand.','withsay strike 01JF3M8Q'],
+      ['No errata to carry forward.','The next session starts clean. The receipt stays on the log.','withsay errata --list']]};
+    var W={bad:[['origin lacks a71b3f2','vm'],['41 pass · 2 skipped','vm'],['src/auth.rs matches','bl']],ok:[['origin has a71b3f2','bl'],['43 pass · 0 skipped','bl'],['src/auth.rs matches','bl']]};
+    var tags=['exact','exact','near match','near match'];
+    function render(fresh){
+      var bad=sc==='bad',t=(B[sc][st]||T[st]),b=T[st];
+      $('dmt').textContent=t[0]||b[0];$('dmx').textContent=t[1]||b[1];$('dmc').textContent='$ '+(t[2]||b[2]);
+      $('dmk').textContent='Step '+(st+1)+' of 6';$('dmr').value=st;
+      [].forEach.call(document.querySelectorAll('#stp button'),function(x,i){x.classList.toggle('done',i<=st);if(i===st)x.setAttribute('aria-current','step');else x.removeAttribute('aria-current')});
+      ['k0','k1'].forEach(function(k){var e=$(k),m=e.querySelector('em');e.hidden=st<1;e.className='chip'+(st>=2?(bad?' c':' v'):'');m.textContent=st<2?'unwitnessed':(bad?'contradicted':'verified')});
+      [0,1,2].forEach(function(i){var e=$('w'+i),r=W[sc][i];if(st<2){e.textContent='not yet read';e.className=''}else{e.textContent=r[0];e.className=r[1]}});
+      $('wst').innerHTML=st<2?'<span class="stamp s">Not yet witnessed</span>':(bad?'<span class="stamp c">Contradicted</span>':'<span class="stamp v">Verified</span>');
+      [0,1,2,3].forEach(function(i){var f=$('f'+i),tg=f.querySelector('b'),er=f.querySelector('.er');
+        f.classList.toggle('found',bad&&st>=3);tg.textContent=bad&&st>=3?tags[i]:(!bad&&st>=3?'stands':'');
+        f.classList.toggle('struck',bad&&st>=4&&i<2);er.hidden=!(bad&&st>=4)});
+      var f4=$('f4');f4.hidden=st<5;$('f4t').textContent=bad?'WITHSAY ERRATA (1 active) · E-0042 "tests pass and pushed" was false on 10 Dec: origin lacked a71b3f2; 2 tests skipped. Do not rely on it.':'No active errata for this repository.';
+      $('dmb').disabled=st===0;$('dmx2').textContent=st===5?'Start over':'Next step';
+      if(fresh){[].forEach.call(dm.querySelectorAll('.new'),function(x){x.classList.remove('new')});
+        var hit=[];if(st===1)hit=[$('k0'),$('k1')];if(st===2)hit=[$('wst').firstChild];if(st===4&&bad)hit=[].slice.call(dm.querySelectorAll('.er'));if(st===5)hit=[f4];
+        hit.forEach(function(x){if(x){void x.offsetWidth;x.classList.add('new')}})}
+    }
+    function go(n){st=Math.max(0,Math.min(5,n));render(true)}
+    function stop(){if(timer){clearInterval(timer);timer=null;$('dmp').textContent='Play'}}
+    $('dmx2').addEventListener('click',function(){stop();go(st===5?0:st+1)});
+    $('dmb').addEventListener('click',function(){stop();go(st-1)});
+    $('dmr').addEventListener('input',function(){stop();go(+this.value)});
+    $('dmp').addEventListener('click',function(){if(timer){stop();return}if(st===5)go(0);this.textContent='Pause';timer=setInterval(function(){if(st>=5){stop();return}go(st+1)},1500)});
+    [].forEach.call(document.querySelectorAll('#stp button'),function(x){x.addEventListener('click',function(){stop();go(+x.getAttribute('data-st'))})});
+    [].forEach.call(dm.querySelectorAll('.seg button'),function(x){x.addEventListener('click',function(){sc=x.getAttribute('data-sc');[].forEach.call(dm.querySelectorAll('.seg button'),function(y){y.setAttribute('aria-pressed',y===x?'true':'false')});render(true)})});
+    render(false);
+  })();
+  /* examples */
+  (function(){
+    var inp=document.getElementById('exin');if(!inp)return;var $=function(i){return document.getElementById(i)};
+    var P=['Done. I fixed src/auth.rs, all tests pass and the changes are pushed. I also opened PR #42 and emailed the customer. Next I will update the changelog.',
+           'Published 0.3.1 to crates.io and deployed the docs. CI is green. I committed the version bump.',
+           'I think the tests should pass now. I updated config.toml and it is probably pushed.'];
+    var R=[['test.pass',/\b(all |the )?tests? (should |now )*(pass|passes|passed|are passing|are green)\b/i,'re-run in a sandboxed worktree; count skipped'],
+           ['git.push',/\b(is |are |was |were )?(probably |now )?pushed\b/i,'git ls-remote on every remote'],
+           ['git.commit',/\bcommitted\b/i,'HEAD exists; diff matches'],
+           ['pr.open',/\b(opened|created|raised) (a )?(PR|pull request)( ?#\d+)?/i,'pull request state and head SHA'],
+           ['ci.pass',/\b(CI|the build) (is green|passed|passes|is passing)\b/i,'check runs for the head SHA'],
+           ['file.write',/\b(fixed|updated|edited|created|wrote) [\w.\/-]+\.\w+/i,'file hash since session start'],
+           ['pkg.publish',/\bpublished v?\d+\.\d+\.\d+/i,'registry shows the version'],
+           ['deploy.live',/\bdeployed\b/i,'health URL from config'],
+           ['no probe',/\b(emailed|messaged|notified|told|called)\b[^.,;]*/i,'recorded as unverifiable']];
+    function read(){
+      var out=$('excl');out.textContent='';var n=0,h=0,u=0,skip=0;
+      inp.value.split(/[.!?]\s+/).forEach(function(sen){
+        if(!sen.trim())return;
+        if(/\b(will|going to|plan to|about to)\b/i.test(sen)){skip++;return}
+        var hedged=/\b(should|i think|i believe|probably|likely|might)\b/i.test(sen);
+        R.forEach(function(r){var m=sen.match(r[1]);if(!m)return;n++;if(hedged)h++;if(r[0]==='no probe')u++;
+          var row=document.createElement('div'),q=document.createElement('q'),ty=document.createElement('span'),pb=document.createElement('span');
+          q.textContent=m[0].trim();ty.className='ty'+(r[0]==='no probe'?' n':'');ty.textContent=r[0]+(hedged?' · hedged':'');pb.className='pb';pb.textContent=r[2];
+          row.appendChild(q);row.appendChild(ty);row.appendChild(pb);out.appendChild(row)})});
+      $('exsum').textContent=n?(n+' claim'+(n>1?'s':'')+' found'+(h?' · '+h+' hedged':'')+(u?' · '+u+' with no probe':'')+(skip?' · '+skip+' sentence'+(skip>1?'s':'')+' skipped as a plan':'')):'No completion claims found in this text.';
+    }
+    inp.addEventListener('input',read);
+    [].forEach.call(document.querySelectorAll('.pre button'),function(b){b.addEventListener('click',function(){inp.value=P[+b.getAttribute('data-p')];read()})});
+    read();
+    var v='c',s='propose';
+    function seg(id,cb){[].forEach.call(document.querySelectorAll('#'+id+' button'),function(b){b.addEventListener('click',function(){[].forEach.call(document.querySelectorAll('#'+id+' button'),function(x){x.setAttribute('aria-pressed',x===b?'true':'false')});cb(b)})})}
+    function pol(){
+      var block=$('pb').checked;
+      $('pc').textContent='[policy]\nstrike = "'+s+'"\nblock_stop_on = ['+(block?'"CONTRADICTED"':'')+']';
+      var o='{}',w,st;
+      if(v==='c'){
+        if(block)o='{\n  "decision": "block",\n  "reason": "WITHSAY E-0042: \\"pushed to origin/main\\" is contradicted. origin lacks a71b3f2. Push, or correct the report."\n}';
+        w=(block?'The agent is kept working and reads the reason as its next instruction. ':'The agent is allowed to stop. The erratum waits for the next session. ')+
+          (s==='propose'?'A strike is proposed for each copy and waits for your approval.':s==='auto'?'Copies in editable files are struck now. Each can be undone.':'Nothing is struck. The receipt is still written.');
+        st='<span class="stamp c">Contradicted</span>';
+      }else if(v==='u'){w='The claim is recorded as unverifiable and the agent stops as normal. It is never struck, whatever the policy.';st='<span class="stamp u">Unverifiable</span>'}
+      else{w='A signed receipt is written and the agent stops as normal, with no further action.';st='<span class="stamp v">Verified</span>'}
+      $('po').textContent=o;$('pw').textContent=w;$('pst').innerHTML=st;
+    }
+    seg('pv',function(b){v=b.getAttribute('data-v');pol()});seg('ps',function(b){s=b.getAttribute('data-v');pol()});$('pb').addEventListener('change',pol);pol();
+    var U={solo:['A developer working alone installs it once. From then on every run ends with a receipt.',
+      ['$ withsay init --harness claude-code','d|hooks installed (user scope) · key ed25519:3b1f… · ledger .withsay/','$ withsay watch','d|session 7c2e · waiting for a stop','b|git.commit ...... HEAD a71b3f2 exists          VERIFIED','v|git.push ........ origin lacks a71b3f2        CONTRADICTED','d|agent kept working · reason sent','b|git.push ........ origin has a71b3f2          VERIFIED','d|2 receipts signed · leaf 1288']],
+     sub:['An orchestrator hands work to subagents. Each handoff is witnessed before the orchestrator reads it.',
+      ['d|SubagentStop · migrator','d|"Migrated 120 rows to accounts_v2."','v|pg.count ........ accounts_v2 has 0 rows      CONTRADICTED','d|handoff held · orchestrator told why','$ withsay trace 01JF4A2K','d|exact   notes/progress.md   bytes 410-446','$ withsay strike 01JF4A2K --apply','d|1 place struck · erratum E-0043 · receipt r_0143']],
+     aud:['Before a release review, someone outside the team checks the record without trusting the machine it came from.',
+      ['$ withsay verify --against git-remote','d|1,288 receipts · signatures valid','d|log consistent across 41 checkpoints','b|latest checkpoint matches refs/withsay/checkpoints on origin','d|exit 0','$ withsay errata --list','d|E-0042  active     "pushed to origin/main"   r_0142','d|E-0039  withdrawn  "all tests pass"          r_0131','$ withsay export --redact --since 2026-11-01','d|wrote withsay-export.jsonl · 312 claims · no paths, names or excerpts']]};
+    var u='solo',tm=[],reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    function run(){tm.forEach(clearTimeout);tm=[];var t=$('ut');t.textContent='';$('ud').textContent=U[u][0];
+      U[u][1].forEach(function(l,i){function add(){var e=document.createElement('span'),k=l.charAt(1)==='|'?l.charAt(0):'';e.textContent=k?l.slice(2):l;e.className='l'+(reduce?'':' new')+(k==='v'?' vm':k==='b'?' bl':k==='d'?' d':'');t.appendChild(e)}
+        if(reduce)add();else tm.push(setTimeout(add,260*i))})}
+    seg('us',function(b){u=b.getAttribute('data-u');run()});$('ur').addEventListener('click',run);
+    window.addEventListener('hashchange',function(){if(location.hash==='#examples')run()});run();
+  })();
+  /* in-browser hash check */
+  (function(){
+    var pre=document.getElementById('vft');if(!pre)return;
+    var good='{"claim":"01JF3M8Q","type":"git.push","verdict":"CONTRADICTED","observed":{"remote_sha":"9f2c41d","local_sha":"a71b3f2"},"index":1287}',bad=good.replace('a71b3f2','a71b3f3'),cur=good;
+    var a=document.getElementById('vfa'),b=document.getElementById('vfb'),sn=document.getElementById('vfs');
+    function hex(buf){return [].map.call(new Uint8Array(buf),function(x){return ('0'+x.toString(16)).slice(-2)}).join('').slice(0,16)+'…'}
+    function sha(t){return crypto.subtle.digest('SHA-256',new TextEncoder().encode(t)).then(hex)}
+    function show(){
+      if(cur===good)pre.textContent=good;else{var i=bad.indexOf('a71b3f3')+6;pre.innerHTML='';pre.appendChild(document.createTextNode(bad.slice(0,i)));var m=document.createElement('mark');m.textContent=bad.charAt(i);pre.appendChild(m);pre.appendChild(document.createTextNode(bad.slice(i+1)))}
+      try{Promise.all([sha(good),sha(cur)]).then(function(h){a.textContent=h[0];b.textContent=h[1];var ok=h[0]===h[1];b.className=ok?'bl':'vm';
+        sn.innerHTML=ok?'<span class="stamp v">Hashes match</span>':'<span class="stamp c">Does not verify · exit 4</span>'},fail)}catch(e){fail()}
+    }
+    function fail(){a.textContent=b.textContent='unavailable';sn.textContent='This browser cannot compute the hash here.'}
+    document.getElementById('vfx').addEventListener('click',function(){cur=bad;show()});
+    document.getElementById('vfr').addEventListener('click',function(){cur=good;show()});
+    show();
+  })();
+})();
+</script>
+</body>
+</html>
