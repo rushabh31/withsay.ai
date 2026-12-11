@@ -1,6 +1,6 @@
 # withsay.ai website
 
-- `index.html`: the site. One self-contained file with seven hash-routed views (home, try it, examples, product, study, pricing, a receipt). It is built from `docs/source/website-mockup.html`; the copy and every disclaimer are unchanged.
+- `index.html`: the site. One self-contained file with seven hash-routed views (home, try it, examples, product, study, pricing, a receipt). It is built from `docs/source/website-mockup.html`; the copy is unchanged; the top "Mockup of withsay.ai" banner was removed at the owner's request, and the in-page specimen notes stay.
 - `brand.html`: the brand style guide, copied from `docs/source/brand-style-guide.html` with one bug fix (item 12 below).
 
 ## View locally
@@ -22,7 +22,7 @@ Then open http://localhost:8000/. The in-browser hash check needs a secure conte
 7. Reduced motion: section content and the top rule no longer stay 22 px offset until scrolled into view. Rule: "every animation is skipped and the end state appears at once".
 8. Added a `button:disabled` style, copied from the guide, so the walkthrough's Back button at step 1 no longer looks active. Bug.
 9. Added `.chip[hidden]{display:none}`. Bug: `display:inline-flex` overrode `hidden`, so the claim chips showed at step 1 before any claim had been extracted.
-10. "Request an audit" now adds its mockup message after "Proposed prices, not checked against the market." Before, it replaced that sentence. Requirement: keep every disclaimer.
+10. "Request an audit" now adds its mockup message after "Proposed prices, not checked against the market." Before, it replaced that sentence. Requirement: keep the in-page disclaimers.
 11. Copy buttons store their label once. Bug: a double click left the button reading "Copied".
 12. Segmented and tab buttons (`.seg`, `.tabs`) invert on hover, in both pages. Bug: their `background:var(--paper)` came after the generic `button:hover` rule, so hovered text was paper on paper (1:1).
 
