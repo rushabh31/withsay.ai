@@ -1,3 +1,141 @@
-//! withsay-mcp: the MCP proxy planned for v0.4 (TSD "Later surfaces").
+//! withsay-mcp: a transparent stdio MCP proxy (docs/design/frameworks.md §9).
 //!
-//! Not implemented. Out of scope for v0.1–v0.3 per docs/design/contract.md.
+//! `withsay mcp -- <CMD>` spawns the upstream server and pumps newline-delimited JSON-RPC both
+//! ways, forwarding the original bytes of every line. It records each `tools/call` outcome into a
+//! tier-0 trace (§4.1, coverage `path`) and answers one injected tool, `report_completion`, by
+//! calling the caller's [`Witness`]. Spec 2026-07-28 and the legacy `initialize` era are both passed
+//! through; nothing is originated except the `report_completion` replies.
+
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, MutexGuard, mpsc};
+use std::time::{Duration, Instant};
+
+mod state;
+
+use state::{FromClient, State};
+
+#[derive(Debug, Clone, Default)]
+pub struct Options {
+    /// argv; spawned directly, no shell; stderr inherited.
+    pub upstream: Vec<String>,
+    /// `--session`, else `"mcp-"` + first 16 hex of sha256(upstream argv joined by NUL) (the caller computes it).
+    pub session: String,
+    /// `<root>/.withsay/mcp/<session>.jsonl`; None = keep the trace in memory only.
+    pub history: Option<PathBuf>,
+    /// Per-tool effect overrides; `write` wins over `read`.
+    pub read: Vec<String>,
+    pub write: Vec<String>,
+}
+
+/// Witness params (§5.4) in, witness result out. Err = message for the tool result text.
+pub type Witness<'a> =
+    dyn FnMut(serde_json::Value) -> Result<serde_json::Value, String> + Send + 'a;
+
+enum Event {
+    Client(Vec<u8>),
+    ClientEof,
+    UpstreamEof,
+}
+
+/// Runs until the client closes its side or the upstream exits. Returns the upstream's exit code (1 if it was killed).
+///
+/// `client_in` is read on a detached thread (`'static`): a blocking read cannot be cancelled, and the
+/// proxy must still return when the upstream exits while the client stays silent.
+pub fn run<R: Read + Send + 'static, W: Write + Send>(
+    opts: &Options,
+    client_in: R,
+    client_out: W,
+    witness: &mut Witness,
+) -> io::Result<i32> {
+    let (prog, args) = opts
+        .upstream
+        .split_first()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no upstream command"))?;
+    let mut child = Command::new(prog)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()?;
+    let mut up_in = child.stdin.take();
+    let up_out = child.stdout.take().expect("piped stdout");
+    let state = Mutex::new(State::new(opts));
+    let out = Mutex::new(client_out);
+    let (tx, rx) = mpsc::channel();
+
+    let client_tx = tx.clone();
+    std::thread::spawn(move || {
+        lines(client_in, |l| client_tx.send(Event::Client(l)).is_ok());
+        let _ = client_tx.send(Event::ClientEof);
+    });
+
+    let code = std::thread::scope(|s| {
+        s.spawn(|| {
+            lines(up_out, |line| {
+                let replaced = lock(&state).upstream_line(&line);
+                send(&out, replaced.as_deref().unwrap_or(&line));
+                true
+            });
+            let _ = tx.send(Event::UpstreamEof);
+        });
+        while let Ok(Event::Client(line)) = rx.recv() {
+            let action = lock(&state).client_line(&line);
+            match action {
+                FromClient::Forward => {
+                    if let Some(w) = up_in.as_mut() {
+                        // A failed write means the upstream is gone; its stdout EOF ends the loop.
+                        let _ = w.write_all(&line).and_then(|()| w.flush());
+                    }
+                }
+                FromClient::Report { id, modern, params } => {
+                    send(&out, &state::answer(&id, modern, witness(params)))
+                }
+            }
+        }
+        drop(up_in.take());
+        stop(&mut child)
+    });
+    lock(&state).finish();
+    code
+}
+
+/// Calls `f` with every `\n`-terminated line (terminator included; a final unterminated fragment as is)
+/// until EOF, a read error, or `f` returns false.
+fn lines(r: impl Read, mut f: impl FnMut(Vec<u8>) -> bool) {
+    let mut r = BufReader::new(r);
+    loop {
+        let mut buf = Vec::new();
+        match r.read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(_) if !f(buf) => return,
+            Ok(_) => {}
+        }
+    }
+}
+
+fn send<W: Write>(out: &Mutex<W>, line: &[u8]) {
+    let mut w = lock(out);
+    // The client going away surfaces as EOF on its side; nothing to do here.
+    let _ = w.write_all(line).and_then(|()| w.flush());
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Stdin is already closed: give the upstream 2 s to exit, then kill it.
+fn stop(child: &mut Child) -> io::Result<i32> {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Some(st) = child.try_wait()? {
+            return Ok(st.code().unwrap_or(1));
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            return Ok(child.wait()?.code().unwrap_or(1));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
