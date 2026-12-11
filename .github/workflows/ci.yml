@@ -179,6 +179,7 @@ jobs:
           - langgraph-store-python
           - pgvector-python
           - summarizer-python
+          - summarizer-typescript
     steps:
       - shell: bash
         run: echo "WITHSAY_HOME=$RUNNER_TEMP/withsay-home" >> "$GITHUB_ENV"
