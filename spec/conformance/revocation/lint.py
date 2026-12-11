@@ -220,6 +220,8 @@ def main():
                 err(c, "a missed case says 'documented miss' in why")
             if case["expect"].get("status") != "not_observed" or any(x["rule"] != "not_observed" for x in case["expect"].get("routes", [])):
                 err(c, "a missed case pins not_observed")
+            if any(x["control"] != "control_found" for x in case["expect"].get("routes", [])):
+                err(c, "a missed case carries a control that is found on every route")
         for n, tag in RED_TEAM.items():
             if f"red-team {n} ({tag})" in case["why"]:
                 if tag not in case["tags"]:
