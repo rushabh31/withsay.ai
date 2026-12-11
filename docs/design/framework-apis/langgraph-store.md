@@ -44,3 +44,16 @@ Same model, async only, no `ttl` argument on `put`, `limit` default 10 (`dist/st
 - (u) Whether the `index` a caller passed at the original `put` can be read back (no API for it was found). A re-`put` cannot reproduce it; the connector takes one `index` value from the caller for all its writes.
 - (u) Calling the sync methods of an async-only store from inside a running event loop.
 - (u) LangMem's value shape (believed `{"kind": "Memory", "content": {"content": "<text>"}}`), the reason the connector's `text_key` may be a dotted path.
+
+## Checked by running (agent LS, 2026-12-11)
+
+`langgraph-checkpoint` 4.3.2 was installed under `target/` with `HOME` at a tempdir, only `InMemoryStore` was used (no index model: a local `embed` function), and the install was deleted afterwards. A probe drove `withsay.langgraph_store.LangGraphStoreConnector` against it and a real `withsay serve` (scenario 19's erratum).
+
+- **VERIFIED (run):** the `search` / `put` signatures above (`put`'s `ttl` default prints as `NOT_GIVEN`). A dotted label raises `InvalidNamespaceError`, a `ValueError` subclass. A `put` with `ttl=5` on `InMemoryStore` raises `NotImplementedError` (`supports_ttl` is `False`). After an update, `created_at == updated_at`.
+- **VERIFIED (run):** `InMemoryStore.search` returns the **stored value dict itself**, not a copy: mutating a result mutates the store. The connector never mutates what it reads (every write is a deep copy).
+- **VERIFIED (run):** the connector against `InMemoryStore` (one page: `InMemoryStore` keeps insertion order, so the match was the third item and multi-page paging was not exercised here): 25 items, the match struck (`scanned` 25, `complete`); another namespace untouched; `undo(erratum_id)` restores the text byte-identical and the value equal to the original apart from the four flags; `connector.put` refuses the claim and nothing is stored. With an index configured: one `embed` call per connector write (`index=None` → the store's fields, embedding the struck text, then the restored text), none with `index=False`.
+- **NEW (read in the installed source, not run):** with `index=False` (or a field list that leaves out the text), `InMemoryStore` keeps the item's **old** vectors (`_extract_texts` skips the item and nothing pops `_vectors`), so a struck item is still found by a query matching the claim. Recorded in the example README.
+- **Resolved, `InMemoryStore` only:** order of a no-query `search` is the store's dict order; an update keeps the item's position (`['a','b','c']` after re-putting `a`). The connector's read-all-pages-first rule is still needed for stores ordered by update time.
+- **Resolved, `InMemoryStore` only (read in the installed source, not run):** the `index` of an earlier `put` cannot be read back: it survives only as the field-path keys of the private `_vectors[ns][key]`.
+
+Still **(u)**: the order in `PostgresStore` (not installed); whether a re-`put` without `ttl` restarts the clock (no TTL-capable store was run; `InMemoryStore` has no TTL); sync methods of an async-only store inside a running loop; LangMem's value shape (`langmem` not installed; the tests use `{"kind": "Memory", "content": {"content": …}}` as believed); the JS `createdAt` branch (no TypeScript connector).

@@ -27,3 +27,19 @@ Raw SQL is needed either way, so the smaller sound surface is the first. LangCha
 ## What a fake cannot show
 
 The connector's tests run its SQL through the standard library's `sqlite3` (in memory, behind a strict shim that turns `%s` into `?`). That proves the statements parse, bind the right number of parameters and never build a value into the SQL text. It does **not** prove PostgreSQL type behaviour (`jsonb` coercion, a `uuid` id column, `rowcount` under a given driver). Those stay (u) until someone runs the connector against a real server, which this round does not allow.
+
+## Status of the (u) items after implementation (agent PG, 2026-12-11)
+
+No package was installed, no page was fetched and no PostgreSQL server was started for the implementation; nothing under `target/` holds psycopg or pgvector source. So **no (u) above is resolved**. What the sqlite3 runs show is listed against each, and it is not a resolution.
+
+| (u) | Status |
+| --- | --- |
+| `add_texts(ids=…)` re-embeds through the model | Not resolved. Not load-bearing: the connector does not use `langchain_postgres`. |
+| A placeholder cannot stand for an identifier | Not resolved. Not load-bearing: identifiers are never parameters. |
+| A `json.dumps` string parameter is accepted by a `json` / `jsonb` column | Not resolved; shown on sqlite3 only (a `TEXT` column). `to_json` remains the escape hatch. |
+| PEP 249 calls (`cursor`, `execute`, `fetchall`, `rowcount`, `commit`, `rollback`), sequence rows | Not resolved for psycopg; the connector uses exactly these six and nothing else (no context manager, no `close`, no `executemany`), shown on sqlite3 only. |
+| `pg8000.dbapi` is `%s` | Not resolved. |
+| A failed statement aborts the transaction until `ROLLBACK` | Not resolved; `FakePg` simulates it (every statement after an error is refused until `rollback`, a commit of the aborted transaction fails) and the connector rolls back after a failed write. |
+| Identifier quoting rules | Not resolved. Not load-bearing: accepted names contain no `"`. |
+
+Implementation choices where §15.6 is silent (also in the agent report): `rowcount == 0` rolls back before reporting `"changed"`; any `rowcount` other than 0 or 1 (a non-unique id, or `-1`) rolls back and reports `"<n> rows matched the id; not written"`; `where={}` raises `ValueError` (say `where=None` for the whole table); `insert({})` raises `ValueError`; a failing `insert` rolls back and re-raises; a metadata `str` that is not valid JSON, or is the JSON `null`, is treated as a non-object (`skipped: "metadata"`), while a `None` from the driver (SQL `NULL`, or a `jsonb` reader's JSON `null`) is `{}`; a `"metadata"` row is reported with `skipped: "metadata"` in a dry run too.

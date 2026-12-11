@@ -19,7 +19,8 @@ This is pre-release software. The name, the withsay.ai domain and the crates.io 
 | v0.3 | `trace`; `strike` with undo; git notes and PR comments; Codex and OpenCode adapters | in progress |
 | v0.4 | Library mode: `withsay serve`, tier-0 trace consistency, Python and TypeScript clients, adapters for the Claude Agent SDK, LangChain and Deep Agents, OpenAI Agents SDK and Google ADK; `withsay mcp` proxy | in progress |
 | v0.5 | OpenTelemetry GenAI trace ingest and verdict export; Mem0 strike and write-back refusal | in progress |
-| v0.6+ | Checkpoint anchoring, receipt spec v1.0 | not started |
+| v0.6 | Memory connectors: Mem0 for TypeScript, Graphiti, LangGraph Store, pgvector | in progress |
+| v0.7+ | Checkpoint anchoring, receipt spec v1.0 | not started |
 
 ## Install from source
 
@@ -89,6 +90,17 @@ A framework already instrumented with OpenTelemetry GenAI spans (semconv `v0.1.0
 ### Mem0
 
 `withsay.mem0.Mem0Connector(memory, filters={"user_id": "u1"}, session="thread-1")` wraps a Mem0 `Memory` or `MemoryClient` (tested with `mem0ai` 2.2.1; withsay never imports it). `strike(apply=True)` marks every memory that restates a contradicted claim with `STRUCK <erratum>:` and the erratum, never deleting it; `undo()` restores the original text once the erratum is withdrawn; `add(...)` refuses to store a struck claim again. Limits: matching is exact or near-exact, so a paraphrase written by Mem0's own LLM (`infer=True`) is not caught; Mem0's consolidation may rewrite a struck memory (re-run `strike`, it is idempotent); `memory.update` called directly is not guarded; a Mem0 strike is not a ledger receipt: the trail is Mem0's `history()` plus the `withsay_*` metadata keys; errata stored with hashed excerpts (a hashing privacy setting) never match; and a memory restating two errata is struck under one, so withdrawing that one restores text still restating the other until the next `strike`.
+
+### Other memory stores
+
+The same strike, undo and write-back refusal, with the same `STRUCK <erratum>:` marker byte for byte, for four more stores. None of them imports the store's package, deletes anything, or strikes an UNVERIFIABLE claim, and each `strike` is a dry run unless `apply=True`.
+
+- **Mem0, TypeScript:** `new Mem0Connector(memory, { filters: { user_id: 'u1' }, session: 'thread-1' })` from `withsay/mem0`, for the `mem0ai` `Memory` and `MemoryClient` (read from `mem0ai` 3.3.1). The Python limits above apply.
+- **Graphiti:** `withsay.graphiti.GraphitiConnector(graphiti, group_ids=["g1"], session=...)` (async; read from `graphiti-core` 0.32.1) rewrites the `fact` of matching edges in place, re-embeds it with your own embedder (one call per written edge), and keeps every time field. `add_episode`, `add_episode_bulk` and `add_triplet` on the connector refuse a struck claim. Episodes and entity summaries are not struck, and a struck edge is not invalidated, so "current facts" queries still return it, with its marker.
+- **LangGraph Store:** `withsay.langgraph_store.LangGraphStoreConnector(store, namespace=("memories", "u1"), text_key="text", session=...)` works on any `BaseStore` (run against `InMemoryStore` from `langgraph-checkpoint` 4.3.2). The flags and the original claim live in the item's value, and only `connector.put` is guarded, not the store a graph writes through.
+- **pgvector:** `withsay.pgvector.PgvectorConnector(conn, table="docs", id_column="id", text_column="content", metadata_column="metadata", where={"tenant": "t1"}, session=...)` takes a DB-API connection with `%s` placeholders (psycopg 3 or psycopg2). It sends three fixed statements with every value as a parameter and every identifier checked and quoted. It never touches the vector column, so re-embed struck rows yourself if search should follow the new text. It commits on the connection you give it, so give it its own. It is tested on `sqlite3`, not on PostgreSQL.
+
+A strike in any of these stores is not a ledger receipt; the trail is the `withsay_*` keys on the item.
 
 ## Exit codes
 

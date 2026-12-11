@@ -252,6 +252,10 @@ class Daemon:
         binary = self.bin or os.environ.get("WITHSAY_BIN")
         if not binary:
             raise RuntimeError("set WITHSAY_BIN to a built withsay binary")
+        # The daemon runs in a temp dir; a bare name is looked up on PATH.
+        binary = str(binary)
+        if os.sep in binary or (os.altsep and os.altsep in binary):
+            binary = os.path.abspath(binary)
         self._tmp = tempfile.TemporaryDirectory(prefix="ws-")
         t = Path(self._tmp.name)
         self.root, home = t / "r", t / "home"

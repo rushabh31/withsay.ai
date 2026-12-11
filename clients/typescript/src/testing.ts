@@ -6,7 +6,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client, type WitnessParams } from './index.js';
 import { PROTOCOL, WithsayError, type ServeInfo, type WitnessResult } from './proto.js';
@@ -144,8 +144,10 @@ export class Daemon {
   private constructor(readonly root: string, readonly env: NodeJS.ProcessEnv, readonly endpoint: string, readonly child: ChildProcess) {}
 
   static async start(opts: { bin?: string; timeoutMs?: number; serveArgs?: readonly string[] } = {}): Promise<Daemon> {
-    const bin = opts.bin ?? process.env.WITHSAY_BIN;
-    if (!bin) throw new Error('withsay: set WITHSAY_BIN to a built withsay binary');
+    const given = opts.bin ?? process.env.WITHSAY_BIN;
+    if (!given) throw new Error('withsay: set WITHSAY_BIN to a built withsay binary');
+    // The daemon runs in a temp dir; a bare name is looked up on PATH.
+    const bin = /[\\/]/.test(given) ? resolve(given) : given;
     // Short names: the socket path must stay under 100 bytes.
     const root = mkdtempSync(join(tmpdir(), 'ws-'));
     const home = join(root, 'h');

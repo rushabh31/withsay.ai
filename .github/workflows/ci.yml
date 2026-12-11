@@ -155,6 +155,10 @@ jobs:
           - adk-python
           - otel-python
           - mem0-python
+          - mem0-typescript
+          - graphiti-python
+          - langgraph-store-python
+          - pgvector-python
     steps:
       - shell: bash
         run: echo "WITHSAY_HOME=$RUNNER_TEMP/withsay-home" >> "$GITHUB_ENV"

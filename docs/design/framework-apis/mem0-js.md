@@ -1,17 +1,17 @@
 # Mem0 JS SDK: verified API notes for the TypeScript memory connector
 
-Checked on 2026-12-11 against the published tarball of **`mem0ai` 3.3.1** (npm, https://registry.npmjs.org/mem0ai/-/mem0ai-3.3.1.tgz; `npm pack`, unpacked under `target/`, deleted afterwards). Signatures were read in `dist/index.d.ts` (platform) and `dist/oss/index.d.ts` (OSS); bodies in `dist/index.mjs` and `dist/oss/index.mjs` (line numbers below). **Nothing was installed, imported or run; no `Memory` or `MemoryClient` was constructed; no key, no call.** Every behaviour is "read in source". Marks as in `mem0.md`: **VERIFIED**, **DIFFERS-FROM-PYTHON** (a difference from `mem0ai` 2.2.1 for Python that the port must respect), **(u)** (the implementing agent checks it and records the result here, `frameworks.md` §8.1).
+Checked on 2026-12-11 against the published tarball of **`mem0ai` 3.3.1** (npm, https://registry.npmjs.org/mem0ai/-/mem0ai-3.3.1.tgz; `npm pack`, unpacked under `target/`, deleted afterwards). Signatures were read in `dist/index.d.ts` (platform) and `dist/oss/index.d.ts` (OSS); bodies in `dist/index.mjs` and `dist/oss/index.mjs` (line numbers below). **No `Memory` or `MemoryClient` was ever constructed; no key, no call.** Every behaviour is "read in source", except the two import-time facts marked **RUN** below (agent MJ, 2026-12-11: see "Resolved by MJ"). Marks as in `mem0.md`: **VERIFIED**, **DIFFERS-FROM-PYTHON** (a difference from `mem0ai` 2.2.1 for Python that the port must respect), **(u)** (the implementing agent checks it and records the result here, `frameworks.md` §8.1).
 
-## Safety (VERIFIED in source; the import itself was not run)
+## Safety (VERIFIED in source; the bare import RUN once, see below)
 
 - Both bundles carry telemetry to PostHog, on unless `MEM0_TELEMETRY=false` (`index.mjs:7-14`, `oss/index.mjs:14720-14727`).
 - Both write `config.json` under `MEM0_DIR`, else `~/.mem0` (`index.mjs:134-156`, `oss/index.mjs:14962-14986`, `16868-16890`). OSS also defaults a vector-store database to `~/.mem0/vector_store.db` (`oss/index.mjs:792`).
-- The writes sit in functions reached from instance initialisation (`getOrCreateMem0UserId`, `oss/index.mjs:17298`, `17360`; `index.mjs:519`). (u) Whether a bare `import` writes anything.
+- The writes sit in functions reached from instance initialisation (`getOrCreateMem0UserId`, `oss/index.mjs:17298`, `17360`; `index.mjs:519`). **RUN (resolved by MJ):** a bare `import('mem0ai')` and `import('mem0ai/oss')` with `MEM0_TELEMETRY=false` write nothing and open no connection (details below).
 - Rule for anyone resolving a (u): `HOME=<tempdir>`, `MEM0_DIR=<tempdir>`, `MEM0_TELEMETRY=false` before Node starts. The withsay connector never imports `mem0ai`; its tests use fakes.
 
 ## Classes
 
-`import { MemoryClient } from "mem0ai"` (hosted platform, needs `apiKey`; (u) whether it is also the default export: the export list was not read) and `import { Memory } from "mem0ai/oss"` (in-process). Every method returns a `Promise`. There are no separate async classes.
+`import { MemoryClient } from "mem0ai"` (hosted platform, needs `apiKey`; **VERIFIED and RUN: it is also the default export**, `index_default as default` with `var index_default = MemoryClient`, `index.mjs:1168`, and `default === MemoryClient` at runtime; `mem0ai/oss` has no default export) and `import { Memory } from "mem0ai/oss"` (in-process). Every method returns a `Promise`. There are no separate async classes.
 
 ## `Memory` (OSS), VERIFIED signatures (`dist/oss/index.d.ts`)
 
@@ -64,3 +64,14 @@ interface Memory { id: string; memory?: string; metadata?: any | null; event?; d
 - Errors: `MemoryError` and subclasses (`AuthenticationError`, `ValidationError`, `MemoryNotFoundError`, `NetworkError`, …), all `Error`.
 - **Telling the classes apart**: Python's `type(memory).__module__` does not port. `MemoryClient` has `batchUpdate`; OSS `Memory` does not (both VERIFIED in the `.d.ts`).
 - (u), as for Python, all needing a live call with a key, which is not allowed: the platform item shape (`metadata` typed `any | null`); the largest accepted `pageSize` and that `next` is `null` on the last page; whether `update({ metadata })` merges or replaces (the connector sends the full merged object, right either way); the status returned for an immutable memory; consolidation rewriting a struck memory.
+
+## Resolved by MJ (2026-12-11, TypeScript connector, test 43)
+
+Method (§15.7 rule 9): `npm pack mem0ai@3.3.1` and `npm install <tarball> better-sqlite3@12 --ignore-scripts --legacy-peer-deps` under `target/mem0-probe/` with npm's `HOME` and cache in a tempdir; then one `node` run with `env -i`, a fresh `HOME`, `MEM0_DIR` and `TMPDIR` (all tempdirs, separate from npm's) and `MEM0_TELEMETRY=false`, and a preload that replaced `net.Socket.prototype.connect`, `dns.lookup` and `fetch` with recorders that throw. The run imported both entry points, read the exports, waited 1.5 s and exited. No class was constructed, no method called. The install, the cache and the tempdirs were deleted afterwards.
+
+- **Bare import (was (u)):** nothing was written under `HOME`, `MEM0_DIR` or `TMPDIR`, and no connection or DNS lookup was attempted. The writes of the Safety section happen only from instance initialisation.
+- **Static imports:** `mem0ai` imports `axios` and `uuid` only; `mem0ai/oss` also imports `better-sqlite3` (a **peer** dependency, not installed by default) at module top (`oss/index.mjs:783`, `4848`), so `import('mem0ai/oss')` fails without it. Its native binding is loaded lazily, so `--ignore-scripts` sufficed for the import.
+- **Default export (was (u)):** `MemoryClient`, as above.
+- **Platform detection:** at runtime `typeof MemoryClient.prototype.batchUpdate === 'function'` and `Memory.prototype.batchUpdate` is `undefined`, as the connector assumes.
+
+Still **(u)**, unchanged: each needs a live call to the hosted platform with a key, which is not allowed. Whether the server accepts a bare string in `add`; the platform item shape (`metadata` typed `any | null`); the largest accepted `pageSize` and that `next` is `null` on the last page; whether `update({ metadata })` merges or replaces (the connector sends the full merged object, right either way); the status returned for an immutable memory; consolidation rewriting a struck memory. The connector's behaviour against both classes is shown **only against the fakes** of `clients/typescript/test/mem0/fakes.ts` (built from these notes), never against a real `Memory` or `MemoryClient`.
