@@ -123,3 +123,48 @@ jobs:
       - name: Conformance
         working-directory: clients/typescript
         run: npm run test:conformance
+
+  examples:
+    name: examples (${{ matrix.example }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        example:
+          - cli
+          - mcp
+          - claude-agent-sdk-python
+          - claude-agent-sdk-typescript
+          - langchain-python
+          - langchain-typescript
+          - deepagents-python
+          - openai-agents-python
+          - openai-agents-typescript
+          - adk-python
+    steps:
+      - shell: bash
+        run: echo "WITHSAY_HOME=$RUNNER_TEMP/withsay-home" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build withsay
+        run: |
+          cargo build -p withsay-cli
+          echo "WITHSAY_BIN=$GITHUB_WORKSPACE/target/debug/withsay" >> "$GITHUB_ENV"
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # TypeScript examples install the client from clients/typescript, which ships dist/.
+      - name: Build the TypeScript client
+        if: endsWith(matrix.example, '-typescript')
+        working-directory: clients/typescript
+        run: npm ci && npm run build
+      # Each example is offline and self-checking: a non-zero exit is a failed scenario.
+      - name: Run
+        working-directory: examples/${{ matrix.example }}
+        shell: bash
+        run: |
+          if [ -f run.sh ]; then sh run.sh
+          elif [ -f package.json ]; then npm ci && npm start
+          else uv run --locked main.py; fi

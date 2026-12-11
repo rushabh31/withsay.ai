@@ -176,7 +176,7 @@ def main() -> int:
         results = [run_scenario(bin, root, env, sc) for sc in SCENARIOS]
         print(LIMIT)
         verify = subprocess.run([bin, "--root", str(root), "--no-color", "verify"], env=env, cwd=root,
-                                capture_output=True, text=True)  # fmt: skip
+                                capture_output=True, text=True, check=False)  # fmt: skip
         print(f"withsay verify … exit {verify.returncode} {'ok' if verify.returncode == 0 else 'FAIL'}")
         results.append(verify.returncode == 0)
     print("all checks passed" if all(results) else "some checks FAILED")

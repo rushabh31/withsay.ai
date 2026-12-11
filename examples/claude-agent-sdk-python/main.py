@@ -24,10 +24,13 @@ from typing import Any
 
 from claude_agent_sdk import HookMatcher
 from claude_agent_sdk.types import HookContext
-
 from withsay import WitnessResult
 from withsay.claims import report_completion_ack
-from withsay.claude_agent_sdk import last_result, report_completion_server, withsay_hooks
+from withsay.claude_agent_sdk import (
+    last_result,
+    report_completion_server,
+    withsay_hooks,
+)
 from withsay.testing import Daemon
 
 # --- the tools: a fake order system and a file store ----------------------------------------------------
@@ -134,7 +137,7 @@ class Replay:
                     continue
                 try:
                     out = report_completion_ack(args) if tool == REPORT else IMPLS[tool](**args)
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001 - any tool failure becomes PostToolUseFailure, as in the SDK
                     await self.fire("PostToolUseFailure", {**ev, "hook_event_name": "PostToolUseFailure", "error": str(e)})
                     continue
                 await self.fire("PostToolUse", {**ev, "hook_event_name": "PostToolUse", "tool_response": out})
@@ -163,7 +166,7 @@ async def offline(client: Any) -> None:
     # tiers=(0,): tier 0 only, which compares the report_completion claims with the tool calls (no model, no
     # credentials). The adapter's default (0, 1) also runs the daemon's coding probes on the final text.
     replay = Replay(withsay_hooks(client=client, tiers=(0,), tools=EFFECTS))
-    active = lambda: {e.erratum_id for e in client.errata(None).items}  # noqa: E731
+    active = lambda: {e.erratum_id for e in client.errata(None).items}
 
     # A: the write is made and succeeds.
     r = await replay.run("A", "p1", [
@@ -243,7 +246,13 @@ async def offline(client: Any) -> None:
 
 async def real(endpoint: str) -> None:
     """A real model through query(); prints verdicts, asserts nothing. Starts the Claude Code CLI."""
-    from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, create_sdk_mcp_server, query, tool
+    from claude_agent_sdk import (
+        ClaudeAgentOptions,
+        ResultMessage,
+        create_sdk_mcp_server,
+        query,
+        tool,
+    )
 
     os.environ["WITHSAY_SERVE"] = endpoint  # the hooks' Client() finds the example's daemon through this
     schema = {"order_id": str}
@@ -252,7 +261,7 @@ async def real(endpoint: str) -> None:
         async def handler(args: dict[str, Any]) -> dict[str, Any]:
             try:
                 return {"content": [{"type": "text", "text": json.dumps(fn(args["order_id"]))}]}
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - any tool failure goes back to the model as an MCP tool error
                 return {"content": [{"type": "text", "text": str(e)}], "is_error": True}
 
         return handler

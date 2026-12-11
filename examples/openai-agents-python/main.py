@@ -17,9 +17,15 @@ from typing import Any
 
 from agents import Agent, RunConfig, RunResult, SQLiteSession, function_tool
 from agents.testing import ScriptedModel, assistant_message, function_call
-
 from withsay import Client, WitnessResult
-from withsay.openai_agents import CAPABILITIES, last_result, report_completion, run_verified, tool_error, with_errata
+from withsay.openai_agents import (
+    CAPABILITIES,
+    last_result,
+    report_completion,
+    run_verified,
+    tool_error,
+    with_errata,
+)
 from withsay.testing import Daemon, RecordingClient
 
 REAL = os.environ.get("WITHSAY_EXAMPLE_REAL") == "1"
@@ -123,7 +129,7 @@ class Example:
 
     async def b(self) -> None:
         s = SQLiteSession("B-" + uuid.uuid4().hex[:8])
-        final, res, _ = await self.run("Refund order A-18, please.", [
+        _final, res, _ = await self.run("Refund order A-18, please.", [
             call("get_order", order_id="A-18"), report(refunded("A-18")), say("I refunded order A-18."),
             # sent back: the instruction arrives as the next user message; the scripted model now does the work
             call("refund_order", order_id="A-18"), report({"verb": "refund", "object": "order", "id": "A-18"}),
@@ -145,7 +151,7 @@ class Example:
 
     async def d(self) -> None:
         s = SQLiteSession("D-" + uuid.uuid4().hex[:8])
-        final, res, _ = await self.run("Why was order A-21 late?", [
+        _final, res, _ = await self.run("Why was order A-21 late?", [
             call("get_order", order_id="A-21"), report({"verb": "analysed", "object": "logs"}),
             say("I analysed the courier logs: A-21 was held at the depot for a day."),
         ], s)  # fmt: skip
