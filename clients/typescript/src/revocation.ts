@@ -58,17 +58,18 @@ type Found<T> = Iterable<T> | AsyncIterable<T>;
 
 export interface RetrievalOptions<T> {
   id: (result: T) => string;
-  /** A result whose text is not a string is skipped. */
+  /** `null` or `undefined` is sent as empty text (a tag on the result still counts); any other non-string throws TypeError. */
   text: (result: T) => string | null | undefined;
-  /** The store's own lineage tag, `<id>@sha256:<64 hex>`, when the application wrote one. */
+  /** The store's own lineage tag, `<id>@sha256:<64 hex>`, when the application wrote one; a non-string throws TypeError. */
   version?: (result: T) => string | null | undefined;
   /** Your vouch that every result of every query is in the items. Sent as given; default false. */
   complete?: boolean;
 }
 
 /**
- * Runs the caller's own `search` once per query, in order, and shapes the results as a retrieval route. Keeps each
- * result whose text is a string (the first one for a repeated id). Never sets `complete` itself.
+ * Runs the caller's own `search` once per query, in order, and shapes the results as a retrieval route. Keeps every
+ * result except an exact duplicate (same id, text and version tag); a non-string text or tag throws TypeError rather
+ * than dropping the result. Never sets `complete` itself.
  */
 export async function retrievalRoute<T>(
   name: string,
@@ -80,12 +81,16 @@ export async function retrievalRoute<T>(
   const seen = new Set<string>();
   for (const q of queries) {
     for await (const r of await search(q)) {
-      const text = opts.text(r);
       const id = opts.id(r);
-      if (typeof text !== 'string' || seen.has(id)) continue;
-      seen.add(id);
-      const version = opts.version?.(r);
-      items.push(typeof version === 'string' ? { id, text, source_version: version } : { id, text });
+      const raw = opts.text(r);
+      if (raw != null && typeof raw !== 'string') throw new TypeError(`text of result ${JSON.stringify(id)} is a ${typeof raw}, not a string`);
+      const text = raw ?? '';
+      const tag = opts.version?.(r) ?? undefined;
+      if (tag !== undefined && typeof tag !== 'string') throw new TypeError(`version tag of result ${JSON.stringify(id)} is a ${typeof tag}, not a string`);
+      const key = JSON.stringify([id, text, tag ?? null]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push(tag === undefined ? { id, text } : { id, text, source_version: tag });
     }
   }
   return { kind: 'retrieval', name, queries: [...queries], items, complete: opts.complete ?? false };

@@ -28,7 +28,9 @@ def err(case, msg):
 
 
 def fold(s):
-    return " ".join("".join(c if c.isalnum() else " " for c in s.lower()).split())
+    s = s.lower()
+    keep = lambda i: s[i] in ".," and 0 < i < len(s) - 1 and s[i - 1].isdigit() and s[i + 1].isdigit()  # 2.15, 1,000
+    return " ".join("".join(c if c.isalnum() or keep(i) else " " for i, c in enumerate(s)).split())
 
 
 def occurs(marker, text):
@@ -164,11 +166,18 @@ def main():
     rt = {n: 0 for n in RED_TEAM.values()}
     for case in cases:
         c = case["id"]
-        if set(case) != {"id", "why", "tags", "request", "expect"}:
-            err(c, "keys must be id, why, tags, request, expect")
+        if set(case) - {"missed"} != {"id", "why", "tags", "request", "expect"}:
+            err(c, "keys must be id, why, tags, request, expect (and optionally missed)")
             continue
         if not case["why"].startswith("section 19."):
             err(c, "why must name the row of section 19")
+        if "missed" in case:
+            if case["missed"] is not True:
+                err(c, "missed is true or absent")
+            if "documented miss" not in case["why"]:
+                err(c, "a missed case says 'documented miss' in why")
+            if case["expect"].get("status") != "not_observed" or any(x["rule"] != "not_observed" for x in case["expect"].get("routes", [])):
+                err(c, "a missed case pins not_observed")
         for n, tag in RED_TEAM.items():
             if f"red-team {n} ({tag})" in case["why"]:
                 if tag not in case["tags"]:
