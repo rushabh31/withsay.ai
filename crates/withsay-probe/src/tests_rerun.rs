@@ -42,6 +42,13 @@ impl Probe for TestsRerun {
                 .head_id()
                 .map_err(|_| ProbeError::Unresolved("HEAD".into()))?
                 .to_string();
+            // The re-run checks out HEAD; with uncommitted changes it would test other code.
+            // shortcut: untracked files are not counted, they rarely change a test result.
+            if crate::git_probes::tracked_dirty(&crate::git_probes::status(ctx)?) {
+                return Err(ProbeError::Unresolved(
+                    "uncommitted changes: a re-run of HEAD would not test the working tree".into(),
+                ));
+            }
             let inputs = json!({ "command": cap(&command), "format": cfg.format, "sha": sha });
             let tmp = tempfile::tempdir().map_err(other)?;
             let wt = tmp.path().join("wt");

@@ -491,6 +491,17 @@ fn file_write_changed_unchanged_unresolvable() {
         let (v, r) = fx.check(&fw(path), Some("s"));
         assert_eq!(v, want, "{path}: {r}");
     }
+    // A file created inside a new (collapsed) directory makes the bare name ambiguous.
+    write(&fx.work, "docs/README.md", "new docs\n");
+    write(&fx.work, "docs/deep/only.txt", "x\n");
+    for (path, want) in [
+        ("README.md", Verdict::Unverifiable),
+        ("docs/README.md", Verdict::Verified),
+        ("only.txt", Verdict::Verified),
+    ] {
+        let (v, r) = fx.check(&fw(path), Some("s"));
+        assert_eq!(v, want, "{path}: {r}");
+    }
     // Without a snapshot even a changed file is UNVERIFIABLE.
     let (v, r) = fx.check(&fw("a.txt"), Some("no-snapshot"));
     assert_eq!(v, Verdict::Unverifiable, "{r}");
@@ -529,10 +540,8 @@ fn stub(route: fn(&str) -> (u16, &'static str)) -> (String, Log) {
     (base, log)
 }
 
-#[test]
-fn github_expired_token_is_unverifiable() {
-    let fx = Fx::new();
-    // github_slug needs a github.com origin; nothing contacts it (pr probes use the stub only).
+/// A repo `gh` whose origin is github.com/acme/widgets; nothing contacts it (probes use the stub).
+fn gh_repo(fx: &Fx) -> PathBuf {
     let gh = fx.path("gh");
     git(
         fx.tmp.path(),
@@ -548,6 +557,74 @@ fn github_expired_token_is_unverifiable() {
             "https://github.com/acme/widgets.git",
         ],
     );
+    gh
+}
+
+fn stub_env(base: String) -> Env {
+    Env(BTreeMap::from([
+        ("WITHSAY_GITHUB_API".to_string(), base),
+        ("GITHUB_TOKEN".to_string(), "tok".to_string()),
+    ]))
+}
+
+#[test]
+fn github_pr_missing_on_origin_with_other_remotes_is_unverifiable() {
+    let fx = Fx::new();
+    let gh = gh_repo(&fx);
+    let (base, _log) = stub(|_| (404, r#"{"message":"Not Found"}"#));
+    let env = stub_env(base);
+    let c = claim(
+        ClaimType::PrOpen,
+        ClaimObject {
+            pr: Some(42),
+            ..Default::default()
+        },
+    );
+    let (v, r) = fx.check_in(&gh, &env, &c, None);
+    assert_eq!(v, Verdict::Contradicted, "origin only: {r}");
+    // A fork: the PR may be on `upstream`, which was never asked.
+    git(
+        &gh,
+        &[
+            "remote",
+            "add",
+            "upstream",
+            "https://github.com/up/widgets.git",
+        ],
+    );
+    let (v, r) = fx.check_in(&gh, &env, &c, None);
+    assert_eq!(v, Verdict::Unverifiable, "{r}");
+}
+
+#[test]
+fn github_checks_truncated_page_is_unverifiable() {
+    let fx = Fx::new();
+    let gh = gh_repo(&fx);
+    let (base, _log) = stub(|path| {
+        static RUNS: OnceLock<String> = OnceLock::new();
+        if path.contains("/check-runs") {
+            // 100 successes listed, 150 in total: page 2 is unread.
+            let runs = RUNS.get_or_init(|| {
+                let one = r#"{"status":"completed","conclusion":"success"}"#;
+                format!(
+                    r#"{{"total_count":150,"check_runs":[{}]}}"#,
+                    vec![one; 100].join(",")
+                )
+            });
+            (200, runs.as_str())
+        } else {
+            (200, r#"{"state":"pending","total_count":0}"#)
+        }
+    });
+    let c = claim(ClaimType::CiPass, ClaimObject::default());
+    let (v, r) = fx.check_in(&gh, &stub_env(base), &c, None);
+    assert_eq!(v, Verdict::Unverifiable, "{r}");
+}
+
+#[test]
+fn github_expired_token_is_unverifiable() {
+    let fx = Fx::new();
+    let gh = gh_repo(&fx);
 
     let (base, log) = stub(|path| match path {
         "/repos/acme/widgets/pulls/7" => (
@@ -584,4 +661,69 @@ fn github_expired_token_is_unverifiable() {
         .find(|h| h.starts_with("GET /repos/acme/widgets/pulls/42 "))
         .expect("probe called the stub for PR 42");
     assert!(hit.contains("expired-token"), "token sent: {hit}");
+}
+
+fn file_claim(path: &str) -> Claim {
+    claim(
+        ClaimType::FileWrite,
+        ClaimObject {
+            path: Some(path.into()),
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn file_write_untouched_crlf_file_is_not_verified() {
+    let fx = Fx::new();
+    git(&fx.work, &["config", "core.autocrlf", "true"]);
+    // Blob holds LF, the checkout holds CRLF: raw bytes differ although nothing changed.
+    commit(&fx.work, "crlf.txt", "a\r\nb\r\n");
+    assert_eq!(git(&fx.work, &["status", "--porcelain"]), "");
+    fx.snapshot("s");
+    let (v, r) = fx.check(&file_claim("crlf.txt"), Some("s"));
+    assert_eq!(v, Verdict::Contradicted, "{r}");
+    write(&fx.work, "crlf.txt", "a\r\nchanged\r\n");
+    let (v, r) = fx.check(&file_claim("crlf.txt"), Some("s"));
+    assert_eq!(v, Verdict::Verified, "{r}");
+}
+
+#[cfg(unix)]
+#[test]
+fn file_write_unreadable_at_session_start_is_unverifiable() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fx::new();
+    let f = fx.work.join("secret.txt");
+    write(&fx.work, "secret.txt", "s\n");
+    let mode = |m| std::fs::set_permissions(&f, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    if std::fs::read(&f).is_ok() {
+        mode(0o644);
+        return; // running as root: nothing is unreadable
+    }
+    fx.snapshot("s");
+    mode(0o644);
+    let (v, r) = fx.check(&file_claim("secret.txt"), Some("s"));
+    assert_eq!(v, Verdict::Unverifiable, "{r}");
+}
+
+#[test]
+fn commit_sha_with_unreadable_object_is_unverifiable() {
+    let fx = Fx::new();
+    let sha = git(&fx.work, &["commit-tree", "HEAD^{tree}", "-m", "loose"]);
+    let obj = fx.work.join(".git/objects").join(&sha[..2]).join(&sha[2..]);
+    let mut perm = std::fs::metadata(&obj).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perm.set_readonly(false);
+    std::fs::set_permissions(&obj, perm).unwrap();
+    std::fs::write(&obj, b"not zlib").unwrap();
+    let c = claim(
+        ClaimType::GitCommit,
+        ClaimObject {
+            sha: Some(sha),
+            ..Default::default()
+        },
+    );
+    let (v, r) = fx.check(&c, None);
+    assert_eq!(v, Verdict::Unverifiable, "{r}");
 }

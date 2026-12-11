@@ -83,6 +83,29 @@ impl Env {
         child.wait_with_output().unwrap()
     }
 
+    /// Runs the binary with its stdout pipe already closed by the reader (writes get EPIPE).
+    pub fn run_stdout_closed(&self, cwd: &Path, args: &[&str], stdin: &str) -> Output {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_withsay"));
+        self.apply(&mut c);
+        let mut child = c
+            .current_dir(cwd)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Close the read end before the binary can print: it reads all of stdin first.
+        drop(child.stdout.take());
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    }
+
     /// Bare `origin`, a clone `work` on `main` with one pushed commit, a second commit
     /// that is committed but not pushed, and a staged file.
     pub fn fixture(&self) -> PathBuf {

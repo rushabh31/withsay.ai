@@ -655,7 +655,11 @@ fn hook(ctx: &Ctx, harness: &str, event_arg: &str, slow: bool) -> i32 {
         Ok(Handled::Reply(reply)) => print!("{}", withsay_hooks::render(&event, &reply)),
         Ok(Handled::SlowBlock(text)) => {
             eprintln!("{text}");
-            return exit::CONTRADICTED;
+            // D10: only Claude Code's main-agent `stop --slow` may exit 2.
+            let subagent = matches!(event, HookEvent::Stop { subagent: true, .. });
+            if harness == Harness::ClaudeCode && event_arg == "stop" && !subagent {
+                return exit::CONTRADICTED;
+            }
         }
         Ok(Handled::Silent) => {}
         Err(Fail(_, msg)) => {
@@ -686,6 +690,7 @@ fn handle(ctx: &Ctx, event: &HookEvent, slow: bool) -> Result<Handled, Fail> {
             turn,
             agent_id,
             transcript_path,
+            stop_hook_active,
             ..
         } => {
             let none = if slow {
@@ -737,8 +742,12 @@ fn handle(ctx: &Ctx, event: &HookEvent, slow: bool) -> Result<Handled, Fail> {
                     index: w.appended.as_ref().map(|a| a.index),
                 })
                 .collect();
+            // Unrecorded verdicts (no key, lock busy) are never seen as repeats: blocking a stop
+            // that a block already continued would loop without end.
+            let unrecorded = ws.iter().all(|w| w.appended.is_none());
             Ok(match (blocked.is_empty(), slow) {
                 (true, _) => none,
+                _ if *stop_hook_active && unrecorded => none,
                 (false, true) => Handled::SlowBlock(render::block_reason(&blocked)),
                 (false, false) => Handled::Reply(HookReply::Block {
                     reason: render::block_reason(&blocked),
@@ -841,7 +850,11 @@ fn errata_for_session(ctx: &Ctx, cwd: &Path, event: Option<&HookEvent>) -> Resul
     let (Some(repo), Some(dir)) = (paths.repo_root.clone(), withsay_dir(&paths)) else {
         return Ok(String::new());
     };
-    if let Some(HookEvent::SessionStart { session, .. }) = event
+    // After a compaction the session goes on: its start state is the one already taken.
+    if let Some(HookEvent::SessionStart {
+        session, source, ..
+    }) = event
+        && source != "compact"
         && let Err(e) = withsay_probe::snapshot::take(&repo, &dir, session)
     {
         eprintln!("withsay: snapshot: {e}");

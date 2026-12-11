@@ -16,7 +16,7 @@ use withsay_core::{
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 
-fn status(ctx: &ProbeCtx) -> Result<Vec<StatusEntry>, ProbeError> {
+pub(crate) fn status(ctx: &ProbeCtx) -> Result<Vec<StatusEntry>, ProbeError> {
     let t = remaining(ctx.deadline).min(STATUS_TIMEOUT);
     Ok(parse_status(&git_ok(
         ctx.repo_root,
@@ -332,10 +332,7 @@ fn observe_commit(claim: &Claim, ctx: &ProbeCtx) -> Result<Observed, ProbeError>
         info.map_err(other)?;
         new_commits += 1;
     }
-    // A change inside a submodule is not something this repository could commit.
-    let dirty = status(ctx)?
-        .iter()
-        .any(|e| e.tracked() && !e.sub.starts_with('S'));
+    let dirty = tracked_dirty(&status(ctx)?);
     Ok(Observed::GitCommit {
         head_sha: head.to_string(),
         start_head: snap.head,
@@ -343,6 +340,14 @@ fn observe_commit(claim: &Claim, ctx: &ProbeCtx) -> Result<Observed, ProbeError>
         dirty,
         sha_resolves: None,
     })
+}
+
+/// A tracked change outside submodules: a change inside a submodule is not something this
+/// repository could commit.
+pub(crate) fn tracked_dirty(entries: &[StatusEntry]) -> bool {
+    entries
+        .iter()
+        .any(|e| e.tracked() && !e.sub.starts_with('S'))
 }
 
 /// Some(unique commit exists); an ambiguous abbreviation is `Unresolved`.
@@ -357,7 +362,9 @@ fn commit_exists(repo: &gix::Repository, sha: &str) -> Result<bool, ProbeError> 
         Some(Err(())) => return Err(ProbeError::Unresolved(format!("ambiguous {sha}"))),
         Some(Ok(id)) => id,
     };
-    Ok(repo.find_commit(id).is_ok())
+    // Only an object that reads back as a non-commit is "not a commit"; a read error is not.
+    let object = repo.find_object(id).map_err(other)?;
+    Ok(object.kind == gix::object::Kind::Commit)
 }
 
 // ---------------------------------------------------------------- git.status
@@ -415,7 +422,8 @@ impl Probe for FilesHash {
 
 fn observe_file(written: &str, ctx: &ProbeCtx) -> Result<Observed, ProbeError> {
     let repo = open(ctx.repo_root)?;
-    let rel = resolve_path(&repo, written, ctx)?;
+    let st = status(ctx)?;
+    let rel = resolve_path(&repo, written, ctx, &st)?;
     let full = ctx.repo_root.join(&rel);
     let meta = std::fs::metadata(&full).ok().filter(|m| m.is_file());
     if meta.as_ref().is_some_and(|m| m.len() > MAX_FILE) {
@@ -448,6 +456,16 @@ fn observe_file(written: &str, ctx: &ProbeCtx) -> Result<Observed, ProbeError> {
         match &snap.head {
             None => Baseline::Absent,
             Some(head) => match blob_at(&repo, head, &rel) {
+                // Unlisted by status, the file is what git checked out from HEAD; raw bytes can
+                // differ from the blob (autocrlf, eol attributes, LFS), so compare blobs.
+                Ok(Some(old)) if !listed(&st, &rel) => match repo.head_id() {
+                    Ok(now) => match blob_at(&repo, &now.to_string(), &rel) {
+                        Ok(Some(new)) if new == old => Baseline::Same,
+                        Ok(_) => Baseline::Differs,
+                        Err(()) => Baseline::Unknown,
+                    },
+                    Err(_) => Baseline::Unknown,
+                },
                 Ok(Some(data)) => compare(&blake3_hex(&data)),
                 Ok(None) => Baseline::Absent,
                 Err(()) => Baseline::Unknown,
@@ -459,6 +477,15 @@ fn observe_file(written: &str, ctx: &ProbeCtx) -> Result<Observed, ProbeError> {
         exists: bytes.is_some(),
         sha256: bytes.as_deref().map(withsay_core::sha256_hex),
         baseline,
+    })
+}
+
+/// True when `git status` lists `rel` (as itself, a rename source, or inside a collapsed directory).
+fn listed(st: &[StatusEntry], rel: &str) -> bool {
+    st.iter().any(|e| {
+        e.path == rel
+            || e.orig.as_deref() == Some(rel)
+            || (e.path.ends_with('/') && rel.starts_with(e.path.as_str()))
     })
 }
 
@@ -482,6 +509,7 @@ fn resolve_path(
     repo: &gix::Repository,
     written: &str,
     ctx: &ProbeCtx,
+    st: &[StatusEntry],
 ) -> Result<String, ProbeError> {
     let unresolved = || ProbeError::Unresolved(cap(written));
     let p = Path::new(written);
@@ -528,14 +556,13 @@ fn resolve_path(
             .collect(),
         Err(_) => Vec::new(), // unborn branch: only the status can name files
     };
-    for e in status(ctx)? {
-        match e.path.strip_suffix('/') {
-            // A new file inside an untracked directory is listed only as the directory.
-            Some(_) if want.starts_with(&e.path) && ctx.repo_root.join(want).is_file() => {
-                paths.push(want.to_string())
-            }
-            Some(_) => {}
-            None => paths.push(e.path),
+    let mut budget = MAX_WALK;
+    for e in st {
+        if e.path.ends_with('/') {
+            // New files inside an untracked directory are listed only as the directory.
+            walk(ctx.repo_root, &e.path, &mut paths, &mut budget).map_err(|_| unresolved())?;
+        } else {
+            paths.push(e.path.clone());
         }
     }
     let found = candidates(paths, want);
@@ -543,6 +570,28 @@ fn resolve_path(
         1 => Ok(found.into_iter().next().expect("one")),
         _ => Err(unresolved()),
     }
+}
+
+/// Entries walked under collapsed untracked directories before giving up on resolving.
+const MAX_WALK: usize = 10_000;
+
+/// Push every file under `dir` (repo-relative, ending in `/`). Symlinks are not followed;
+/// Err when unreadable or over `budget` entries.
+fn walk(root: &Path, dir: &str, out: &mut Vec<String>, budget: &mut usize) -> Result<(), ()> {
+    for entry in std::fs::read_dir(root.join(dir)).map_err(|_| ())? {
+        *budget = budget.checked_sub(1).ok_or(())?;
+        let entry = entry.map_err(|_| ())?;
+        let name = entry.file_name().into_string().map_err(|_| ())?;
+        let rel = format!("{dir}{name}");
+        if entry.file_type().map_err(|_| ())?.is_dir() {
+            if name != ".git" {
+                walk(root, &format!("{rel}/"), out, budget)?;
+            }
+        } else {
+            out.push(rel);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn candidates(paths: impl IntoIterator<Item = String>, want: &str) -> BTreeSet<String> {

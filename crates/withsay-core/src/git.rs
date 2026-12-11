@@ -68,20 +68,20 @@ const ALLOWED_FLAGS: [&str; 8] = [
     "--not",
 ];
 
-/// Free arguments (rev-parse/rev-list args, ls-remote refs) may be one of the allowed flags.
+/// Free arguments (rev-parse/rev-list args) are non-empty and may be one of the allowed flags.
 fn free(arg: &str) -> Result<&str, GitError> {
     let max_count = arg
         .strip_prefix("--max-count=")
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-    if arg.starts_with('-') && !ALLOWED_FLAGS.contains(&arg) && !max_count {
+    if arg.is_empty() || (arg.starts_with('-') && !ALLOWED_FLAGS.contains(&arg) && !max_count) {
         return Err(GitError::Refused(arg.into()));
     }
     Ok(arg)
 }
 
-/// Positional arguments (remote, commit, sha, path) never start with `-`.
+/// Positional arguments (remote, commit, sha, path) are non-empty and never start with `-`.
 fn positional(arg: &str) -> Result<&str, GitError> {
-    if arg.starts_with('-') {
+    if arg.is_empty() || arg.starts_with('-') {
         return Err(GitError::Refused(arg.into()));
     }
     Ok(arg)
@@ -100,7 +100,7 @@ fn argv<'a>(cmd: &GitCmd<'a>) -> Result<Vec<&'a str>, GitError> {
         GitCmd::LsRemote { remote, refs } => {
             let mut v = vec!["ls-remote", positional(remote)?];
             for r in refs {
-                v.push(free(r)?);
+                v.push(positional(r)?);
             }
             v
         }
@@ -251,6 +251,29 @@ mod tests {
             },
             "--upload-pack=x",
         );
+        // Refs are positional: not even an allowed rev-parse flag reaches ls-remote.
+        refused(
+            GitCmd::LsRemote {
+                remote: "origin",
+                refs: &["--branches"],
+            },
+            "--branches",
+        );
+        refused(
+            GitCmd::LsRemote {
+                remote: "origin",
+                refs: &[""],
+            },
+            "",
+        );
+        refused(
+            GitCmd::LsRemote {
+                remote: "",
+                refs: &[],
+            },
+            "",
+        );
+        refused(GitCmd::RevParse { args: &[""] }, "");
         refused(
             GitCmd::LsRemote {
                 remote: "--upload-pack=touch x",

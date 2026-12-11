@@ -183,6 +183,12 @@ impl Probe for GithubPull {
                 (_, true) => body.get(0).cloned(),
                 (_, false) => Some(body),
             };
+            // Only origin was asked; the PR may live on another remote (a fork's upstream).
+            if pull.is_none() && open(ctx.repo_root)?.remote_names().len() > 1 {
+                return Err(ProbeError::Unresolved(format!(
+                    "no PR on {slug}; other remotes not checked"
+                )));
+            }
             let inputs = json!({ "slug": slug, "pr": claim.object.pr });
             Ok((
                 inputs,
@@ -259,6 +265,16 @@ impl Probe for GithubChecks {
                 ))?;
                 let status = fetch(format!("/repos/{slug}/commits/{sha}/status"))?;
                 let observed = ci_observed(&sha, &runs, &status);
+                // shortcut: only the first page of check runs is read; unseen runs may have
+                // failed, so a truncated list without a visible failure proves nothing.
+                let listed = runs["check_runs"].as_array().map_or(0, Vec::len) as u64;
+                let truncated = runs["total_count"].as_u64().unwrap_or(0) > listed;
+                if truncated && matches!(observed, Observed::Ci { failed: 0, .. }) {
+                    return Err(ProbeError::Unresolved(format!(
+                        "only {listed} of {} check runs read",
+                        runs["total_count"]
+                    )));
+                }
                 let pending = matches!(observed, Observed::Ci { pending, .. } if pending > 0);
                 if !pending || remaining(ctx.deadline) <= POLL {
                     return Ok((json!({ "slug": slug, "sha": sha }), observed));

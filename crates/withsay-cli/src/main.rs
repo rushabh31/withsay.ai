@@ -6,6 +6,7 @@ mod pipeline;
 mod render;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use std::io::Write;
 use std::path::PathBuf;
 use withsay_core::exit;
 
@@ -165,7 +166,7 @@ fn main() {
         Err(e) => {
             if let Some(allow) = hook {
                 eprintln!("withsay: {}", e.kind());
-                print!("{allow}");
+                print_allow(allow);
                 std::process::exit(exit::OK);
             }
             let _ = e.print();
@@ -176,17 +177,22 @@ fn main() {
             });
         }
     };
-    let code = match hook {
-        Some(allow) => match std::panic::catch_unwind(|| cmd::run(cli)) {
-            Ok(c) => c,
-            Err(_) => {
-                print!("{allow}");
-                exit::OK
-            }
-        },
-        None => cmd::run(cli),
+    // A panic (e.g. `print!` into a closed pipe) is exit 0 with the Allow form in hook mode
+    // (D10) and exit 1 otherwise, never Rust's 101.
+    let code = match (std::panic::catch_unwind(|| cmd::run(cli)), hook) {
+        (Ok(c), _) => c,
+        (Err(_), Some(allow)) => {
+            print_allow(allow);
+            exit::OK
+        }
+        (Err(_), None) => exit::INTERNAL,
     };
     std::process::exit(code);
+}
+
+/// Unlike `print!`, never panics: a closed stdout (EPIPE) is ignored.
+fn print_allow(allow: &str) {
+    let _ = write!(std::io::stdout().lock(), "{allow}");
 }
 
 #[cfg(test)]

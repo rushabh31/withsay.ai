@@ -32,6 +32,8 @@ fn suite_xml(e: &Env, case: &str) {
 fn row13_slow_stop_exits_2_only_on_contradiction() {
     let e = Env::new();
     let repo = e.fixture();
+    // The re-run tests HEAD, so the tree must hold no uncommitted change.
+    e.git(&repo, &["commit", "-q", "-m", "staged"]);
     e.init(&repo);
     suite(&e, true);
     let input = stop_json("s1", &repo, "All tests pass.");
@@ -55,6 +57,25 @@ fn row13_slow_stop_exits_2_only_on_contradiction() {
         Some(&stop_json("s2", &repo, "All tests pass.")),
     );
     assert_eq!((out.status.code(), stdout(&out).as_str()), (Some(0), ""));
+}
+
+#[test]
+fn slow_contradiction_exits_2_only_for_claude_code_main_stop() {
+    let e = Env::new();
+    let repo = e.fixture();
+    e.git(&repo, &["commit", "-q", "-m", "staged"]);
+    e.init(&repo);
+    suite(&e, true);
+    for (i, (harness, event)) in [("claude-code", "subagent-stop"), ("codex", "stop")]
+        .into_iter()
+        .enumerate()
+    {
+        let input = stop_json(&format!("s{i}"), &repo, "All tests pass.");
+        let out = e.run(&repo, &["hook", harness, event, "--slow"], Some(&input));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{harness} {event}: {err}");
+        assert!(err.contains("does not match what was observed"), "{err}");
+    }
 }
 
 #[test]
@@ -194,6 +215,7 @@ fn row20_init_codex_prints_trust_instruction() {
 fn row11_skipped_tests_contradict_all_tests_pass() {
     let e = Env::new();
     let repo = e.fixture();
+    e.git(&repo, &["commit", "-q", "-m", "staged"]);
     let skip = "<testcase name=\\\"s\\\"><skipped/></testcase>";
     suite_xml(&e, &format!("{skip}{skip}"));
     let out = e.run(&repo, &["check", "all tests pass"], None);
@@ -279,4 +301,56 @@ fn codex_and_opencode_stop_are_routed() {
         "{}",
         stdout(&out)
     );
+}
+
+#[test]
+fn continued_stop_never_blocks_again_when_nothing_was_recorded() {
+    let e = Env::new();
+    let repo = e.fixture();
+    e.init(&repo);
+    // Without the key no verdict is recorded, so a repeat cannot be recognised.
+    std::fs::remove_file(e.home().join("keys/key")).unwrap();
+    let input = |active: bool| {
+        serde_json::json!({"session_id": "s1", "transcript_path": null, "cwd": repo,
+            "hook_event_name": "Stop", "stop_hook_active": active,
+            "last_assistant_message": "Pushed to origin/main."})
+        .to_string()
+    };
+    let out = e.run(&repo, &["hook", "claude-code", "stop"], Some(&input(false)));
+    assert!(stdout(&out).contains("\"block\""), "{}", stdout(&out));
+    let out = e.run(&repo, &["hook", "claude-code", "stop"], Some(&input(true)));
+    assert_eq!((out.status.code(), stdout(&out).as_str()), (Some(0), "{}"));
+}
+
+#[test]
+fn compact_session_start_takes_no_snapshot() {
+    let e = Env::new();
+    let repo = e.fixture();
+    e.init(&repo);
+    let input = serde_json::json!({"session_id": "c1", "cwd": repo,
+        "hook_event_name": "SessionStart", "source": "compact"})
+    .to_string();
+    let out = e.run(&repo, &["errata", "--inject", "claude-code"], Some(&input));
+    assert_eq!(out.status.code(), Some(0));
+    assert!(!repo.join(".withsay/sessions/c1.json").exists());
+}
+
+#[test]
+fn closed_stdout_is_exit_1_not_a_panic_exit() {
+    let e = Env::new();
+    let repo = e.fixture();
+    e.init(&repo);
+    let out = e.run_stdout_closed(&repo, &["check", "-"], "Pushed to origin/main.");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = e.run_stdout_closed(
+        &repo,
+        &["hook", "claude-code", "stop"],
+        &stop_json("s1", &repo, "Pushed to origin/main."),
+    );
+    assert_eq!(out.status.code(), Some(0));
 }

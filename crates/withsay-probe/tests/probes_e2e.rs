@@ -135,6 +135,32 @@ fn rerun_counts_skips_and_leaves_the_live_tree_alone() {
     assert_eq!(git(&repo, &["worktree", "list"]).lines().count(), 1);
 }
 
+#[test]
+fn rerun_with_uncommitted_changes_is_unverifiable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("tracked.txt"), "v1\n").unwrap();
+    git(&repo, &["add", "tracked.txt"]);
+    git(&repo, &["commit", "-q", "-m", "init"]);
+    // The agent's fix is not committed: re-running HEAD would test the old code.
+    std::fs::write(repo.join("tracked.txt"), "v2\n").unwrap();
+    let mut config = Config::default();
+    config.probes.test.command =
+        Some("printf '<testsuite><testcase name=\"a\"/></testsuite>' > report.xml".into());
+    config.probes.test.report = Some("report.xml".into());
+    config.probes.test.allow_unsandboxed = true;
+    let probes = registry(&config, &Env::default());
+    let c = claim(ClaimType::TestPass, false);
+    let err = select(&probes, &c)
+        .unwrap()
+        .observe(&c, &ctx(&repo, &config, 60))
+        .unwrap_err();
+    assert!(matches!(err, ProbeError::Unresolved(_)), "{err:?}");
+    assert_eq!(git(&repo, &["worktree", "list"]).lines().count(), 1);
+}
+
 #[cfg(unix)]
 #[test]
 fn custom_probe_protocol() {

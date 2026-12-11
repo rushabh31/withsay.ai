@@ -233,6 +233,7 @@ pub fn decide(claim: &Claim, obs: &Observation) -> Verdict {
         (
             T::TestPass,
             Observed::TestRun {
+                exit_code,
                 parsed,
                 passed,
                 failed,
@@ -242,7 +243,12 @@ pub fn decide(claim: &Claim, obs: &Observation) -> Verdict {
         ) => {
             if !parsed || passed + failed + skipped == 0 {
                 U
-            } else if *failed > 0 || (*skipped > 0 && claim.object.all == Some(true)) {
+            } else if *failed > 0 {
+                C
+            } else if *exit_code != Some(0) {
+                // The command failed in a way the report does not show (crash, build error).
+                U
+            } else if *skipped > 0 && claim.object.all == Some(true) {
                 C
             } else {
                 V
@@ -286,7 +292,7 @@ pub fn decide(claim: &Claim, obs: &Observation) -> Verdict {
         ) => {
             if *failed > 0 || matches!(combined.as_deref(), Some("failure" | "error")) {
                 C
-            } else if *pending > 0 || *succeeded == 0 {
+            } else if *pending > 0 || *succeeded == 0 || combined.as_deref() == Some("pending") {
                 U
             } else {
                 V
@@ -409,6 +415,7 @@ pub fn reason(claim: &Claim, obs: &Observation, verdict: Verdict) -> String {
         (
             Observed::TestRun {
                 exit_code,
+                parsed,
                 passed,
                 failed,
                 skipped,
@@ -420,6 +427,12 @@ pub fn reason(claim: &Claim, obs: &Observation, verdict: Verdict) -> String {
             V => format!("{passed} passed"),
             C if *failed > 0 => format!("{passed} pass · {failed} failed"),
             C => format!("{passed} pass · {skipped} skipped"),
+            _ if *parsed && passed + failed + skipped > 0 && *exit_code != Some(0) => {
+                match exit_code {
+                    Some(code) => format!("{passed} passed but the test command exited {code}"),
+                    None => format!("{passed} passed but the test command did not exit"),
+                }
+            }
             _ => match exit_code {
                 Some(code) => format!("no test results (exit {code})"),
                 None => "no test results (no exit code)".into(),
@@ -466,6 +479,9 @@ pub fn reason(claim: &Claim, obs: &Observation, verdict: Verdict) -> String {
             ),
             V => format!("{} passed on {}", plural(*succeeded, "check"), short(sha)),
             _ if *pending > 0 => format!("{} still running", plural(*pending, "check")),
+            _ if combined.as_deref() == Some("pending") => {
+                format!("combined status is still pending on {}", short(sha))
+            }
             _ => format!("no checks on {}", short(sha)),
         },
     };
@@ -741,10 +757,14 @@ mod tests {
 
     #[test]
     fn test_pass_rows() {
-        let run = |parsed, passed, failed, skipped| Observed::TestRun {
+        let run = |parsed: bool, passed: u32, failed: u32, skipped| Observed::TestRun {
             sha: A.into(),
             command: "cargo test".into(),
-            exit_code: Some(101),
+            exit_code: Some(if !parsed || failed > 0 || passed == 0 {
+                101
+            } else {
+                0
+            }),
             parsed,
             passed,
             failed,
@@ -790,6 +810,28 @@ mod tests {
             run(true, 12, 0, 3),
             V,
             "12 passed, 3 skipped",
+        );
+        // Regression: a failing exit with no failure in the report (crash, build error) is not a pass.
+        let crashed = |skipped| {
+            let mut o = run(true, 12, 0, skipped);
+            if let Observed::TestRun { exit_code, .. } = &mut o {
+                *exit_code = Some(101);
+            }
+            o
+        };
+        check(
+            ClaimType::TestPass,
+            d(),
+            crashed(0),
+            U,
+            "12 passed but the test command exited 101",
+        );
+        check(
+            ClaimType::TestPass,
+            all(),
+            crashed(2),
+            U,
+            "12 passed but the test command exited 101",
         );
     }
 
@@ -899,6 +941,14 @@ mod tests {
             ci(5, 0, 0, Some("success")),
             V,
             "5 checks passed on a71b3f2",
+        );
+        // Regression: completed check runs do not outweigh a combined status still pending.
+        check(
+            ClaimType::CiPass,
+            d(),
+            ci(5, 0, 0, Some("pending")),
+            U,
+            "combined status is still pending on a71b3f2",
         );
     }
 

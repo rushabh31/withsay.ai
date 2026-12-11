@@ -18,7 +18,7 @@ pub struct Snapshot {
     pub heads: BTreeMap<String, String>,
     /// Repo-relative path → BLAKE3 hex (None = deleted) for every path `git status` lists.
     pub dirty: BTreeMap<String, Option<String>>,
-    /// Ignored and untracked directories (trailing '/'), and files too large to hash; contents not hashed.
+    /// Ignored and untracked directories (trailing '/'), and files too large or unreadable to hash.
     pub ignored_dirs: Vec<String>,
 }
 
@@ -106,10 +106,13 @@ fn capture(repo_root: &Path, session: &str) -> Result<Snapshot, ProbeError> {
             // Submodule worktrees and oversized files are not hashed.
             Ok(m) if m.is_dir() => ignored_dirs.push(format!("{}/", e.path)),
             Ok(m) if m.len() > MAX_FILE => ignored_dirs.push(e.path),
-            Ok(_) => {
-                let hash = std::fs::read(&full).map(|b| blake3_hex(&b)).ok();
-                dirty.insert(e.path, hash);
-            }
+            Ok(_) => match std::fs::read(&full) {
+                Ok(b) => {
+                    dirty.insert(e.path, Some(blake3_hex(&b)));
+                }
+                // Present but unreadable: its start state is unknown, not "deleted".
+                Err(_) => ignored_dirs.push(e.path),
+            },
         }
     }
     Ok(Snapshot {
