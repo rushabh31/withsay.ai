@@ -56,7 +56,9 @@ Not available in v0.1–v0.3: OS keychain storage, signing with an existing SSH 
 3. **Roots.** Recompute the Merkle root at each checkpoint and verify the checkpoint signature. Entries after the last checkpoint are reported as an unchecked tail, a warning rather than a failure.
 4. **Consistency.** Check the consistency proof between each pair of successive checkpoints: nothing was removed or reordered.
 5. **Chain and errata.** Each `prev_receipt` matches the previous entry, and each erratum cites an earlier `CONTRADICTED` verdict for the same claim.
-6. **Anchors.** `--against git-remote|rekor` is refused (exit 64) until v0.5.
+6. **Anchors** (`--against`, v0.8). Steps 1–5 run first.
+   - `git-remote`: `git ls-remote` on `ledger.anchor_remote`; no `refs/withsay/checkpoints` there fails with `not anchored`. Otherwise it fetches that ref into `refs/withsay/remote-checkpoints` and reads its `checkpoints` file. Every remote checkpoint must be signed by a trusted key, must equal a local checkpoint (origin, size, root and signature), and must not be larger than the local tree. A larger one means the local ledger was truncated after anchoring, a different one that it was rewritten: both fail (exit 4). The output gives `unanchored`, the number of local entries after the newest remote checkpoint.
+   - `rekor`: offline, on the newest `.withsay/anchors/rekor/<size>.json`. Its `canonicalizedBody` digest must be SHA-512 of a local checkpoint note, its public key a trusted key, its Ed25519ph signature valid, and its inclusion proof must hash to its `rootHash` (RFC 6962). Rekor's own checkpoint signature is checked only when `ledger.rekor_key` is set; otherwise the output says `rekor checkpoint signature not checked`, and the proof shows internal consistency only. `integratedTime` is ignored (always 0 in Rekor v2). (u) The SHA-512 digest with `PKIX_ED25519_PH`, and acceptance by the public Rekor instance, are not confirmed against a real Rekor.
 
 Changing any single byte of `entries.jsonl` or `checkpoints.txt`, or removing or swapping lines, makes `verify` exit 4. Verifying with a different public key (`--key other.pub`) also exits 4.
 

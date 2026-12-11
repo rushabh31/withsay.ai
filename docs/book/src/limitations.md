@@ -7,7 +7,7 @@ This chapter lists what is known not to work, not to exist yet, or not to be con
 | Item | State |
 | --- | --- |
 | `withsay watch`, `withsay export` | Exit 64, "not available in this version" |
-| `verify --against git-remote\|rekor`, checkpoint anchoring | Exit 64; `--anchor` and `ledger.anchor` are stored with no effect before v0.5 |
+| Rekor anchoring (`ledger.anchor = "rekor"`) | Tested only against a local fake Rekor. (u) The SHA-512 digest with `PKIX_ED25519_PH`, and acceptance by the public Rekor instance, are not confirmed against a real Rekor. Rekor's checkpoint signature is checked only with `ledger.rekor_key`, and only for an Ed25519 log key. |
 | `trace --embeddings`, paraphrase matching | Exit 64; `trace.embeddings` is parsed and unused |
 | Tracing claims in code comments | Deferred; it needs a parser this version does not include |
 | Content checks on `file.write` | Not implemented; the probe compares hashes only |

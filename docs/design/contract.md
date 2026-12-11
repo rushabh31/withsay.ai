@@ -27,7 +27,7 @@ The TSD leaves these open or contradicts itself. Each is the simplest reading th
 | D16 | Dependencies designed out: no regex, glob, XML, tantivy, tree-sitter, fastembed, octocrab, tokio. GitHub uses `ureq` (sync). JUnit is read with a tag scanner. Trace scans files directly (no full-text index). **Code-comment tracing is deferred** (needs tree-sitter); `artifact_kind = 'code'` stays in the schema, unused. Embedding stage: off, not implemented. | Only the orchestrator edits root deps; none of these is needed for the acceptance criteria. |
 | D17 | Config "tighten" rules per field: §2.7. `policy.strike` from the repo layer may only turn `auto` into `propose`. `token_cmd`, `allow_unsandboxed`, key dir are never repo-settable. | TSD: repo can tighten, never loosen. |
 | D18 | New config keys, the minimum needed: `probes.test.allow_unsandboxed`, `probes.test.format`, `probes.test.report`. | The background handler takes no flags; the report location is otherwise unknowable. |
-| D19 | `init --scope` defaults to `project`; init prints a hint to also install at user scope. `--anchor` is stored in config and has no effect before v0.5. `verify --against`, `watch`, `export`, `trace --embeddings` exit 64 "not available in this version". | Least invasive default; these belong to no in-scope milestone. |
+| D19 | `init --scope` defaults to `project`; init prints a hint to also install at user scope. `--anchor` writes `ledger.anchor` (at most `git-remote`) into the repository config; `withsay anchor` and `verify --against` exist from v0.8 (frameworks.md §18, A1–A6). `watch`, `export`, `trace --embeddings` exit 64 "not available in this version". | Least invasive default; these belong to no in-scope milestone. |
 | D20 | Strike writes the journal line **before** the rename (write-ahead), reversing TSD steps 3–4. | A crash between rename and journal would leave a strike that cannot be undone. |
 | D21 | `occurrence.derived_from` stays NULL through v0.3. | TSD allows NULL when order is unknown. |
 | D22 | `check` works without `withsay init`: it probes and prints, footer `unsigned · not recorded`. It never creates a key or `.withsay/`. | Key generation must never be a side effect. |
@@ -389,7 +389,7 @@ pub struct TestCfg  { pub command: Option<String>, pub timeout_s: u64, pub netwo
 pub struct GithubCfg { pub token_cmd: Option<String> }
 pub struct DeployCfg { pub health_url: Option<String> }                                   // parsed, unused in scope
 pub struct TraceCfg { pub paths: Vec<String>, pub embeddings: bool }                      // embeddings parsed, unused
-pub struct LedgerCfg { pub anchor: Anchor }                                               // parsed, unused in scope
+pub struct LedgerCfg { pub anchor: Anchor, pub anchor_remote: String, pub rekor_url: Option<String>, pub rekor_key: Option<String> } // §18 A1
 pub struct Privacy  { pub store_excerpts: bool, pub excerpt_max: usize, pub redact: Vec<String> }
 impl Default for Config {}
 /// CLI flags that override config. Applied last; not part of the hash.
@@ -398,7 +398,7 @@ pub struct Loaded { pub config: Config, pub config_sha256: String, pub warnings:
 #[derive(Debug, thiserror::Error)] pub enum ConfigError { /* Io{path}, Parse{path,message}, Invalid{key,message} */ }
 impl Config { pub fn load(paths: &Paths, env: &Env, flags: &Flags) -> Result<Loaded, ConfigError>; }
 ```
-Defaults: `strike = propose`, `block_stop_on = ["CONTRADICTED"]`, `test.command = None`, `timeout_s = 300`, `network = false`, `allow_unsandboxed = false`, `format = junit`, `report = None`, `token_cmd = None` (the GitHub probe then tries `$GITHUB_TOKEN`, then `gh auth token`), `health_url = None`, `trace.paths = ["CLAUDE.md", "AGENTS.md"]`, `embeddings = false`, `anchor = git-remote`, `store_excerpts = true`, `excerpt_max = 160`, `redact = ["secrets", "emails"]`.
+Defaults: `strike = propose`, `block_stop_on = ["CONTRADICTED"]`, `test.command = None`, `timeout_s = 300`, `network = false`, `allow_unsandboxed = false`, `format = junit`, `report = None`, `token_cmd = None` (the GitHub probe then tries `$GITHUB_TOKEN`, then `gh auth token`), `health_url = None`, `trace.paths = ["CLAUDE.md", "AGENTS.md"]`, `embeddings = false`, `anchor = none` (frameworks.md §18 A1), `anchor_remote = "origin"`, `rekor_url = None`, `rekor_key = None`, `store_excerpts = true`, `excerpt_max = 160`, `redact = ["secrets", "emails"]`.
 
 TOML keys are exactly the TSD "Configuration" block plus D18's three keys under `[probes.test]`. Unknown keys are ignored with a warning.
 
@@ -419,7 +419,8 @@ Repo-layer rule per key ("base" = value after system+user):
 | `probes.deploy.health_url` | applied only if base is None |
 | `trace.paths` | union with base |
 | `trace.embeddings` | ignored |
-| `ledger.anchor` | `max(base, repo)` in the order `none < git-remote < rekor` |
+| `ledger.anchor` | `max(base, min(repo, git-remote))` in the order `none < git-remote < rekor` |
+| `ledger.anchor_remote`, `ledger.rekor_url`, `ledger.rekor_key` | ignored (user config only) |
 | `privacy.store_excerpts` | `base && repo` |
 | `privacy.excerpt_max` | `min(base, repo)` |
 | `privacy.redact` | union with base |
@@ -808,7 +809,7 @@ The CLI exits 0 when `ok()`, else 4. Steps (each failure is recorded; later step
 3. **Roots.** Recompute leaf hashes. For every checkpoint: origin matches, signature verifies under a trusted key whose note key id matches, `size ≤ entries`, and `root(leaves[..size])` equals the checkpoint root. Sizes strictly increase. `entries > 0` with no checkpoint is a failure. Entries past the last checkpoint are counted in `unchecked_tail` (a warning, not a failure: a crash can leave them, and the next writer covers them).
 4. **Consistency.** For each successive pair of checkpoints, `verify_consistency(m, n, root_m, root_n, consistency_proof(leaves[..n], m))` holds.
 5. **Chain and errata.** `prev_receipt` of entry *i* equals the receipt hash of entry *i−1* (null at 0). Every `erratum` entry's `erratum.receipt` equals the hash of an **earlier** `verdict` entry with verdict `CONTRADICTED` and the same claim id.
-6. **Anchors.** `--against` is v0.5; not implemented (D19).
+6. **Anchors.** `--against git-remote|rekor` from v0.8: frameworks.md §18, A4 and A6.
 
 Required tests: proptest that flipping any single byte of `entries.jsonl` or `checkpoints.txt` (to any different value) makes `ok()` false; removing or swapping lines fails; an untouched ledger passes; a v0.1 golden ledger checked into `crates/withsay-ledger/tests/fixtures/` keeps verifying.
 
@@ -1185,9 +1186,10 @@ Global flags: `--json`, `--no-color`, `--no-banner`, `-q`, `-v`. Parsing follows
 
 | Command | Flags | Milestone |
 | --- | --- | --- |
-| `withsay init` | `--harness claude-code,codex,opencode` (default `claude-code`), `--scope user\|project` (default `project`), `--anchor git-remote` (stored only) | v0.1 (claude-code); v0.3 (codex, opencode) |
+| `withsay init` | `--harness claude-code,codex,opencode` (default `claude-code`), `--scope user\|project` (default `project`), `--anchor none\|git-remote\|rekor` (repository config; rekor is written as git-remote) | v0.1 (claude-code); v0.3 (codex, opencode) |
 | `withsay check [TEXT\|-]` | `--probe <kind>`, `--json`, `--offline`, `--allow-unsandboxed` | v0.1; re-probe of the last run v0.2 |
-| `withsay verify [LEDGER]` | `--key <pub>` (repeatable; a `key.pub` path or line), `--against git-remote\|rekor` (refused, D19) | v0.1 |
+| `withsay verify [LEDGER]` | `--key <pub>` (repeatable; a `key.pub` path or line), `--against git-remote\|rekor` (v0.8, §18 A4, A6) | v0.1 |
+| `withsay anchor` | `-q`, `--quiet` | v0.8 (frameworks.md §18 A2, A3, A5) |
 | `withsay hook <harness> <event>` | `--slow` | v0.1 (`claude-code stop`, `subagent-stop`); v0.2 (`--slow`); v0.3 (`post-write`, codex, opencode) |
 | `withsay errata` | `--list` (default), `--inject <harness>`, `--withdraw <id>` | v0.1 (`--list`, `--inject claude-code`, `--withdraw`); v0.3 (inject codex, opencode) |
 | `withsay trace <claim>` | `--paths <glob>` (repeatable, added to `trace.paths`), `--embeddings` (refused), `--json` | v0.3 |

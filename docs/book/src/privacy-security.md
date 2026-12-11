@@ -11,7 +11,7 @@ A fully adversarial agent with unrestricted shell access can defeat any local to
 | Threat | Mitigation in v0.1–v0.3 | Residual risk |
 | --- | --- | --- |
 | Agent edits hooks or config to switch Withsay.ai off | Install hooks at user scope as well as project scope; the repository config can only tighten; the config hash is signed into every checkpoint | An agent with shell access can still edit user files. `verify` shows the gap in checkpoints. |
-| Agent edits the ledger | Signatures on every entry, Merkle consistency proofs between checkpoints, a checkpoint after every run that appended | Entries after the last checkpoint can be dropped without proof. Anchoring checkpoints outside the machine is not available before v0.5. |
+| Agent edits the ledger | Signatures on every entry, Merkle consistency proofs between checkpoints, a checkpoint after every run that appended | Entries after the last checkpoint can be dropped without proof. Without anchoring (`ledger.anchor`, off by default), rewriting both log files with the same key is not detectable; with it, `verify --against` compares with the anchored copy. |
 | Agent reads the signing key | Key file with mode 0600; `key_id` in every receipt | The key file is readable by the user's processes, the agent included. OS keychain storage is not implemented. |
 | Prompt injection through probed content | Probe output is stored as hashes and short, capped, quoted excerpts; never passed to the agent as instructions | A quoted excerpt can still be read by the model. |
 | Replay of an old `VERIFIED` receipt | Session and turn ids, the `prev_receipt` chain, probe timestamps, the `STALE` state | None known. |
@@ -29,5 +29,6 @@ A fully adversarial agent with unrestricted shell access can defeat any local to
   - `git.push` claims run `git ls-remote` against your configured remotes. `--offline` stops it.
   - GitHub probes [v0.2] call the GitHub API with your token if one is found.
   - Strikes on pull requests [v0.3] post a comment through the GitHub API.
-- Nothing else leaves the machine. Git notes written by a strike are local; Withsay.ai prints the push command and never pushes. Checkpoint anchoring is not available before v0.5, and `withsay export` is not available in this version.
+  - `withsay anchor` [v0.8], only when you set `ledger.anchor` (default `none`): `git-remote` pushes the signed checkpoints (origin, tree sizes, roots, config hash; no receipt content) to `refs/withsay/checkpoints` on `ledger.anchor_remote`; `rekor` also sends the latest checkpoint's SHA-512 digest, an Ed25519ph signature and your public key to the public log at `ledger.rekor_url`, where they stay forever. A repository config can ask for `git-remote` only. (u) The SHA-512 digest with `PKIX_ED25519_PH`, and acceptance by the public Rekor instance, are not confirmed against a real Rekor.
+- Nothing else leaves the machine. Git notes written by a strike are local; Withsay.ai prints the push command and never pushes. `withsay export` is not available in this version.
 - Storing transcripts and claim text can bring duties under GDPR and India's DPDP rules. There is no hosted storage.

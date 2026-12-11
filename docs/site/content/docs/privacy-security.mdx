@@ -7,7 +7,7 @@ The agent being checked runs on the same machine, with the same user's permissio
 
 ## What withsay does not defend against
 
-A fully adversarial agent with unrestricted shell access can defeat any local tool. It can edit your user-level hooks and config, read the signing key from disk, or stop the daemon. withsay targets mistaken and over-confident agents. Against deliberate tampering it makes the change leave evidence (a broken signature, a gap in checkpoints, a changed config hash) rather than prevent it. Entries written after the last checkpoint can be dropped without proof, and anchoring checkpoints outside the machine is not available yet.
+A fully adversarial agent with unrestricted shell access can defeat any local tool. It can edit your user-level hooks and config, read the signing key from disk, or stop the daemon. withsay targets mistaken and over-confident agents. Against deliberate tampering it makes the change leave evidence (a broken signature, a gap in checkpoints, a changed config hash) rather than prevent it. Entries written after the last checkpoint can be dropped without proof, and without anchoring (`ledger.anchor`, off by default) rewriting both log files with the same key is not detectable.
 
 ## Threat model
 
@@ -38,6 +38,7 @@ Only these, from your machine, with your credentials:
 - `git.push` claims run `git ls-remote` against your configured remotes. `--offline` stops it.
 - GitHub probes call the GitHub API with your token, if one is found.
 - Strikes on pull requests post a comment through the GitHub API.
+- `withsay anchor`, only when you set `ledger.anchor` (default `none`): `git-remote` pushes the signed checkpoints (origin, tree sizes, roots, config hash; no receipt content) to `refs/withsay/checkpoints` on `ledger.anchor_remote`; `rekor` also sends the latest checkpoint's SHA-512 digest, an Ed25519ph signature and your public key to the public log at `ledger.rekor_url`, where they stay forever. A repository config can ask for `git-remote` only. (u) The SHA-512 digest with `PKIX_ED25519_PH`, and acceptance by the public Rekor instance, are not confirmed against a real Rekor.
 - `withsay serve --otel-endpoint <url>` and `withsay mcp --otel-endpoint <url>` post one span per witness call, carrying claim excerpts and verdict reasons (never tool arguments, results or error text). It is off unless you pass the flag.
 
 Nothing else leaves the machine. Git notes written by a strike are local; withsay prints the push command and never pushes. There is no hosted storage. Storing transcripts and claim text can bring duties under data-protection law such as GDPR or India's DPDP rules.
