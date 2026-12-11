@@ -30,9 +30,9 @@ WITHSAY_BIN=../../target/debug/withsay uv run main.py
 
 You need Python 3.11 or later and [uv](https://docs.astral.sh/uv/). The only dependency is
 `../../clients/python`. The spans are built in code, so the run needs no network, no API key and no model.
-`withsay.testing.Daemon` cannot pass extra arguments to `serve`. The example therefore uses its temp env (a temp
-`HOME` and root) and starts its own `withsay serve --otel-file <temp>/spans.jsonl` on a second root inside it. For
-the same reason, `WITHSAY_SERVE` is not honoured here.
+`withsay.testing.Daemon(serve_args=("--otel-file", path))` starts `withsay serve --otel-file <temp>/spans.jsonl` in
+a temp directory with a temp `HOME`. `WITHSAY_SERVE` is not honoured here, because the example needs its own
+emitting daemon.
 
 ## Expected output
 
@@ -61,8 +61,8 @@ all checks passed
 
 ## Notes
 
-- `Client.witness` returns a `WitnessResult` without the `otel` member, so scenario E uses `client.request("witness",
-  …)` to show it.
+- `WitnessResult.otel` reports what an OTLP document converted to (`semconv`, `spans`, `calls`, `coverage`,
+  `notes`); it is `None` for a native trace. Scenario E prints it.
 - Only `execute_tool` spans and MCP `tools/call` spans become calls. Calls are never rebuilt from
   `gen_ai.input.messages` / `gen_ai.output.messages`. A span without a result attribute counts as unknown content,
   not as empty.
