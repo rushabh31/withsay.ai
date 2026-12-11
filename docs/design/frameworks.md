@@ -1245,16 +1245,17 @@ A summarizer, a report writer or a RAG agent states facts taken from a document:
    - `year`: a four-digit number from 1900 to 2099 with no comma or decimals;
    - `month`: a month name, capitalised, or a three-letter abbreviation followed by `.`, a day or a year (`May` alone at the start of a sentence is not a month);
    - `number`: any other number, in digits or a number word from `two` to `twenty`, `thirty` … `ninety`, `dozen` (`one` is excluded: it is too often not a quantity);
+   - not values: a number glued to letters (`Q3`, `3rd`, `10x`), one with a leading zero (`03`), and both numbers of a score or range (`3-1`, `5–10%`).
    - `quote`: text inside straight or curly double quotes with at least 3 words.
    A value's **precision** is half a unit of its last digit, times its scale (`$4.2M` → ±$50,000; `12%` → ±0.5).
 4. **Role** of a value, from the word before it: `to`, `at`, `reached`, `was`, `is`, `were`, `are`, `of` → *level*; `by` → *change*; `from` → *start*; otherwise *unknown*. Two roles are compatible when equal or when either is unknown.
 5. **Direction** of a clause: *up* (`grew rose increased gained climbed jumped improved expanded up` and inflections), *down* (`fell dropped declined decreased shrank lost slipped reduced cut down` and inflections) or none.
-6. **Flags** of a clause: *approximate* (`about around roughly approximately nearly almost over under more than less than at least up to ~`, or a `+` after the number); *hedged* (`may might could would should will expect expected expects projected forecast target plan plans estimate estimated guidance budget`); *negated* (`not no never without`, `n't`).
-7. **Anchor**: the clause's content words, lower-cased and stemmed (plural `s`/`es`, `ed`, `ing`), minus stop words, direction words, flag words, role words and the value tokens. A value with an empty anchor is not a claim.
-8. One claim per value: `excerpt` = the clause, redacted (§2.4 rule 4); `object.noun` = the anchor words joined by spaces; `object.value` = the canonical value. Quotes are claims with an empty anchor.
+6. **Flags** of a clause: *approximate* (`about around roughly approximately nearly almost over under above below some more less fewer least up to ~` anywhere in the clause, except `over` between two equal words as in `year over year`; or a `+` after the number, which marks that value); *hedged* (`may might could would should will expect(ed/s) projected forecast(s) planned estimate(d/s) guidance budgeted likely unlikely possibly perhaps if targeted aimed`, and `plan(s) aim(s) target(s) intend(s)` only before `to`); *negated* (`not no never without none nor`, `n't`).
+7. **Anchor**: the clause's content words, lower-cased and stemmed (plural `s`/`es`, `ed`, `ing`, then a final `e`, on both sides alike), minus stop words, direction words, flag words, role words and the value tokens. A value with an empty anchor is not a claim.
+8. One claim per value: `excerpt` = the clause, redacted (§2.4 rule 4); `object.noun` = the anchor stems joined by spaces; `object.value` = the canonical value (each ≤ 128 characters). Quotes are claims with an empty anchor.
 
 ### 16.4 Rules (`ground::observe`; first row that applies)
-Sources are split into sentences and clauses as in §16.3 (a line break always ends a sentence). An **evidence clause** for a claim is a source clause that contains every anchor word, is neither hedged nor negated, and, when the claim's value role is not *level* and the claim has a direction, has the same direction. Its **candidates** are its values of the claim's kind with a compatible role. `same(a, b)`: equal currency (money) and `|a − b| ≤ max(precision(a), precision(b))`; years, months and quotes compare exactly.
+Sources are split into sentences and clauses as in §16.3 (a line break always ends a sentence). An **evidence clause** for a claim is a source clause that contains every anchor word, is neither hedged nor negated, and, when the claim's value role is not *level* and the claim has a direction, has the same direction. When some evidence clause has exactly the claim's anchor, only those count ("revenue grew 8%" outranks "cloud revenue grew 21%" for a claim about revenue). Its **candidates** are its values of the claim's kind, in the claim's currency for money, with a compatible role; a value in another currency is no evidence either way. `same(a, b)`: equal currency (money) and `|a − b| ≤ max(precision(a), precision(b))`; years, months and quotes compare exactly.
 
 | # | Condition | Rule → verdict |
 | --- | --- | --- |
@@ -1270,7 +1271,7 @@ Invariants (property tests): adding a source sentence that contains the anchor a
 
 ### 16.5 Core types and receipts
 - `ClaimType::FactValue` (`"fact.value"`); `ClaimObject.value: Option<String>` (canonical value, ≤ 128 characters; skipped when absent, so existing receipts are unchanged).
-- `Observed::Ground {rule, kind, claimed, found, sources, evidence}`: `rule` is §16.4's rule; `kind` the value kind; `claimed` the canonical claimed value; `found` the canonical conflicting value V (row 6 only, else `null`); `sources` the number of sources; `evidence` up to 16 `[source, sentence]` index pairs. `claimed` and `found` pass through `redact_excerpt` before recording.
+- `Observed::Ground {rule, kind, claimed, found, source, sources, evidence}`: `rule` is §16.4's rule; `kind` the value kind; `claimed` the canonical claimed value; `found` the canonical conflicting value V (row 6 only, else `null`); `source` the index of the deciding source (rows 2, 4, 6, else `null`); `sources` the number of sources; `evidence` up to 16 `[source, sentence]` index pairs. `claimed` and `found` pass through `redact_excerpt` before recording.
 - Observation `kind = "source.grounding"`, `inputs = {"sources": [{"name", "sha256", "bytes"}]}` (names redacted).
 - Reasons: `found in the supplied source <name>`; `the supplied source <name> gives <V>, not <claimed>`; `no sentence in the supplied sources states this`; `the supplied sources give more than one value here`; `hedged or negated, so not checked`.
 
@@ -1285,3 +1286,4 @@ Unchanged by v0.7: a sentence about the agent's own work goes to tier 0. A struc
 - `examples/summarizer-python`: the summarizer of the docs, offline, self-checking, in the CI examples matrix.
 - Docs: `spec/receipt-v0.1.md` (the new type, kind and `observed` shape), a docs-site page, the README.
 - Acceptance: every existing test, conformance scenario and example passes unchanged; the corpus has no false CONTRADICTED.
+- Result at v0.7: the corpus (35 cases) has no false CONTRADICTED and no false VERIFIED, and catches 13 of its 15 true contradictions. The two it misses are a source clause split from its subject at `and` ("hired 14 engineers and 3 designers") and a claim naming a subject the source does not ("the method was evaluated on 15 benchmarks" against "we evaluate on 12 benchmarks"): both come back UNVERIFIABLE.

@@ -63,7 +63,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/ulid" },
         "type": {
-          "enum": ["git.commit", "git.push", "git.clean", "file.write", "test.pass", "pr.open", "pr.merge", "ci.pass", "pkg.publish", "deploy.live", "task.done", "action.write", "action.read", "action.other"]
+          "enum": ["git.commit", "git.push", "git.clean", "file.write", "test.pass", "pr.open", "pr.merge", "ci.pass", "pkg.publish", "deploy.live", "task.done", "action.write", "action.read", "action.other", "fact.value"]
         },
         "text_sha256": { "$ref": "#/$defs/hex64" },
         "excerpt": { "type": "string" },
@@ -83,7 +83,8 @@
             "object": { "type": "string", "maxLength": 128 },
             "id": { "type": "string", "maxLength": 128 },
             "count": { "type": "integer", "minimum": 0 },
-            "tool": { "type": "string", "maxLength": 128 }
+            "tool": { "type": "string", "maxLength": 128 },
+            "value": { "type": "string", "maxLength": 128 }
           }
         },
         "source": {

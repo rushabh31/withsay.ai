@@ -167,7 +167,7 @@ The fields appear in this order. A field that does not apply to the kind is omit
 | Field | Type | Notes |
 | --- | --- | --- |
 | `id` | ULID | |
-| `type` | one of `git.commit`, `git.push`, `git.clean`, `file.write`, `test.pass`, `pr.open`, `pr.merge`, `ci.pass`, `pkg.publish`, `deploy.live`, `task.done`, and for structured (tier-0) claims `action.write`, `action.read`, `action.other` | |
+| `type` | one of `git.commit`, `git.push`, `git.clean`, `file.write`, `test.pass`, `pr.open`, `pr.merge`, `ci.pass`, `pkg.publish`, `deploy.live`, `task.done`, and for structured (tier-0) claims `action.write`, `action.read`, `action.other`, and for values stated about a supplied document `fact.value` (§6.4) | |
 | `text_sha256` | 64 hex | `sha256_hex(normalise(matched text))`, Appendix A |
 | `excerpt` | string | The quoted text. It is `"sha256:<text_sha256>"` when excerpts are off or a secret or email pattern matched. |
 | `hedged` | boolean | |
@@ -216,6 +216,22 @@ A claim checked against the agent run's own tool trace (no world probe) has `pro
 | `uncovered` | `UNVERIFIABLE` | `no trace rule covers this claim` |
 
 `reason` is at most 200 characters.
+
+### 6.4 Source-grounding observations
+
+A value stated about a document the app supplied (a percentage, an amount of money, a year, a month or date, a count, or a quote) is a claim of `type` `fact.value`, checked against that document. Its probe has `probe.kind = "source.grounding"`. As in §6.3, these are new enum values and a new `observed` shape only; `predicateType` stays `https://withsay.ai/receipt/v0.1`. A grounding `VERIFIED` means *found in the supplied source*, not *true*.
+
+The claim's `object` has `object` (the anchor stems that name what the value is about, e.g. `"berlin offic reopen"`) and `value` (the canonical claimed value, e.g. `"12%"`, `"USD 4200000"`, `"March"`). `text_sha256` hashes both, so a corrected value is a different claim.
+
+`probe.inputs` is `{"sources": [{name, sha256, bytes}]}`: each supplied document's name, the SHA-256 of its text and its size. The text itself is never stored. `observed` is `{rule, kind, claimed, found, source, sources, evidence}`: `rule` is the deciding rule below; `kind` is `"percent"`, `"money"`, `"year"`, `"month"`, `"number"` or `"quote"`; `claimed` is the canonical claimed value; `found` is the conflicting value for `conflict`, else `null`; `source` is the index in `inputs.sources` of the deciding document, or `null`; `sources` is the number of documents; `evidence` lists up to 16 `[source, sentence]` index pairs.
+
+| `rule` | `verdict` | `reason` shape |
+| --- | --- | --- |
+| `found` | `VERIFIED` | `found in the supplied source q3-report.txt` |
+| `conflict` | `CONTRADICTED` | `the supplied source q3-report.txt gives 8%, not 12%` |
+| `absent` | `UNVERIFIABLE` | `no sentence in the supplied sources states this` |
+| `ambiguous` | `UNVERIFIABLE` | `the supplied sources give more than one value here` |
+| `hedged` | `UNVERIFIABLE` | `hedged or negated, so not checked` |
 
 ## 7. The erratum record
 

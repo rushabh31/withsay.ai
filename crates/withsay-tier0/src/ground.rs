@@ -349,8 +349,9 @@ pub fn to_claim(c: &GroundClaim, source: &Source, privacy: &Privacy) -> Claim {
         excerpt: redact_excerpt(&c.excerpt, privacy),
         hedged: c.hedged,
         object: ClaimObject {
-            noun: (!c.anchor.is_empty()).then(|| c.anchor.join(" ")),
-            value: Some(value),
+            // The schema caps both at 128 characters.
+            noun: (!c.anchor.is_empty()).then(|| c.anchor.join(" ").chars().take(128).collect()),
+            value: Some(value.chars().take(128).collect()),
             ..Default::default()
         },
         source: source.clone(),
