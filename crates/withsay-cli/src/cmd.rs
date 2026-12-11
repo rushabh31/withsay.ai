@@ -13,26 +13,27 @@ use withsay_core::{
     StrikePolicy, StrikeState, Verdict, exit, now_rfc3339, sha256_hex, strike_transition,
 };
 use withsay_ledger::{ErratumRow, Index, Ledger, PublicKey, ReceiptRow, Signer};
+use withsay_strike::UndoReport;
 
 /// A failed command: exit code and one line for stderr.
 pub struct Fail(pub i32, pub String);
-type Out = Result<i32, Fail>;
+pub(crate) type Out = Result<i32, Fail>;
 
-fn internal(e: impl std::fmt::Display) -> Fail {
+pub(crate) fn internal(e: impl std::fmt::Display) -> Fail {
     Fail(exit::INTERNAL, e.to_string())
 }
-fn usage(msg: impl Into<String>) -> Fail {
+pub(crate) fn usage(msg: impl Into<String>) -> Fail {
     Fail(exit::USAGE, msg.into())
 }
 
-struct Ctx {
-    g: Global,
-    env: Env,
-    cwd: PathBuf,
+pub(crate) struct Ctx {
+    pub g: Global,
+    pub env: Env,
+    pub cwd: PathBuf,
 }
 
 impl Ctx {
-    fn paths(&self) -> Result<Paths, Fail> {
+    pub(crate) fn paths(&self) -> Result<Paths, Fail> {
         Paths::resolve(&self.cwd, &self.env).map_err(internal)
     }
     fn color(&self) -> bool {
@@ -46,11 +47,16 @@ impl Ctx {
 }
 
 pub fn run(cli: Cli) -> i32 {
-    let ctx = Ctx {
-        g: cli.g,
-        env: Env::from_process(),
-        cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-    };
+    let mut env = Env::from_process();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    if let Some(root) = &cli.g.root {
+        // Canonical, so `--root .` and the path clients discover agree; a missing dir stays as given.
+        let root = cwd.join(root);
+        let root = root.canonicalize().unwrap_or(root);
+        env.0
+            .insert("WITHSAY_ROOT".into(), root.display().to_string());
+    }
+    let ctx = Ctx { g: cli.g, env, cwd };
     let res = match cli.cmd {
         Cmd::Init {
             harness,
@@ -102,6 +108,13 @@ pub fn run(cli: Cli) -> i32 {
             Some(e) => strike_undo(&ctx, &e),
             None => strike(&ctx, claim.as_deref().unwrap_or_default(), apply, dry_run),
         },
+        Cmd::Serve { socket, tcp } => crate::serve::run(&ctx, socket, tcp),
+        Cmd::Mcp {
+            session,
+            read,
+            write,
+            upstream,
+        } => crate::engine::mcp(&ctx, session, read, write, upstream),
         Cmd::Watch { .. } | Cmd::Export { .. } => Err(usage("not available in this version")),
     };
     match res {
@@ -113,7 +126,7 @@ pub fn run(cli: Cli) -> i32 {
     }
 }
 
-fn load(paths: &Paths, env: &Env, flags: &Flags) -> Result<Loaded, Fail> {
+pub(crate) fn load(paths: &Paths, env: &Env, flags: &Flags) -> Result<Loaded, Fail> {
     let l = Config::load(paths, env, flags).map_err(internal)?;
     for w in &l.warnings {
         eprintln!("withsay: warning: {w}");
@@ -168,8 +181,11 @@ const REPO_CONFIG: &str = r#"# withsay repository settings. A repository value c
 "#;
 
 fn init(ctx: &Ctx, harnesses: &[String], scope: Scope, anchor: Option<AnchorArg>) -> Out {
+    // `none` (F23): ledger and key only, for framework projects driven through `withsay serve`.
+    let none = harnesses.iter().any(|h| h == "none");
     let harnesses: Vec<Harness> = harnesses
         .iter()
+        .filter(|h| *h != "none")
         .map(|h| h.parse::<Harness>().map_err(usage))
         .collect::<Result<_, _>>()?;
     let paths = ctx.paths()?;
@@ -249,7 +265,7 @@ fn init(ctx: &Ctx, harnesses: &[String], scope: Scope, anchor: Option<AnchorArg>
             h => return Err(usage(format!("{} has no hooks to install", h.as_str()))),
         }
     }
-    if scope == Scope::Project {
+    if scope == Scope::Project && !none {
         ctx.say("To check every repository, also run: withsay init --scope user");
     }
     Ok(code)
@@ -780,7 +796,7 @@ fn handle(ctx: &Ctx, event: &HookEvent, slow: bool) -> Result<Handled, Fail> {
     }
 }
 
-fn erratum_lines(rows: &[ErratumRow]) -> Vec<ErratumLine> {
+pub(crate) fn erratum_lines(rows: &[ErratumRow]) -> Vec<ErratumLine> {
     rows.iter()
         .map(|r| ErratumLine {
             id: r.erratum.erratum_id.clone(),
@@ -887,18 +903,22 @@ fn journal(dir: &Path, erratum_id: &str) -> PathBuf {
 }
 
 /// Undoes applied strikes of an erratum, if any; problems are reported, not fatal.
-fn undo_strikes(paths: &Paths, dir: &Path, erratum_id: &str) {
-    let Some(repo) = &paths.repo_root else { return };
+fn undo_strikes(paths: &Paths, dir: &Path, erratum_id: &str) -> Option<UndoReport> {
+    let repo = paths.repo_root.as_ref()?;
     if !journal(dir, erratum_id).exists() {
-        return;
+        return None;
     }
     match withsay_strike::undo(erratum_id, repo, &dir.join("journal")) {
         Ok(r) => {
             for (p, why) in &r.not_restored {
                 eprintln!("withsay: not restored {}: {why}", p.display());
             }
+            Some(r)
         }
-        Err(e) => eprintln!("withsay: undo {erratum_id}: {e}"),
+        Err(e) => {
+            eprintln!("withsay: undo {erratum_id}: {e}");
+            None
+        }
     }
 }
 
@@ -915,21 +935,43 @@ fn withdraw(ctx: &Ctx, id: &str) -> Out {
         ctx.say(&format!("{id} is already withdrawn"));
         return Ok(exit::OK);
     }
-    let text_sha = claim_text_sha(&ledger, &row.erratum.claim_id)?;
-    let signer = Signer::load(&paths.key_dir).map_err(internal)?;
-    undo_strikes(&paths, &dir, id);
-    strike_rows(ledger.index(), id, None, Some(StrikeEvent::Undo));
-    let mut wr = ledger
-        .writer(&signer, Duration::from_secs(1))
-        .map_err(internal)?;
-    append_withdraw(&mut wr, &row, &text_sha, "withdrawn by the user".into())
-        .map_err(|e| internal(format!("{e:?}")))?;
-    wr.checkpoint(&loaded.config_sha256).map_err(internal)?;
+    withdraw_erratum(
+        &paths,
+        &loaded,
+        &dir,
+        &mut ledger,
+        &row,
+        "withdrawn by the user",
+    )?;
     ctx.say(&format!("{id} withdrawn"));
     Ok(exit::OK)
 }
 
-fn claim_text_sha(ledger: &Ledger, claim_id: &str) -> Result<String, Fail> {
+/// Undoes applied strikes, then appends `Erratum{withdraw}` and a checkpoint
+/// (`errata --withdraw` and the `unstrike` op).
+pub(crate) fn withdraw_erratum(
+    paths: &Paths,
+    loaded: &Loaded,
+    dir: &Path,
+    ledger: &mut Ledger,
+    row: &ErratumRow,
+    why: &str,
+) -> Result<(Option<UndoReport>, withsay_ledger::Appended), Fail> {
+    let id = &row.erratum.erratum_id;
+    let text_sha = claim_text_sha(ledger, &row.erratum.claim_id)?;
+    let signer = Signer::load(&paths.key_dir).map_err(internal)?;
+    let undone = undo_strikes(paths, dir, id);
+    strike_rows(ledger.index(), id, None, Some(StrikeEvent::Undo));
+    let mut wr = ledger
+        .writer(&signer, Duration::from_secs(1))
+        .map_err(internal)?;
+    let a = append_withdraw(&mut wr, row, &text_sha, why.into())
+        .map_err(|e| internal(format!("{e:?}")))?;
+    wr.checkpoint(&loaded.config_sha256).map_err(internal)?;
+    Ok((undone, a))
+}
+
+pub(crate) fn claim_text_sha(ledger: &Ledger, claim_id: &str) -> Result<String, Fail> {
     ledger
         .index()
         .claim(claim_id)
@@ -963,7 +1005,7 @@ fn strike_rows(index: &Index, erratum_id: &str, occ: Option<i64>, ev: Option<Str
 
 // ---------------------------------------------------------------- trace [v0.3]
 
-fn find_claim(ledger: &Ledger, id: &str) -> Result<(ReceiptRow, Claim), Fail> {
+pub(crate) fn find_claim(ledger: &Ledger, id: &str) -> Result<(ReceiptRow, Claim), Fail> {
     let row = ledger
         .index()
         .claim(id)
@@ -977,7 +1019,7 @@ fn find_claim(ledger: &Ledger, id: &str) -> Result<(ReceiptRow, Claim), Fail> {
 }
 
 /// Traces a claim over files, commits and its PR; stores and returns the occurrences.
-fn trace_claim(
+pub(crate) fn trace_claim(
     ctx: &Ctx,
     paths: &Paths,
     config: &Config,
@@ -1129,10 +1171,7 @@ fn trace(ctx: &Ctx, id: &str, extra: Vec<String>, embeddings: bool) -> Out {
             out += &format!("{head}{}{bytes}\n", tilde(&o.locator, &ctx.env));
         }
     }
-    let in_place = occs
-        .iter()
-        .filter(|o| o.artifact_kind.editable() && o.stage == withsay_core::Stage::Exact)
-        .count();
+    let in_place = editable(&occs);
     out += &format!(
         "{} places. {in_place} can be struck in place. {} need an erratum attached.",
         occs.len(),
@@ -1140,6 +1179,13 @@ fn trace(ctx: &Ctx, id: &str, extra: Vec<String>, embeddings: bool) -> Out {
     );
     ctx.say(&out);
     Ok(exit::OK)
+}
+
+/// Occurrences that can be struck in place.
+pub(crate) fn editable(occs: &[withsay_core::Occurrence]) -> usize {
+    occs.iter()
+        .filter(|o| o.artifact_kind.editable() && o.stage == withsay_core::Stage::Exact)
+        .count()
 }
 
 // ---------------------------------------------------------------- strike [v0.3]
@@ -1192,56 +1238,132 @@ fn strike(ctx: &Ctx, id: &str, apply: bool, dry_run: bool) -> Out {
         .map_err(internal)?
         .filter(|e| e.erratum.status == ErratumStatus::Active)
         .ok_or_else(|| usage("the claim has no active erratum"))?;
-    let eid = erow.erratum.erratum_id.clone();
-    let (occs, _) = trace_claim(ctx, &paths, config, &dir, &ledger, &claim)?;
-    let plans = withsay_strike::plan(&eid, &erow.reason, &erow.erratum.receipt, &occs);
-    let actionable: Vec<(&withsay_strike::Plan, Option<i64>)> = plans
-        .iter()
-        .map(|p| (p, plan_occurrence(p, &occs)))
-        .filter(|(p, _)| {
-            !matches!(
-                p,
-                withsay_strike::Plan::InjectOnly { .. } | withsay_strike::Plan::Skipped { .. }
-            )
-        })
-        .collect();
-    for p in &plans {
+    let sp = plan_strike(ctx, &paths, config, &dir, &ledger, claim, erow)?;
+    for p in &sp.plans {
         ctx.say(&withsay_strike::preview(p));
-    }
-    for (_, occ) in &actionable {
-        if let Some(o) = occ {
-            strike_rows(ledger.index(), &eid, Some(*o), None);
-        }
     }
     let go = apply
         || (!dry_run && config.policy.strike == StrikePolicy::Auto)
-        || (!dry_run && !actionable.is_empty() && confirm(actionable.len()));
+        || (!dry_run && !sp.actionable.is_empty() && confirm(sp.actionable.len()));
     if !go {
         if !dry_run && !apply && std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
-            for (_, occ) in &actionable {
+            for (_, occ) in &sp.actionable {
                 if let Some(o) = occ {
-                    strike_rows(ledger.index(), &eid, Some(*o), Some(StrikeEvent::Decline));
+                    strike_rows(
+                        ledger.index(),
+                        &sp.eid,
+                        Some(*o),
+                        Some(StrikeEvent::Decline),
+                    );
                 }
             }
         }
         return Ok(exit::OK);
     }
+    let struck = apply_strike(ctx, &paths, &loaded, &dir, &mut ledger, &sp)?;
+    if !struck.locations.is_empty() {
+        ctx.say(&format!(
+            "{}: struck in {} place(s)",
+            sp.eid,
+            struck.locations.len()
+        ));
+    }
+    if struck.notes {
+        ctx.say("git notes were added locally. To share them: git push origin refs/notes/withsay");
+    }
+    Ok(if struck.failed {
+        exit::INTERNAL
+    } else {
+        exit::OK
+    })
+}
+
+/// A traced and planned strike of one CONTRADICTED claim with an active erratum.
+pub(crate) struct StrikePlan {
+    pub eid: String,
+    pub erow: ErratumRow,
+    pub claim: Claim,
+    pub plans: Vec<withsay_strike::Plan>,
+    /// Indexes into `plans` that `apply` acts on, with their occurrence id.
+    pub actionable: Vec<(usize, Option<i64>)>,
+}
+
+/// Traces, plans and marks the actionable strikes PROPOSED. The caller checked verdict and erratum.
+pub(crate) fn plan_strike(
+    ctx: &Ctx,
+    paths: &Paths,
+    config: &Config,
+    dir: &Path,
+    ledger: &Ledger,
+    claim: Claim,
+    erow: ErratumRow,
+) -> Result<StrikePlan, Fail> {
+    let eid = erow.erratum.erratum_id.clone();
+    let (occs, _) = trace_claim(ctx, paths, config, dir, ledger, &claim)?;
+    let plans = withsay_strike::plan(&eid, &erow.reason, &erow.erratum.receipt, &occs);
+    let actionable: Vec<(usize, Option<i64>)> = plans
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| {
+            !matches!(
+                p,
+                withsay_strike::Plan::InjectOnly { .. } | withsay_strike::Plan::Skipped { .. }
+            )
+        })
+        .map(|(i, p)| (i, plan_occurrence(p, &occs)))
+        .collect();
+    for (_, occ) in &actionable {
+        if let Some(o) = occ {
+            strike_rows(ledger.index(), &eid, Some(*o), None);
+        }
+    }
+    Ok(StrikePlan {
+        eid,
+        erow,
+        claim,
+        plans,
+        actionable,
+    })
+}
+
+pub(crate) struct Struck {
+    pub locations: Vec<withsay_core::Location>,
+    /// The `strike` erratum receipt, when anything was struck.
+    pub receipt: Option<String>,
+    pub notes: bool,
+    pub failed: bool,
+}
+
+/// Applies the actionable plans and records one `Erratum{strike}` receipt with the locations.
+pub(crate) fn apply_strike(
+    ctx: &Ctx,
+    paths: &Paths,
+    loaded: &Loaded,
+    dir: &Path,
+    ledger: &mut Ledger,
+    sp: &StrikePlan,
+) -> Result<Struck, Fail> {
     let repo = paths
         .repo_root
         .clone()
         .ok_or_else(|| usage("not inside a git repository"))?;
-    let needs_token = actionable
+    let needs_token = sp
+        .actionable
         .iter()
-        .any(|(p, _)| matches!(p, withsay_strike::Plan::PrComment { .. }));
+        .any(|(i, _)| matches!(sp.plans[*i], withsay_strike::Plan::PrComment { .. }));
     let token = needs_token
-        .then(|| withsay_probe::github::token(config, &ctx.env))
+        .then(|| withsay_probe::github::token(&loaded.config, &ctx.env))
         .flatten();
-    let mut locations = Vec::new();
-    let mut notes = false;
-    let mut code = exit::OK;
-    for (p, occ) in &actionable {
+    let mut out = Struck {
+        locations: Vec::new(),
+        receipt: None,
+        notes: false,
+        failed: false,
+    };
+    for (i, occ) in &sp.actionable {
+        let p = &sp.plans[*i];
         match withsay_strike::apply(
-            &eid,
+            &sp.eid,
             p,
             &repo,
             &dir.join("journal"),
@@ -1250,39 +1372,42 @@ fn strike(ctx: &Ctx, id: &str, apply: bool, dry_run: bool) -> Out {
         ) {
             Ok(loc) => {
                 if let Some(o) = occ {
-                    strike_rows(ledger.index(), &eid, Some(*o), Some(StrikeEvent::Approve));
+                    strike_rows(
+                        ledger.index(),
+                        &sp.eid,
+                        Some(*o),
+                        Some(StrikeEvent::Approve),
+                    );
                 }
-                notes |= matches!(p, withsay_strike::Plan::GitNote { .. });
-                locations.push(loc);
+                out.notes |= matches!(p, withsay_strike::Plan::GitNote { .. });
+                out.locations.push(loc);
             }
             Err(e) => {
                 eprintln!("withsay: {e}; run withsay strike again to re-trace");
-                code = exit::INTERNAL;
+                out.failed = true;
             }
         }
     }
-    if !locations.is_empty() {
+    if !out.locations.is_empty() {
         let signer = Signer::load(&paths.key_dir).map_err(internal)?;
-        let mut erratum = erow.erratum.clone();
-        erratum.locations.extend(locations.iter().cloned());
+        let mut erratum = sp.erow.erratum.clone();
+        erratum.locations.extend(out.locations.iter().cloned());
         let mut wr = ledger
             .writer(&signer, Duration::from_secs(1))
             .map_err(internal)?;
-        wr.append(&ReceiptBody::Erratum {
-            claim_id: claim.id.clone(),
-            text_sha256: claim.text_sha256.clone(),
-            action: ErratumAction::Strike,
-            erratum,
-            reason: erow.reason.clone(),
-        })
-        .map_err(internal)?;
+        let a = wr
+            .append(&ReceiptBody::Erratum {
+                claim_id: sp.claim.id.clone(),
+                text_sha256: sp.claim.text_sha256.clone(),
+                action: ErratumAction::Strike,
+                erratum,
+                reason: sp.erow.reason.clone(),
+            })
+            .map_err(internal)?;
         wr.checkpoint(&loaded.config_sha256).map_err(internal)?;
-        ctx.say(&format!("{eid}: struck in {} place(s)", locations.len()));
+        out.receipt = Some(a.receipt);
     }
-    if notes {
-        ctx.say("git notes were added locally. To share them: git push origin refs/notes/withsay");
-    }
-    Ok(code)
+    Ok(out)
 }
 
 fn strike_undo(ctx: &Ctx, eid: &str) -> Out {

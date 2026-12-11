@@ -1,0 +1,688 @@
+//! The ops of `withsay serve` (frameworks.md §5.4–5.5), also run in-process by `withsay mcp` (§9).
+
+use crate::cmd::{self, Ctx, Fail, Out};
+use crate::pipeline::{self, Witnessed, probe_claim, step, withsay_dir};
+use crate::render::{self, Blocked};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use withsay_core::{
+    Claim, ClaimEvent, ClaimState, Config, Cost, ErratumStatus, Flags, Harness, Loaded,
+    Observation, Observed, Paths, ProbeCtx, ProbeRecord, Source, StrikePolicy, TraceRule, Verdict,
+    decide, exit, reason, sha256_hex,
+};
+use withsay_extract::Extracted;
+use withsay_ledger::{ErratumRow, Index, Ledger, LedgerError, ReceiptRow, Signer, display_id};
+use withsay_tier0::{Effect, KIND, StructuredClaim, Trace};
+
+/// Every ledger access of this process holds this, then the ledger's own file lock (F6).
+static LEDGER: Mutex<()> = Mutex::new(());
+
+fn lock() -> MutexGuard<'static, ()> {
+    // A handler that panicked under the lock left no partial state the next one depends on.
+    LEDGER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+const MAX_CALLS: usize = 5000;
+const MAX_CLAIMS: usize = 64;
+
+#[derive(Debug)]
+pub struct OpError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+pub fn op_err(code: &'static str, message: impl std::fmt::Display) -> OpError {
+    let mut message = message.to_string();
+    if message.chars().count() > 200 {
+        message = message.chars().take(199).collect::<String>() + "…";
+    }
+    OpError { code, message }
+}
+
+fn bad(m: impl std::fmt::Display) -> OpError {
+    op_err("bad_request", m)
+}
+fn internal(m: impl std::fmt::Display) -> OpError {
+    op_err("internal", m)
+}
+fn fail(f: Fail) -> OpError {
+    internal(f.1)
+}
+
+fn params<T: for<'de> Deserialize<'de>>(p: &Value) -> Result<T, OpError> {
+    serde_json::from_value(p.clone()).map_err(|e| bad(format!("params: {e}")))
+}
+
+pub struct Engine {
+    pub ctx: Ctx,
+    pub paths: Paths,
+}
+
+#[derive(Deserialize)]
+struct WitnessParams {
+    claims: Option<Vec<StructuredClaim>>,
+    text: Option<String>,
+    trace: Option<Value>,
+    tools: Option<BTreeMap<String, Effect>>,
+    #[serde(default)]
+    context: Option<Context>,
+}
+
+#[derive(Deserialize, Default)]
+struct Context {
+    harness: Option<String>,
+    session: Option<String>,
+    turn: Option<String>,
+    agent_id: Option<String>,
+    tiers: Option<Vec<u8>>,
+}
+
+#[derive(Deserialize)]
+struct ClaimParam {
+    claim_id: String,
+}
+
+#[derive(Deserialize, Default)]
+struct ErrataParams {
+    session: Option<String>,
+    #[serde(default)]
+    snapshot: bool,
+}
+
+#[derive(Deserialize)]
+struct ReassertsParams {
+    text: String,
+    session: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct StrikeParams {
+    claim_id: String,
+    receipt: Option<String>,
+    #[serde(default)]
+    apply: bool,
+}
+
+#[derive(Deserialize)]
+struct UnstrikeParams {
+    claim_id: String,
+    reason: String,
+}
+
+/// How a claim was decided: its tier-0 rule (None at tier 1) and tier.
+type How = (Option<TraceRule>, u8);
+
+impl Engine {
+    pub fn new(ctx: &Ctx) -> Result<Engine, Fail> {
+        Ok(Engine {
+            paths: ctx.paths()?,
+            ctx: Ctx {
+                g: ctx.g.clone(),
+                env: ctx.env.clone(),
+                cwd: ctx.cwd.clone(),
+            },
+        })
+    }
+
+    /// `.withsay` with a log and a loadable key.
+    pub fn initialised(&self) -> Option<(PathBuf, Signer)> {
+        let dir = withsay_dir(&self.paths)?;
+        Some((dir, Signer::load(&self.paths.key_dir).ok()?))
+    }
+
+    fn root(&self) -> Result<&PathBuf, OpError> {
+        self.paths
+            .repo_root
+            .as_ref()
+            .ok_or_else(|| internal("no ledger root"))
+    }
+
+    fn is_git(&self) -> bool {
+        self.paths
+            .repo_root
+            .as_ref()
+            .is_some_and(|r| r.join(".git").exists())
+    }
+
+    fn config(&self) -> Result<Loaded, OpError> {
+        Config::load(&self.paths, &self.ctx.env, &Flags::default()).map_err(internal)
+    }
+
+    fn ledger(&self) -> Result<(PathBuf, Ledger), OpError> {
+        let dir = withsay_dir(&self.paths)
+            .ok_or_else(|| internal("withsay is not initialised here (run withsay init)"))?;
+        let ledger = Ledger::open(&dir).map_err(internal)?;
+        Ok((dir, ledger))
+    }
+
+    pub fn handle(&self, op: &str, p: &Value) -> Result<Value, OpError> {
+        match op {
+            "witness" => self.witness(p),
+            "errata" => self.errata(p),
+            "reasserts" => self.reasserts(p),
+            "strike" => self.strike(p),
+            "unstrike" => self.unstrike(p),
+            "trace" => self.trace(p),
+            "health" => self.health(),
+            _ => Err(op_err("unknown_op", format!("unknown op {op:?}"))),
+        }
+    }
+
+    // ------------------------------------------------------------ witness (§5.4)
+
+    pub fn witness(&self, p: &Value) -> Result<Value, OpError> {
+        let p: WitnessParams = params(p)?;
+        if p.claims.is_none() && p.text.is_none() && p.trace.is_none() {
+            return Err(bad("params: one of claims, text, trace is required"));
+        }
+        if p.claims.as_ref().is_some_and(|c| c.len() > MAX_CLAIMS) {
+            return Err(bad(format!("params.claims: more than {MAX_CLAIMS}")));
+        }
+        let cx = p.context.unwrap_or_default();
+        let harness = match cx.harness.as_deref() {
+            None => Harness::Sdk,
+            Some(h) => h
+                .parse()
+                .map_err(|e| bad(format!("params.context.harness: {e}")))?,
+        };
+        let tiers = cx.tiers.unwrap_or_else(|| vec![0]);
+        if tiers.iter().any(|t| *t > 1) {
+            return Err(bad("params.context.tiers: only 0 and 1 exist"));
+        }
+        let tier1 = tiers.contains(&1);
+        // serde_json without preserve_order: object keys serialise sorted.
+        let trace_sha = p
+            .trace
+            .as_ref()
+            .map(|t| sha256_hex(&serde_json::to_vec(t).unwrap_or_default()));
+        let trace: Trace = serde_json::from_value(p.trace.unwrap_or_else(|| json!({})))
+            .map_err(|e| bad(format!("params.trace: {e}")))?;
+        if trace.calls.len() > MAX_CALLS {
+            return Err(bad(format!("params.trace.calls: more than {MAX_CALLS}")));
+        }
+        let tools = p.tools.unwrap_or_default();
+        let sha = trace_sha.clone().unwrap_or_default();
+        let source = Source {
+            harness,
+            session: cx.session,
+            turn: cx.turn,
+            agent_id: cx.agent_id,
+            transcript_sha256: trace_sha.clone(),
+        };
+        let loaded = self.config()?;
+        let config = &loaded.config;
+
+        let (structured, mut claims_source, before) = match p.claims {
+            Some(c) => (c, "explicit", None),
+            None => match withsay_tier0::reported(&trace) {
+                Some((c, seq)) => (c, "report_completion", Some(seq)),
+                None => (Vec::new(), "none", None),
+            },
+        };
+        if structured.is_empty() {
+            claims_source = "none"; // becomes "text" below when the text yields claims
+        }
+        let mut ws: Vec<Witnessed> = Vec::new();
+        let mut how: Vec<How> = Vec::new();
+        for c in &structured {
+            let claim = withsay_tier0::to_claim(c, &source, &config.privacy);
+            let obs = withsay_tier0::observe(&claim, &trace, &tools, before, false, &sha);
+            let (w, rule) = tier0(extracted(claim, c.text.as_deref().unwrap_or("")), &obs);
+            ws.push(w);
+            how.push((rule, 0));
+        }
+
+        if let Some(text) = p.text.as_deref()
+            && (structured.is_empty() || tier1)
+        {
+            let found = withsay_extract::extract(text, &source, &config.privacy);
+            if structured.is_empty() && !found.is_empty() {
+                claims_source = "text";
+            }
+            let probes = if tier1 && self.is_git() {
+                withsay_probe::registry(config, &self.ctx.env)
+            } else {
+                Vec::new()
+            };
+            let root = self.root()?;
+            let dir = withsay_dir(&self.paths);
+            // Tier 1 runs the fast probes only, inside the hook's 1.2 s probe budget (§10.2 HookSync).
+            let deadline = Instant::now() + Duration::from_millis(1200);
+            for ex in found {
+                match withsay_probe::select(&probes, &ex.claim) {
+                    Some(pr) if pr.cost() == Cost::Slow => {}
+                    Some(pr) => {
+                        let ctx = ProbeCtx {
+                            repo_root: root,
+                            withsay_dir: dir.as_deref(),
+                            config,
+                            session: source.session.as_deref(),
+                            offline: false,
+                            deadline,
+                        };
+                        let r = probe_claim(Some(pr), &ex.claim, &ctx);
+                        let mut ex = ex;
+                        ex.claim.state = r.state;
+                        ws.push(witnessed(
+                            ex,
+                            Some(pr.kind().into()),
+                            r.verdict,
+                            r.reason,
+                            r.probe,
+                        ));
+                        how.push((None, 1));
+                    }
+                    None => {
+                        let obs =
+                            withsay_tier0::observe(&ex.claim, &trace, &tools, None, true, &sha);
+                        let (w, rule) = tier0(ex, &obs);
+                        ws.push(w);
+                        how.push((rule, 0));
+                    }
+                }
+            }
+        }
+
+        let recorded = self.record(&loaded, &source, &mut ws);
+        let blocked: Vec<Blocked> = ws
+            .iter()
+            .filter(|w| config.policy.block_stop_on.contains(&w.verdict))
+            .map(|w| Blocked {
+                excerpt: w.extracted.claim.excerpt.clone(),
+                reason: w.reason.clone(),
+                index: w.appended.as_ref().map(|a| a.index),
+            })
+            .collect();
+        let verdicts: Vec<Value> = ws.iter().zip(&how).map(verdict_json).collect();
+        Ok(json!({
+            "verdicts": verdicts,
+            "contradicted": ws.iter().any(|w| w.verdict == Verdict::Contradicted),
+            "instruction": (!blocked.is_empty()).then(|| render::block_reason(&blocked)),
+            "recorded": recorded,
+            "claims_source": claims_source,
+            "trace_sha256": trace_sha,
+        }))
+    }
+
+    /// §5.4 step 5. Any failure (not initialised, lock busy, io) leaves the verdicts unrecorded.
+    fn record(&self, loaded: &Loaded, source: &Source, ws: &mut [Witnessed]) -> bool {
+        if ws.is_empty() {
+            return false;
+        }
+        let Some((dir, signer)) = self.initialised() else {
+            return false;
+        };
+        let res = {
+            let _g = lock();
+            Ledger::open(&dir)
+                .map_err(|e| miette::miette!("{e}"))
+                .and_then(|mut ledger| {
+                    pipeline::record(
+                        &mut ledger,
+                        &signer,
+                        Duration::from_secs(1),
+                        &loaded.config_sha256,
+                        source.session.as_deref(),
+                        ws,
+                        &may_withdraw,
+                    )
+                })
+        };
+        match res {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("withsay serve: not recorded: {e}");
+                false
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ errata, reasserts
+
+    /// Active errata, newest first; with a session, only those whose claim came from it.
+    fn errata_in_scope(
+        &self,
+        ledger: &Ledger,
+        session: Option<&str>,
+    ) -> Result<Vec<ErratumRow>, OpError> {
+        let rows = ledger.index().active_errata().map_err(internal)?;
+        let Some(s) = session else { return Ok(rows) };
+        let mut out = Vec::new();
+        for r in rows {
+            let row = ledger
+                .index()
+                .claim(&r.erratum.claim_id)
+                .map_err(internal)?;
+            if row
+                .and_then(|r| r.claim)
+                .and_then(|c| c.source.session)
+                .as_deref()
+                == Some(s)
+            {
+                out.push(r);
+            }
+        }
+        Ok(out)
+    }
+
+    fn errata(&self, p: &Value) -> Result<Value, OpError> {
+        let p: ErrataParams = params(p)?;
+        if p.snapshot
+            && let (Some(s), Some(dir), true) =
+                (&p.session, withsay_dir(&self.paths), self.is_git())
+            && withsay_probe::snapshot::load(&dir, s).is_err()
+        {
+            // D13 parity; a snapshot failure only leaves file claims UNVERIFIABLE.
+            let _ = withsay_probe::snapshot::take(self.root()?, &dir, s);
+        }
+        let _g = lock();
+        let (_, ledger) = self.ledger()?;
+        let rows = self.errata_in_scope(&ledger, p.session.as_deref())?;
+        Ok(json!({
+            "errata": rows.iter().map(erratum_json).collect::<Vec<_>>(),
+            "text": render::errata_text(&cmd::erratum_lines(&rows), Some(1500)),
+        }))
+    }
+
+    fn reasserts(&self, p: &Value) -> Result<Value, OpError> {
+        let p: ReassertsParams = params(p)?;
+        let _g = lock();
+        let (_, ledger) = self.ledger()?;
+        let rows: Vec<ErratumRow> = self
+            .errata_in_scope(&ledger, p.session.as_deref())?
+            .into_iter()
+            .filter(|e| !e.excerpt.starts_with("sha256:"))
+            .collect();
+        let needles: Vec<&str> = rows.iter().map(|e| e.excerpt.as_str()).collect();
+        let hit = withsay_trace::reasserts(&p.text, &needles).map(|i| erratum_json(&rows[i]));
+        Ok(json!({ "erratum": hit }))
+    }
+
+    // ------------------------------------------------------------ strike, unstrike, trace
+
+    fn strike(&self, p: &Value) -> Result<Value, OpError> {
+        let p: StrikeParams = params(p)?;
+        let loaded = self.config()?;
+        let policy = loaded.config.policy.strike;
+        if policy == StrikePolicy::Off {
+            return Err(op_err("invalid_state", "policy.strike is off"));
+        }
+        let _g = lock();
+        let (dir, mut ledger) = self.ledger()?;
+        let (row, claim) = claim_row(&ledger, &p.claim_id)?;
+        if row.verdict != Some(Verdict::Contradicted) {
+            return Err(op_err(
+                "invalid_state",
+                "only a CONTRADICTED claim can be struck",
+            ));
+        }
+        let erow = ledger
+            .index()
+            .erratum_for_claim(&claim.id)
+            .map_err(internal)?
+            .filter(|e| e.erratum.status == ErratumStatus::Active)
+            .ok_or_else(|| op_err("invalid_state", "the claim has no active erratum"))?;
+        if p.receipt
+            .as_ref()
+            .is_some_and(|r| *r != erow.erratum.receipt)
+        {
+            return Err(op_err(
+                "invalid_state",
+                "receipt is not the erratum's cited receipt",
+            ));
+        }
+        let sp = cmd::plan_strike(
+            &self.ctx,
+            &self.paths,
+            &loaded.config,
+            &dir,
+            &ledger,
+            claim,
+            erow,
+        )
+        .map_err(fail)?;
+        let plans: Vec<Value> = sp.plans.iter().map(plan_json).collect();
+        if !p.apply && policy != StrikePolicy::Auto {
+            return Ok(
+                json!({"erratum_id": sp.eid, "applied": false, "plans": plans,
+                             "locations": [], "receipt": null}),
+            );
+        }
+        let s = cmd::apply_strike(&self.ctx, &self.paths, &loaded, &dir, &mut ledger, &sp)
+            .map_err(fail)?;
+        Ok(
+            json!({"erratum_id": sp.eid, "applied": true, "plans": plans,
+                  "locations": s.locations, "receipt": s.receipt}),
+        )
+    }
+
+    fn unstrike(&self, p: &Value) -> Result<Value, OpError> {
+        let p: UnstrikeParams = params(p)?;
+        let loaded = self.config()?;
+        let _g = lock();
+        let (dir, mut ledger) = self.ledger()?;
+        let (_, claim) = claim_row(&ledger, &p.claim_id)?;
+        let erow = ledger
+            .index()
+            .erratum_for_claim(&claim.id)
+            .map_err(internal)?
+            .ok_or_else(|| op_err("not_found", format!("no erratum for claim {}", claim.id)))?;
+        if erow.erratum.status != ErratumStatus::Active {
+            return Err(op_err(
+                "invalid_state",
+                format!("{} is already withdrawn", erow.erratum.erratum_id),
+            ));
+        }
+        let (undo, a) =
+            cmd::withdraw_erratum(&self.paths, &loaded, &dir, &mut ledger, &erow, &p.reason)
+                .map_err(fail)?;
+        let undo = undo.unwrap_or_default();
+        let restored: Vec<String> = undo
+            .restored
+            .iter()
+            .chain(&undo.identical)
+            .map(|p| p.display().to_string())
+            .collect();
+        let not_restored: Vec<Value> = undo
+            .not_restored
+            .iter()
+            .map(|(p, why)| json!({"path": p.display().to_string(), "why": why}))
+            .collect();
+        Ok(
+            json!({"erratum_id": erow.erratum.erratum_id, "restored": restored,
+                  "not_restored": not_restored, "receipt": a.receipt}),
+        )
+    }
+
+    fn trace(&self, p: &Value) -> Result<Value, OpError> {
+        let p: ClaimParam = params(p)?;
+        let loaded = self.config()?;
+        let _g = lock();
+        let (dir, ledger) = self.ledger()?;
+        let (_, claim) = claim_row(&ledger, &p.claim_id)?;
+        let (occs, _) = cmd::trace_claim(
+            &self.ctx,
+            &self.paths,
+            &loaded.config,
+            &dir,
+            &ledger,
+            &claim,
+        )
+        .map_err(fail)?;
+        Ok(json!({"occurrences": occs, "editable": cmd::editable(&occs)}))
+    }
+
+    fn health(&self) -> Result<Value, OpError> {
+        let (_, signer) = self
+            .initialised()
+            .ok_or_else(|| internal("withsay is not initialised here (run withsay init)"))?;
+        let _g = lock();
+        let (_, ledger) = self.ledger()?;
+        Ok(json!({
+            "version": withsay_core::VERSION,
+            "protocol": 1,
+            "root": self.root()?.display().to_string(),
+            "origin": ledger.origin().trim(),
+            "ledger_size": ledger.size(),
+            "key_id": signer.public().key_id(),
+            "tiers": if self.is_git() { vec![0, 1] } else { vec![0] },
+        }))
+    }
+}
+
+/// F12: a tier-0 VERIFIED withdraws only an erratum whose cited receipt is itself tier 0.
+fn may_withdraw(index: &Index, w: &Witnessed, row: &ErratumRow) -> bool {
+    if w.probe.as_ref().is_some_and(|p| p.kind != KIND) {
+        return true;
+    }
+    index
+        .claim(&row.erratum.claim_id)
+        .ok()
+        .flatten()
+        .is_some_and(|r| r.hash == row.erratum.receipt && r.probe_kind.as_deref() == Some(KIND))
+}
+
+fn claim_row(ledger: &Ledger, id: &str) -> Result<(ReceiptRow, Claim), OpError> {
+    let nf = || op_err("not_found", format!("no claim {id}"));
+    match ledger.index().claim(id) {
+        Ok(Some(r)) => {
+            let c = r.claim.clone().ok_or_else(nf)?;
+            Ok((r, c))
+        }
+        Ok(None) => Err(nf()),
+        // The index reports an ambiguous prefix only as text.
+        Err(LedgerError::Index(m)) if m.contains("ambiguous") => Err(op_err("not_found", m)),
+        Err(e) => Err(internal(e)),
+    }
+}
+
+fn extracted(claim: Claim, sentence: &str) -> Extracted {
+    Extracted {
+        claim,
+        sentence: 0,
+        sentence_text: sentence.into(),
+        rule: "report",
+    }
+}
+
+fn witnessed(
+    extracted: Extracted,
+    probe_kind: Option<String>,
+    verdict: Verdict,
+    reason: String,
+    probe: Option<ProbeRecord>,
+) -> Witnessed {
+    Witnessed {
+        extracted,
+        probe_kind,
+        verdict,
+        reason,
+        appended: None,
+        erratum_id: None,
+        repeat: false,
+        probe,
+    }
+}
+
+fn tier0(mut ex: Extracted, obs: &Observation) -> (Witnessed, Option<TraceRule>) {
+    let v = decide(&ex.claim, obs);
+    let why = reason(&ex.claim, obs, v);
+    let pending = step(ClaimState::Unwitnessed, ClaimEvent::ProbeStarted);
+    ex.claim.state = step(pending, pipeline::event_for(v));
+    let rule = match &obs.observed {
+        Observed::Trace { rule, .. } => Some(*rule),
+        _ => None,
+    };
+    let w = witnessed(ex, Some(KIND.into()), v, why, Some(ProbeRecord::from(obs)));
+    (w, rule)
+}
+
+fn verdict_json((w, (rule, tier)): (&Witnessed, &How)) -> Value {
+    let c = &w.extracted.claim;
+    let a = w.appended.as_ref();
+    json!({
+        "claim_id": c.id, "type": c.claim_type.as_str(), "excerpt": c.excerpt,
+        "verdict": w.verdict, "reason": w.reason, "rule": rule.map(|r| r.as_str()),
+        "tier": tier, "probe": w.probe_kind,
+        "receipt": a.map(|a| &a.receipt), "index": a.map(|a| a.index),
+        "display": a.map(|a| display_id(a.index)),
+        "erratum_id": w.erratum_id, "repeat": w.repeat,
+    })
+}
+
+fn erratum_json(r: &ErratumRow) -> Value {
+    json!({
+        "erratum_id": r.erratum.erratum_id, "claim_id": r.erratum.claim_id,
+        "excerpt": r.excerpt, "reason": r.reason, "date": r.date,
+        "receipt": r.erratum.receipt, "display": display_id(r.receipt_index),
+        "text": r.erratum.text,
+    })
+}
+
+fn plan_json(p: &withsay_strike::Plan) -> Value {
+    use withsay_strike::Plan;
+    let (kind, locator) = match p {
+        Plan::Edit(e) => ("edit", e.path.display().to_string()),
+        Plan::GitNote { commit, .. } => ("git_note", commit.clone()),
+        Plan::PrComment { slug, number, .. } => ("pr_comment", format!("{slug}#{number}")),
+        Plan::InjectOnly { occurrence } => ("inject_only", occurrence.locator.clone()),
+        Plan::Skipped { occurrence, .. } => ("skipped", occurrence.locator.clone()),
+    };
+    json!({"kind": kind, "locator": locator, "preview": withsay_strike::preview(p)})
+}
+
+// ---------------------------------------------------------------- `withsay mcp` (§9)
+
+pub fn mcp(
+    ctx: &Ctx,
+    session: Option<String>,
+    read: Vec<String>,
+    write: Vec<String>,
+    upstream: Vec<String>,
+) -> Out {
+    let session = match session {
+        // It names a file under .withsay/mcp/.
+        Some(s)
+            if s.is_empty()
+                || s.len() > 128
+                || s.starts_with('.')
+                || s.contains(['/', '\\', '\0']) =>
+        {
+            return Err(cmd::usage("--session must be a plain name"));
+        }
+        Some(s) => s,
+        None => format!("mcp-{}", &sha256_hex(upstream.join("\0").as_bytes())[..16]),
+    };
+    let engine = Engine::new(ctx)?;
+    let init = engine.initialised().map(|(dir, _)| dir);
+    let history = match &init {
+        Some(dir) => {
+            let d = dir.join("mcp");
+            std::fs::create_dir_all(&d).map_err(cmd::internal)?;
+            Some(d.join(format!("{session}.jsonl")))
+        }
+        None => {
+            eprintln!("withsay mcp: not initialised here; forwarding only");
+            None
+        }
+    };
+    let opts = withsay_mcp::Options {
+        upstream,
+        session,
+        history,
+        read,
+        write,
+    };
+    let mut witness = |params: Value| -> Result<Value, String> {
+        if init.is_none() {
+            return Err("not initialised".into());
+        }
+        engine.witness(&params).map_err(|e| e.message)
+    };
+    withsay_mcp::run(&opts, std::io::stdin(), std::io::stdout(), &mut witness)
+        .map_err(|e| Fail(exit::INTERNAL, format!("mcp: {e}")))
+}

@@ -1,6 +1,9 @@
 //! Spawns the built binary inside a temp environment (contract §1.2): every path variable points into a tempdir.
 #![allow(dead_code)]
 
+#[cfg(unix)]
+pub mod daemon;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -61,6 +64,14 @@ impl Env {
             String::from_utf8_lossy(&out.stderr)
         );
         String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// The binary as a Command with the temp env applied, in `cwd`.
+    pub fn command(&self, cwd: &Path) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_withsay"));
+        self.apply(&mut c);
+        c.current_dir(cwd);
+        c
     }
 
     /// Runs the binary in `cwd` with `stdin` (None = closed).

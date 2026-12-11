@@ -10,7 +10,7 @@ use withsay_core::{
     now_rfc3339, reason, transition,
 };
 use withsay_extract::Extracted;
-use withsay_ledger::{Appended, ErratumRow, Ledger, Signer, Writer};
+use withsay_ledger::{Appended, ErratumRow, Index, Ledger, Signer, Writer};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -193,18 +193,47 @@ pub fn witness(
         return Ok(out);
     }
     let mut ledger = Ledger::open(&dir).map_err(|e| miette!("{e}"))?;
-    if let Some(session) = source.session.as_deref() {
-        for w in &mut out {
+    record(
+        &mut ledger,
+        &signer,
+        wait,
+        &loaded.config_sha256,
+        source.session.as_deref(),
+        &mut out,
+        &|_, _, _| true,
+    )?;
+    Ok(out)
+}
+
+/// Step 4 of §10.2 under one writer: a verdict receipt per claim; an erratum `Create` for each
+/// CONTRADICTED claim that is not a repeat (a repeat gets the active erratum's id); a `Withdraw`
+/// for each VERIFIED claim whose active erratum `may_withdraw` accepts; one checkpoint.
+pub fn record(
+    ledger: &mut Ledger,
+    signer: &Signer,
+    wait: Duration,
+    config_sha256: &str,
+    session: Option<&str>,
+    out: &mut [Witnessed],
+    may_withdraw: &dyn Fn(&Index, &Witnessed, &ErratumRow) -> bool,
+) -> Result<(), Report> {
+    let mut wr = ledger.writer(signer, wait).map_err(|e| miette!("{e}"))?;
+    // Read after taking the lock (another writer may have appended) and before this batch appends.
+    if let Some(session) = session {
+        for w in out.iter_mut() {
             let c = &w.extracted.claim;
-            w.repeat = ledger
+            w.repeat = wr
                 .index()
                 .already_contradicted(session, c.claim_type, &c.text_sha256)
                 .map_err(|e| miette!("{e}"))?;
         }
     }
-    let mut wr = ledger.writer(&signer, wait).map_err(|e| miette!("{e}"))?;
-    for w in &mut out {
+    for w in out.iter_mut() {
         let claim = &w.extracted.claim;
+        let active = wr
+            .index()
+            .active_erratum_for_text(claim.claim_type, &claim.text_sha256)
+            .map_err(|e| miette!("{e}"))?;
         let a = wr
             .append(&ReceiptBody::Verdict {
                 claim: claim.clone(),
@@ -213,7 +242,9 @@ pub fn witness(
                 reason: w.reason.clone(),
             })
             .map_err(|e| miette!("{e}"))?;
-        if w.verdict == Verdict::Contradicted && !w.repeat {
+        if w.verdict == Verdict::Contradicted && w.repeat {
+            w.erratum_id = active.as_ref().map(|r| r.erratum.erratum_id.clone());
+        } else if w.verdict == Verdict::Contradicted {
             let date = &now_rfc3339()[..10];
             let e = wr
                 .append(&ReceiptBody::Erratum {
@@ -233,19 +264,15 @@ pub fn witness(
                 .map_err(|e| miette!("{e}"))?;
             w.erratum_id = e.erratum_id;
         }
-        if w.verdict == Verdict::Verified {
-            let active = wr
-                .index()
-                .active_erratum_for_text(claim.claim_type, &claim.text_sha256)
-                .map_err(|e| miette!("{e}"))?;
-            if let Some(row) = active {
-                let sha = claim.text_sha256.clone();
-                append_withdraw(&mut wr, &row, &sha, format!("verified later: {}", w.reason))?;
-            }
+        if w.verdict == Verdict::Verified
+            && let Some(row) = active
+            && may_withdraw(wr.index(), w, &row)
+        {
+            let sha = claim.text_sha256.clone();
+            append_withdraw(&mut wr, &row, &sha, format!("verified later: {}", w.reason))?;
         }
         w.appended = Some(a);
     }
-    wr.checkpoint(&loaded.config_sha256)
-        .map_err(|e| miette!("{e}"))?;
-    Ok(out)
+    wr.checkpoint(config_sha256).map_err(|e| miette!("{e}"))?;
+    Ok(())
 }

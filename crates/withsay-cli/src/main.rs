@@ -1,9 +1,11 @@
 //! The `withsay` binary (contract §10).
 
 mod cmd;
+mod engine;
 mod install;
 mod pipeline;
 mod render;
+mod serve;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use std::io::Write;
@@ -37,6 +39,9 @@ pub struct Global {
     pub quiet: bool,
     #[arg(short, global = true)]
     pub verbose: bool,
+    /// Ledger root (sets WITHSAY_ROOT); works outside git.
+    #[arg(long, global = true, value_name = "DIR")]
+    pub root: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -54,7 +59,7 @@ pub enum AnchorArg {
 
 #[derive(Subcommand)]
 pub enum Cmd {
-    /// Generate the key, create .withsay/, install hooks.
+    /// Generate the key, create .withsay/, install hooks (`--harness none`: no hooks).
     Init {
         #[arg(long, value_delimiter = ',', default_value = "claude-code")]
         harness: Vec<String>,
@@ -117,6 +122,25 @@ pub enum Cmd {
         #[arg(long, conflicts_with_all = ["apply", "dry_run"])]
         undo: Option<String>,
     },
+    /// Run the local witness daemon (newline JSON over a Unix socket or loopback TCP).
+    Serve {
+        #[arg(long)]
+        socket: Option<PathBuf>,
+        /// Loopback TCP with a token instead of a Unix socket.
+        #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = "127.0.0.1:0")]
+        tcp: Option<String>,
+    },
+    /// Stdio MCP proxy that answers `report_completion` itself.
+    Mcp {
+        #[arg(long)]
+        session: Option<String>,
+        #[arg(long)]
+        read: Vec<String>,
+        #[arg(long)]
+        write: Vec<String>,
+        #[arg(last = true, required = true, value_name = "CMD")]
+        upstream: Vec<String>,
+    },
     /// Not available in this version.
     Watch {
         #[arg(long)]
@@ -133,12 +157,15 @@ pub enum Cmd {
 
 /// What a hook invocation prints when anything goes wrong (D11, §10.3), or None outside hook mode.
 fn hook_allow_form(args: &[String]) -> Option<&'static str> {
-    let pos: Vec<&str> = args
-        .iter()
-        .skip(1)
-        .map(String::as_str)
-        .filter(|a| !a.starts_with('-'))
-        .collect();
+    let mut pos: Vec<&str> = Vec::new();
+    let mut it = args.iter().skip(1).map(String::as_str);
+    while let Some(a) = it.next() {
+        if a == "--root" {
+            it.next(); // the flag's value is not a positional
+        } else if !a.starts_with('-') {
+            pos.push(a);
+        }
+    }
     match pos.first() {
         Some(&"hook") if pos.get(2) == Some(&"pre-compact") => Some(""),
         Some(&"hook") => Some("{}"),
@@ -223,6 +250,10 @@ mod tests {
             Some("")
         );
         assert_eq!(hook_allow_form(&argv("withsay errata --list")), None);
+        assert_eq!(
+            hook_allow_form(&argv("withsay --root /r hook claude-code stop")),
+            Some("{}")
+        );
         assert_eq!(hook_allow_form(&argv("withsay check --nope")), None);
     }
 
@@ -234,5 +265,8 @@ mod tests {
         assert!(Cli::try_parse_from(argv("withsay strike")).is_err());
         assert!(Cli::try_parse_from(argv("withsay errata --inject x --withdraw y")).is_err());
         assert!(Cli::try_parse_from(argv("withsay check --json hi")).is_ok());
+        assert!(Cli::try_parse_from(argv("withsay --root /r serve --tcp")).is_ok());
+        assert!(Cli::try_parse_from(argv("withsay mcp --write a -- npx srv --x")).is_ok());
+        assert!(Cli::try_parse_from(argv("withsay mcp --write a")).is_err());
     }
 }
