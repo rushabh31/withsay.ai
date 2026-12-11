@@ -9,9 +9,9 @@ dependencies = []
 # Every extra is declared here once; adapter owners report tested ranges, the orchestrator pins.
 [project.optional-dependencies]
 claude-agent-sdk = ["claude-agent-sdk>=0.2.191,<0.3"]
-langchain = ["langchain>=1.6,<2"]
+langchain = ["langchain>=1.6,<2; python_version >= '3.11'"]
 # Tests and examples of the LangChain adapter also drive Deep Agents graphs.
-deepagents = ["langchain>=1.6,<2", "deepagents>=0.7.49,<0.8"]
+deepagents = ["langchain>=1.6,<2; python_version >= '3.11'", "deepagents>=0.7.49,<0.8; python_version >= '3.11'"]
 openai-agents = ["openai-agents>=0.27.0,<0.28"]
 adk = ["google-adk>=2.16.1,<3; python_version >= '3.11'"]
 dev = ["pytest>=8", "pytest-asyncio>=0.24", "mypy>=1.13", "ruff>=0.8"]
