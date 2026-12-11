@@ -715,7 +715,10 @@ pub struct Writer<'a> { /* holds the lock; released on drop */ }
 impl Writer<'_> {
     /// Fills key_id, prev_receipt, ledger{origin,index}; for Erratum+Create assigns
     /// erratum_id = "E-{n:04}", n = 1 + number of earlier Create entries. Signs, appends one line
-    /// with a single write, fsyncs, then updates the index (an index failure is logged, not returned).
+    /// with a single write, then updates the index (an index failure is logged, not returned). The log is
+    /// fsync'd once per batch: by `sync`, before every checkpoint, and when the writer drops (before the
+    /// lock is released). Amended in v0.4 (frameworks.md §5.6 flagged risk): one fsync per append missed
+    /// the serve latency budget on Linux CI.
     pub fn append(&mut self, body: &ReceiptBody) -> Result<Appended, LedgerError>;
     /// Signs and appends a checkpoint for the current size. No-op if nothing was appended since the last one.
     pub fn checkpoint(&mut self, config_sha256: &str) -> Result<(), LedgerError>;

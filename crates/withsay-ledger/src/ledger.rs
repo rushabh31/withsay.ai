@@ -161,6 +161,7 @@ impl Ledger {
             last_hash: head.last_hash,
             errata_created: head.errata_created,
             log_bytes: head.log_bytes,
+            unsynced: false,
         })
     }
 
@@ -181,9 +182,29 @@ pub struct Writer<'a> {
     last_hash: Option<String>,
     errata_created: u64,
     log_bytes: u64,
+    /// Appended since the last fsync. One fsync per batch (§5.6): before the checkpoint, and before the
+    /// lock is released, so an entry is durable before any caller reports it recorded.
+    unsynced: bool,
+}
+
+impl Drop for Writer<'_> {
+    fn drop(&mut self) {
+        // Runs before `_lock` is released. An error here leaves an entry that a power loss may drop;
+        // the index notices a shorter log on the next open and rebuilds.
+        let _ = self.sync();
+    }
 }
 
 impl Writer<'_> {
+    /// fsyncs the log if anything was appended since the last sync.
+    pub fn sync(&mut self) -> Result<(), LedgerError> {
+        if self.unsynced {
+            self.log.sync_data().map_err(io)?;
+            self.unsynced = false;
+        }
+        Ok(())
+    }
+
     pub fn append(&mut self, body: &ReceiptBody) -> Result<Appended, LedgerError> {
         let key_id = self.signer.public().key_id();
         let mut p = Predicate {
@@ -252,7 +273,7 @@ impl Writer<'_> {
         let mut line = entry.clone();
         line.push(b'\n');
         self.log.write_all(&line).map_err(io)?;
-        self.log.sync_data().map_err(io)?;
+        self.unsynced = true;
 
         let index = self.size;
         let receipt = receipt_hash(&entry);
@@ -294,6 +315,8 @@ impl Writer<'_> {
                 "config hash {config_sha256:?} is not 64 lower-case hex"
             )));
         }
+        // A checkpoint must never cover entries that are not yet durable.
+        self.sync()?;
         let path = checkpoints_path(&self.ledger.dir);
         let text = fs::read_to_string(&path).map_err(io)?;
         let last = Checkpoint::parse_all(&text)?.last().map_or(0, |c| c.0.size);
