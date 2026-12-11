@@ -11,3 +11,18 @@ name = "withsay"
 path = "src/main.rs"
 
 [dependencies]
+withsay-core = { workspace = true }
+withsay-extract = { workspace = true }
+withsay-probe = { workspace = true }
+withsay-ledger = { workspace = true }
+withsay-hooks = { workspace = true }
+withsay-trace = { workspace = true }
+withsay-strike = { workspace = true }
+clap = { workspace = true }
+miette = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+insta = { workspace = true }
