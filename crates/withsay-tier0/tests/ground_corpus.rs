@@ -144,9 +144,16 @@ const CASES: &[Case] = &[
     },
     Case {
         name: "years",
-        source: "The company was founded in 2011 in Austin.",
+        source: "The company was founded in 2011 after a spin-off.",
         text: "The company was founded in 2009.",
         truth: &[("2009", 'C')],
+    },
+    Case {
+        name: "a year with a place after it",
+        source: "The company was founded in 2011 in Austin.",
+        text: "The company was founded in 2009.",
+        // "in Austin" reads like "in Europe": text alone cannot tell a place from a scope, so no contradiction.
+        truth: &[("2009", 'U')],
     },
     Case {
         name: "a year stated for something else",
@@ -471,6 +478,12 @@ const CASES: &[Case] = &[
     Case {
         name: "a date for one region",
         source: "Sales in Europe peaked in March.",
+        text: "Sales peaked in June.",
+        truth: &[("June", 'U')],
+    },
+    Case {
+        name: "a date for one region, region last",
+        source: "Sales peaked in March in Europe.",
         text: "Sales peaked in June.",
         truth: &[("June", 'U')],
     },

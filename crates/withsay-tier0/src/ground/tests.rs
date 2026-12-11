@@ -245,6 +245,17 @@ fn scope_guards() {
         Ambiguous
     );
     assert_eq!(
+        one("Sales peaked in June", "Sales peaked in March in Europe."),
+        Ambiguous
+    );
+    assert_eq!(
+        one(
+            "Sales peaked in June",
+            "Sales peaked in March across Europe and Asia."
+        ),
+        Ambiguous
+    );
+    assert_eq!(
         one(
             "The office reopened in March",
             "The office reopened in May after renovation."

@@ -154,6 +154,8 @@ struct Clause {
     anchor: BTreeSet<String>,
     /// The anchor words stated before the clause's first value.
     lead: BTreeSet<String>,
+    /// The anchor words of a place or group phrase after the first value ("in March in Europe").
+    tail: BTreeSet<String>,
     dir: Dir,
     hedged: bool,
 }
@@ -356,12 +358,13 @@ fn decide(c: &GroundClaim, ix: &Index) -> Decided {
     let v0 = with[0].1[0];
     // Only clauses about exactly the claim's subject count: a quantity's scope may follow it ("revenue grew 5% in
     // Europe"), apart from the reporting period ("for the quarter"); a date's may not precede it ("sales in Europe
-    // peaked in March"), but an event's circumstances may follow ("reopened in May after renovation").
+    // peaked in March", "peaked in March in Europe"), but an event's circumstances may follow ("reopened in May after
+    // renovation").
     let same_subject = |s: &Clause| {
         s.anchor.iter().all(|w| {
             c.anchor.contains(w)
                 || matches!(w.as_str(), "quarter" | "end")
-                || (date && !s.lead.contains(w))
+                || (date && !s.lead.contains(w) && !s.tail.contains(w))
         })
     };
     let conflict = !c.val.approx
@@ -1224,11 +1227,25 @@ fn clause(text: &str, first: bool) -> Option<Clause> {
         .filter(content)
         .map(|w| stem(w))
         .collect();
+    // A phrase opened by a scoping word runs to the next leading word ("in Europe after renovation": "europe").
+    let mut on = false;
+    let mut tail = BTreeSet::new();
+    for w in words.iter().skip(n_lead) {
+        if INTRO.contains(w) {
+            on = matches!(
+                *w,
+                "in" | "across" | "among" | "within" | "outside" | "throughout"
+            );
+        } else if on && content(&w) {
+            tail.insert(stem(w));
+        }
+    }
     Some(Clause {
         text: t.to_string(),
         vals,
         anchor,
         lead,
+        tail,
         dir,
         hedged,
     })
