@@ -12,6 +12,9 @@ Limits:
 4. `memory.update(...)` called directly is not guarded; only `Mem0Connector.add` is.
 5. A strike here is not a ledger receipt (F32). The trail is Mem0's own `history()` plus the `withsay_*` metadata
    keys; `policy.strike` is not consulted, and `apply=True` is the caller's consent.
+6. Errata whose excerpt is stored hashed (a hashing privacy setting) are never matched by `reasserts`.
+7. A memory restating two errata is struck under one; withdrawing it lets `undo` restore text that still restates
+   the other, until the next `strike`.
 """
 
 from __future__ import annotations

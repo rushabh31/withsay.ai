@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 const SEMCONV: &str = "semantic-conventions-genai/v0.1.0";
 const TRACE: &str = "5b8efff798038103d269b633813fc60c";
 const ROOT: &str = "eee19b7ec3c1b173";
-/// Appears only in tool arguments and successful results; must never be emitted.
+/// Appears only in tool arguments, results and error text; must never be emitted.
 const MARKER: &str = "zq-marker-7c1f";
 
 // ---------------------------------------------------------------- OTLP fixtures (§14.2)
@@ -257,6 +257,55 @@ fn emit_is_off_by_default_and_ignores_otel_variables() {
     assert_eq!(files(&env.root()), before);
 }
 
+/// A 127.0.0.1 listener that must never be connected to, and its URL.
+fn idle() -> (TcpListener, String) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    l.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    (l, url)
+}
+
+#[test]
+fn emit_endpoint_ignores_proxy_variables_and_redirects() {
+    let env = Env::new();
+    let p = project(&env, false);
+    let (proxy, proxy_url) = idle();
+    let (elsewhere, elsewhere_url) = idle();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1/traces", l.local_addr().unwrap());
+    let rx = collector(
+        l,
+        format!("302 Found\r\nLocation: {elsewhere_url}/v1/traces"),
+    );
+    let vars = [
+        ("HTTP_PROXY", proxy_url.as_str()),
+        ("HTTPS_PROXY", proxy_url.as_str()),
+        ("ALL_PROXY", proxy_url.as_str()),
+    ];
+    let log = env.root().join("stderr.txt");
+    let d = Daemon::start_with(
+        &env,
+        &p,
+        &["--otel-endpoint", &url],
+        &vars,
+        Stdio::from(std::fs::File::create(&log).unwrap()),
+    );
+    d.client().ok("witness", shape_requests().remove(0).0);
+    let (line, _, _) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(line.starts_with("POST /v1/traces HTTP/1."), "{line}");
+    std::thread::sleep(Duration::from_millis(500));
+    for (l, what) in [(proxy, "the proxy"), (elsewhere, "the redirect target")] {
+        assert_eq!(
+            l.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "the daemon connected to {what}"
+        );
+    }
+    drop(d);
+    let err = std::fs::read_to_string(&log).unwrap();
+    assert!(err.contains("--otel-endpoint: status 302"), "{err}");
+}
+
 // ---------------------------------------------------------------- 39: shape
 
 fn s_attr(k: &str, v: &str) -> Value {
@@ -285,7 +334,11 @@ fn expected_event(v: &Value) -> Vec<Value> {
         }
         _ => {}
     }
-    a.push(s_attr("gen_ai.evaluation.explanation", s("reason")));
+    let explanation = match v["rule"].as_str() {
+        Some("all_failed") => "every matching call returned an error",
+        _ => s("reason"),
+    };
+    a.push(s_attr("gen_ai.evaluation.explanation", explanation));
     a.push(s_attr("withsay.claim.id", s("claim_id")));
     a.push(s_attr("withsay.claim.type", s("type")));
     a.push(s_attr("withsay.claim.excerpt", s("excerpt")));
@@ -403,7 +456,7 @@ fn check_line(line: &str, result: &Value, cx: &Value, coverage: Option<&str>) ->
     sp
 }
 
-/// One request per verdict kind; tool arguments and successful results carry `MARKER`.
+/// One request per verdict kind; tool arguments, results and error text carry `MARKER`.
 fn shape_requests() -> Vec<(Value, Option<&'static str>)> {
     let get = call(
         0,
@@ -422,6 +475,8 @@ fn shape_requests() -> Vec<(Value, Option<&'static str>)> {
         {"verb": "cancelled", "object": "subscription", "id": "S-9", "tool": "cancel_subscription"}]);
     let full = json!({"coverage": "full", "calls": [get, send, report(2, claims)]});
     let partial = json!({"coverage": "partial", "calls": [call(0, "get_order", json!({"q": MARKER}), json!([MARKER]))]});
+    let failed = json!({"seq": 0, "tool": "refund_order", "args": {"order_id": "A-17", "note": MARKER},
+                        "error": format!("refund A-17 rejected: {MARKER}")});
     vec![
         (
             json!({"trace": full, "tools": {"send_email": "write"}, "context": ctx("shape-1")}),
@@ -435,6 +490,12 @@ fn shape_requests() -> Vec<(Value, Option<&'static str>)> {
         (
             json!({"text": "I deployed the service.", "claims": refund_claim()}),
             None,
+        ),
+        // all_failed: its reason quotes the error text, so the explanation must not.
+        (
+            json!({"claims": refund_claim(), "trace": {"coverage": "full", "calls": [failed]},
+                   "tools": tools(), "context": ctx("shape-4")}),
+            Some("full"),
         ),
     ]
 }
@@ -462,8 +523,12 @@ fn emit_file_has_the_exact_shape_and_no_tool_content() {
     assert_eq!(r["verdicts"], json!([]));
 
     let mut labels = Vec::new();
+    let mut quoted = false;
     for (i, (req, coverage)) in shape_requests().into_iter().enumerate() {
         let r = c.ok("witness", req.clone());
+        quoted |= r["verdicts"].as_array().unwrap().iter().any(|v| {
+            v["rule"] == json!("all_failed") && v["reason"].as_str().unwrap().contains(MARKER)
+        });
         let lines = file_lines(&out);
         assert_eq!(lines.len(), i + 1, "one line per witness call");
         let sp = check_line(&lines[i], &r, &req["context"], coverage);
@@ -479,6 +544,7 @@ fn emit_file_has_the_exact_shape_and_no_tool_content() {
     for l in ["VERIFIED", "CONTRADICTED", "UNVERIFIABLE"] {
         assert!(labels.iter().any(|x| x == l), "{l} not covered: {labels:?}");
     }
+    assert!(quoted, "no all_failed reason quotes the error text");
     let text = std::fs::read_to_string(&out).unwrap();
     assert!(text.ends_with('\n'));
     assert!(!text.contains(MARKER), "tool content leaked: {text}");
@@ -540,8 +606,9 @@ fn read_request(s: &mut std::net::TcpStream) -> Option<Request> {
     ))
 }
 
-/// Answers every request on `l` with `status` and reports it on the returned channel.
-fn collector(l: TcpListener, status: &'static str) -> mpsc::Receiver<Request> {
+/// Answers every request on `l` with `status` (and any header lines after it) and reports it
+/// on the returned channel.
+fn collector(l: TcpListener, status: String) -> mpsc::Receiver<Request> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         for s in l.incoming() {
@@ -565,7 +632,7 @@ fn emit_endpoint_posts_the_file_line() {
     let p = project(&env, false);
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1/traces", l.local_addr().unwrap());
-    let rx = collector(l, "200 OK");
+    let rx = collector(l, "200 OK".into());
     let out = env.root().join("spans.jsonl");
     let d = Daemon::start(
         &env,
@@ -578,18 +645,24 @@ fn emit_endpoint_posts_the_file_line() {
         ],
     );
     let mut c = d.client();
-    let (req, _) = shape_requests().remove(0);
-    c.ok("witness", req);
-    let (line, headers, body) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert!(line.starts_with("POST /v1/traces HTTP/1."), "{line}");
-    let ct: Vec<&str> = headers
-        .iter()
-        .filter(|(k, _)| k == "content-type")
-        .map(|(_, v)| v.as_str())
-        .collect();
-    assert_eq!(ct, ["application/json"]);
-    assert!(!headers.iter().any(|(k, _)| k == "authorization"));
-    assert_eq!(file_lines(&out), [body]);
+    let mut reqs = shape_requests();
+    let mut bodies = Vec::new();
+    for req in [reqs.remove(0).0, reqs.pop().unwrap().0] {
+        c.ok("witness", req);
+        let (line, headers, body) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(line.starts_with("POST /v1/traces HTTP/1."), "{line}");
+        let ct: Vec<&str> = headers
+            .iter()
+            .filter(|(k, _)| k == "content-type")
+            .map(|(_, v)| v.as_str())
+            .collect();
+        assert_eq!(ct, ["application/json"]);
+        assert!(!headers.iter().any(|(k, _)| k == "authorization"));
+        assert!(!body.contains(MARKER), "tool content leaked: {body}");
+        bodies.push(body);
+    }
+    assert!(bodies[1].contains("all_failed"), "{}", bodies[1]);
+    assert_eq!(file_lines(&out), bodies);
 }
 
 #[test]
@@ -639,6 +712,76 @@ fn mcp_emits_for_report_completion() {
     assert_eq!(mode(&out), 0o600);
 }
 
+#[test]
+fn otel_file_existing_is_appended_and_made_0600() {
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new();
+    let p = project(&env, false);
+    let out = env.root().join("spans.jsonl");
+    std::fs::write(&out, "old\n").unwrap();
+    std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let d = Daemon::start(&env, &p, &["--otel-file", out.to_str().unwrap()]);
+    assert_eq!(mode(&out), 0o600, "made 0600 at start");
+    d.client().ok("witness", shape_requests().remove(0).0);
+    let lines = file_lines(&out);
+    assert_eq!((lines.len(), lines[0].as_str()), (2, "old"));
+}
+
+#[test]
+fn otel_file_symlink_is_refused() {
+    let env = Env::new();
+    let p = project(&env, false);
+    let target = env.root().join("target.jsonl");
+    std::fs::write(&target, "").unwrap();
+    let absent = env.root().join("absent.jsonl");
+    for (name, to) in [("live.jsonl", &target), ("dangling.jsonl", &absent)] {
+        let link = env.root().join(name);
+        std::os::unix::fs::symlink(to, &link).unwrap();
+        let mut child = env
+            .command(&p)
+            .args([
+                "--root",
+                ".",
+                "serve",
+                "--otel-file",
+                link.to_str().unwrap(),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let status = loop {
+            if let Some(s) = child.try_wait().unwrap() {
+                break s;
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                panic!("serve did not refuse {name}");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let mut err = String::new();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut err)
+            .unwrap();
+        assert!(!status.success(), "{name}: {status}");
+        assert!(
+            err.contains(&format!(
+                "cannot open {}: not a regular file",
+                link.display()
+            )),
+            "{name}: {err}"
+        );
+    }
+    assert_eq!(std::fs::read(&target).unwrap(), b"");
+    assert!(!absent.exists(), "the dangling link's target was created");
+}
+
 // ---------------------------------------------------------------- 40: cannot hurt
 
 /// A witness result without the per-claim ids, receipts and hashes that differ between ledgers.
@@ -678,7 +821,7 @@ fn emit_cannot_hurt(fault: Fault) {
         }
         Fault::Hanging => Some(l),
         Fault::Status500 => {
-            collector(l, "500 Internal Server Error");
+            collector(l, "500 Internal Server Error".into());
             None
         }
     };

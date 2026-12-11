@@ -21,7 +21,7 @@ static WARNED: AtomicBool = AtomicBool::new(false);
 
 #[derive(clap::Args, Clone, Default)]
 pub struct Args {
-    /// Append one OTLP/JSON line per witness call to PATH (created 0600).
+    /// Append one OTLP/JSON line per witness call to PATH (a regular file, kept 0600).
     #[arg(long, value_name = "PATH")]
     pub otel_file: Option<PathBuf>,
     /// POST each witness span as OTLP/JSON to URL, used verbatim (give the full …/v1/traces).
@@ -106,30 +106,51 @@ impl Sinks {
     }
 }
 
+/// A symlink (even dangling) or a FIFO is refused before opening; an existing file is made 0600.
 fn append(p: &Path) -> std::io::Result<File> {
+    let refused = || std::io::Error::other("not a regular file (symlinks are refused)");
+    if std::fs::symlink_metadata(p).is_ok_and(|m| !m.file_type().is_file()) {
+        return Err(refused());
+    }
     let mut o = std::fs::OpenOptions::new();
     o.append(true).create(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    o.open(p)
+    let f = o.open(p)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // The path must still name the very file opened: a symlink swapped in meanwhile is refused.
+        let (l, m) = (std::fs::symlink_metadata(p)?, f.metadata()?);
+        if !l.file_type().is_file() || (l.dev(), l.ino()) != (m.dev(), m.ino()) {
+            return Err(refused());
+        }
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(f)
 }
 
 fn sender(url: String) -> Http {
     let (tx, rx) = sync_channel::<String>(QUEUE);
     let (done_tx, done) = sync_channel(1);
     std::thread::spawn(move || {
+        // The URL is used verbatim: no proxy from the environment, no redirect followed.
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(TIMEOUT))
+            .proxy(None)
+            .max_redirects(0)
             .build()
             .new_agent();
         for body in rx {
-            // A non-2xx status is an error too; the response body is never read.
-            if let Err(e) = agent
+            // Any non-2xx status (a 3xx too) is a failure; the response body is never read.
+            match agent
                 .post(&url)
                 .header("Content-Type", "application/json")
                 .send(body.as_str())
             {
-                warn(&e.to_string());
+                Ok(r) if !r.status().is_success() => warn(&format!("status {}", r.status())),
+                Ok(_) => {}
+                Err(e) => warn(&e.to_string()),
             }
         }
         let _ = done_tx.send(());
@@ -242,7 +263,12 @@ fn event(v: &Value, time: &str) -> Value {
         "CONTRADICTED" => a.push(double_attr("gen_ai.evaluation.score.value", 0.0)),
         _ => {}
     }
-    a.push(str_attr("gen_ai.evaluation.explanation", s("reason")));
+    // An all_failed reason quotes the tool's error text, which may echo its arguments (§14.4).
+    let explanation = match v["rule"].as_str() {
+        Some("all_failed") => "every matching call returned an error",
+        _ => s("reason"),
+    };
+    a.push(str_attr("gen_ai.evaluation.explanation", explanation));
     a.push(str_attr("withsay.claim.id", s("claim_id")));
     a.push(str_attr("withsay.claim.type", s("type")));
     a.push(str_attr("withsay.claim.excerpt", s("excerpt")));

@@ -3,7 +3,7 @@
 
 use crate::{Coverage, REPORT_TOOL, stripped};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 
 pub const SEMCONV: &str = "semantic-conventions-genai/v0.1.0";
 
@@ -38,8 +38,10 @@ struct Mapping {
     /// Span events whose `exception.message` gives the error text.
     exception_events: [&'static str; 2],
     exception_message: &'static str,
-    /// `error.type` substrings (lower-cased) that make the outcome unknown, not failed.
-    pending_errors: [&'static str; 3],
+    exception_type: &'static str,
+    /// Substrings (lower-cased) of `error.type`, `exception.type` or `status.message` that make the
+    /// outcome unknown, not failed.
+    pending_errors: [&'static str; 5],
     /// Tool spans of other dialects: (key, value), `None` = the key is present. (u) in the notes.
     foreign: [(&'static str, Option<&'static str>); 3],
 }
@@ -59,7 +61,8 @@ const MAP: Mapping = Mapping {
     error_type: "error.type",
     exception_events: ["exception", "gen_ai.execute_tool.exception"],
     exception_message: "exception.message",
-    pending_errors: ["timeout", "cancel", "abort"],
+    exception_type: "exception.type",
+    pending_errors: ["timeout", "timed out", "deadline", "cancel", "abort"],
     foreign: [
         ("openinference.span.kind", Some("TOOL")),
         ("tool.name", None),
@@ -81,6 +84,8 @@ const NO_ROOT: &str = "no_root";
 const NO_CALLS: &str = "no_calls";
 const FOREIGN: &str = "foreign";
 const NO_CONTENT: &str = "no_content";
+const SESSION_UNMATCHED: &str = "session_unmatched";
+const OTHER_CONVERSATIONS: &str = "other_conversations";
 
 /// An object with a `resourceSpans` member.
 pub fn is_otlp(trace: &Value) -> bool {
@@ -93,9 +98,21 @@ pub fn to_trace(otlp: &Value, session: Option<&str>) -> Result<Converted, String
     let mut notes = BTreeSet::new();
     let (spans, count) = flatten(otlp, &mut notes)?;
     let picked = select(&spans, &mut notes);
+    // 4a before 3: an MCP copy carries `mcp.session.id`, not the conversation id.
+    let (picked, copies) = without_mcp_copies(picked, &spans, &mut notes);
     let (picked, conversation) = by_conversation(picked, session, &mut notes)?;
-    let picked = without_mcp_copies(picked, &spans, &mut notes);
-    if picked.iter().any(|s| s.dropped_attributes) {
+    let picked: Vec<(&Span, Vec<&Span>)> = picked
+        .into_iter()
+        .map(|s| {
+            let key = (s.trace_id.as_str(), s.span_id.as_str());
+            (s, copies.get(&key).cloned().unwrap_or_default())
+        })
+        .collect();
+    if picked
+        .iter()
+        .flat_map(|(s, c)| std::iter::once(s).chain(c))
+        .any(|s| s.dropped_attributes)
+    {
         notes.insert(DROPPED_ATTRIBUTES);
     }
     let mut drafts = merged(picked);
@@ -154,11 +171,12 @@ fn lowered(vouched: Coverage, notes: &BTreeSet<&str>) -> Coverage {
         BAD_SPAN,
         NO_TOOL_NAME,
         NO_CONVERSATION,
+        SESSION_UNMATCHED,
         DROPPED,
         DROPPED_ATTRIBUTES,
     ]) {
         Coverage::Partial
-    } else if vouched == Coverage::Full && any(&[NO_CALLS, FOREIGN]) {
+    } else if vouched == Coverage::Full && any(&[NO_CALLS, FOREIGN, OTHER_CONVERSATIONS]) {
         Coverage::Path
     } else {
         vouched
@@ -178,6 +196,7 @@ struct Span {
     status_error: bool,
     status_message: String,
     exception: Option<String>,
+    exception_type: Option<String>,
     dropped_attributes: bool,
 }
 
@@ -217,8 +236,15 @@ impl Span {
             return Outcome::Ok;
         }
         let kind = error_type.map(text).unwrap_or_default();
-        let lower = kind.to_lowercase();
-        if MAP.pending_errors.iter().any(|p| lower.contains(p)) {
+        let unknown = |t: &str| {
+            let t = t.to_lowercase();
+            MAP.pending_errors.iter().any(|p| t.contains(p))
+        };
+        let exception_type = self.exception_type.as_deref().unwrap_or("");
+        if [kind.as_str(), exception_type, &self.status_message]
+            .into_iter()
+            .any(unknown)
+        {
             return Outcome::Pending;
         }
         let first = [
@@ -256,6 +282,7 @@ fn flatten(otlp: &Value, notes: &mut BTreeSet<&'static str>) -> Result<(Vec<Span
         return Err("resourceSpans is not an array".into());
     };
     let (mut spans, mut count) = (vec![], 0usize);
+    let mut seen = BTreeSet::new();
     let mut scopes = vec![];
     for r in resources {
         scopes.extend(list(r, "scopeSpans", notes));
@@ -264,6 +291,11 @@ fn flatten(otlp: &Value, notes: &mut BTreeSet<&'static str>) -> Result<(Vec<Span
         for raw in list(scope, "spans", notes) {
             count += 1;
             match span(raw) {
+                // An exact duplicate (an exporter retry the caller concatenated) is that span again.
+                Some(s)
+                    if !s.trace_id.is_empty()
+                        && !s.span_id.is_empty()
+                        && !seen.insert((s.trace_id.clone(), s.span_id.clone())) => {}
                 Some(s) => spans.push(s),
                 None => {
                     notes.insert(BAD_SPAN);
@@ -303,16 +335,15 @@ fn span(v: &Value) -> Option<Span> {
     let status = member(o, "status", Value::as_object)?;
     let code = status.map_or(Some(None), |s| member(s, "code", Value::as_i64))?;
     let message = status.map_or(Some(None), |s| member(s, "message", Value::as_str))?;
-    let mut exception = None;
+    let (mut exception, mut exception_type) = (None, None);
     for e in member(o, "events", Value::as_array)?.into_iter().flatten() {
         let e = e.as_object()?;
         let name = member(e, "name", Value::as_str)?.unwrap_or("");
         let attrs = attributes(e)?;
-        if exception.is_none() && MAP.exception_events.contains(&name) {
-            exception = attrs
-                .get(MAP.exception_message)
-                .map(text)
-                .filter(|m| !m.is_empty());
+        if MAP.exception_events.contains(&name) {
+            let get = |k| attrs.get(k).map(text).filter(|m| !m.is_empty());
+            exception = exception.or_else(|| get(MAP.exception_message));
+            exception_type = exception_type.or_else(|| get(MAP.exception_type));
         }
     }
     Some(Span {
@@ -325,6 +356,7 @@ fn span(v: &Value) -> Option<Span> {
         status_error: code == Some(STATUS_ERROR),
         status_message: message.unwrap_or("").into(),
         exception,
+        exception_type,
         dropped_attributes: member(o, "droppedAttributesCount", Value::as_u64)?.unwrap_or(0) > 0,
     })
 }
@@ -454,54 +486,77 @@ fn by_conversation<'a>(
         None => ids.first().map(|s| s.to_string()),
     };
     if !ids.is_empty() {
+        if session.is_some() && found.is_none() {
+            notes.insert(SESSION_UNMATCHED);
+        }
         picked.retain(|s| match s.str(MAP.conversation) {
             None => {
                 notes.insert(NO_CONVERSATION);
                 false
             }
-            Some(c) => session.is_none_or(|want| c == want),
+            Some(c) if session.is_some_and(|want| c != want) => {
+                notes.insert(OTHER_CONVERSATIONS);
+                false
+            }
+            Some(_) => true,
         });
     }
     Ok((picked, found))
 }
 
-/// Step 4a: an MCP span below a kept span of the same tool is that call seen again.
+/// Copies of a call, keyed by the (traceId, spanId) of the span they repeat.
+type Copies<'a> = HashMap<(&'a str, &'a str), Vec<&'a Span>>;
+
+/// Step 4a: an MCP span below a selected span of the same tool is that call seen again. It is set
+/// aside under that span, not dropped: its outcome still counts (4b's rule).
 fn without_mcp_copies<'a>(
     picked: Vec<&'a Span>,
     spans: &'a [Span],
     notes: &mut BTreeSet<&'static str>,
-) -> Vec<&'a Span> {
+) -> (Vec<&'a Span>, Copies<'a>) {
     let by_id: HashMap<(&str, &str), &Span> = spans
         .iter()
         .map(|s| ((s.trace_id.as_str(), s.span_id.as_str()), s))
         .collect();
-    let kept: BTreeSet<(&str, &str)> = picked
+    let selected: BTreeSet<(&str, &str)> = picked
         .iter()
         .map(|s| (s.trace_id.as_str(), s.span_id.as_str()))
         .collect();
-    let copy = |s: &Span, notes: &mut BTreeSet<&'static str>| {
-        if !s.attrs.contains_key(MAP.mcp_method) {
-            return false;
+    let mcp = |s: &Span| s.attrs.contains_key(MAP.mcp_method);
+    // The nearest same-named non-MCP ancestor, else the topmost same-named MCP one (itself no copy).
+    let target = |s: &Span, notes: &mut BTreeSet<&'static str>| {
+        if !mcp(s) {
+            return None;
         }
-        let mut seen = BTreeSet::from([s.span_id.as_str()]);
-        let mut cur = s;
+        let (mut seen, mut cur, mut top) = (BTreeSet::from([s.span_id.as_str()]), s, None);
         while !cur.parent.is_empty() {
-            let Some(p) = by_id.get(&(cur.trace_id.as_str(), cur.parent.as_str())) else {
-                return false;
+            let Some(&p) = by_id.get(&(cur.trace_id.as_str(), cur.parent.as_str())) else {
+                break;
             };
             if !seen.insert(p.span_id.as_str()) {
                 // A parent cycle: the document cannot say which span is the call.
                 notes.insert(BAD_SPAN);
-                return false;
+                return None;
             }
-            if kept.contains(&(p.trace_id.as_str(), p.span_id.as_str())) && p.tool() == s.tool() {
-                return true;
+            if selected.contains(&(p.trace_id.as_str(), p.span_id.as_str())) && p.tool() == s.tool()
+            {
+                top = Some(p);
+                if !mcp(p) {
+                    break;
+                }
             }
             cur = p;
         }
-        false
+        top.map(|p| (p.trace_id.as_str(), p.span_id.as_str()))
     };
-    picked.into_iter().filter(|s| !copy(s, notes)).collect()
+    let (mut heads, mut copies) = (vec![], Copies::new());
+    for s in picked {
+        match target(s, notes) {
+            Some(t) => copies.entry(t).or_default().push(s),
+            None => heads.push(s),
+        }
+    }
+    (heads, copies)
 }
 
 /// One call: the earliest span of its duplicates, with what the later ones add.
@@ -513,33 +568,58 @@ struct Draft<'a> {
     outcome: Outcome,
 }
 
-/// Steps 4b and 5: duplicates by (call id, tool) collapse into the earliest; ordered by start.
-fn merged(mut picked: Vec<&Span>) -> Vec<Draft<'_>> {
-    picked.sort_by(|a, b| a.key().cmp(&b.key()));
+/// Steps 4b and 5: spans of one trace with the same (call id, tool) and no conflicting content
+/// collapse into the earliest; ordered by start. Low-entropy ids (`call_0`) repeat across turns.
+fn merged<'a>(mut picked: Vec<(&'a Span, Vec<&'a Span>)>) -> Vec<Draft<'a>> {
+    picked.sort_by(|a, b| a.0.key().cmp(&b.0.key()));
     let mut drafts: Vec<Draft> = vec![];
-    let mut by_call: BTreeMap<(String, String), usize> = BTreeMap::new();
-    for s in picked {
-        let tool = s.tool().unwrap_or_default();
-        let id = s.str(MAP.call_id).filter(|i| !i.is_empty());
-        if let Some(&i) = id.and_then(|id| by_call.get(&(id.to_string(), tool.clone()))) {
-            let d = &mut drafts[i];
-            d.args = d.args.or(s.attrs.get(MAP.args));
-            d.result = d.result.or(s.attrs.get(MAP.result));
-            d.outcome = agreed(&d.outcome, &s.outcome());
+    let mut by_call: HashMap<(&str, &str, String), Vec<usize>> = HashMap::new();
+    for (s, copies) in picked {
+        let mut d = Draft::new(s);
+        for c in copies {
+            d.absorb(&Draft::new(c));
+        }
+        let Some(id) = s.str(MAP.call_id).filter(|i| !i.is_empty()) else {
+            drafts.push(d);
             continue;
+        };
+        let same = by_call
+            .entry((s.trace_id.as_str(), id, d.tool.clone()))
+            .or_default();
+        match same.iter().find(|&&i| !drafts[i].conflicts(&d)) {
+            Some(&i) => drafts[i].absorb(&d),
+            None => {
+                same.push(drafts.len());
+                drafts.push(d);
+            }
         }
-        if let Some(id) = id {
-            by_call.insert((id.to_string(), tool.clone()), drafts.len());
-        }
-        drafts.push(Draft {
+    }
+    drafts
+}
+
+impl<'a> Draft<'a> {
+    fn new(s: &'a Span) -> Self {
+        Draft {
             first: s,
-            tool,
+            tool: s.tool().unwrap_or_default(),
             args: s.attrs.get(MAP.args),
             result: s.attrs.get(MAP.result),
             outcome: s.outcome(),
-        });
+        }
     }
-    drafts
+
+    /// The same call seen again fills what this one lacks.
+    fn absorb(&mut self, o: &Draft<'a>) {
+        self.args = self.args.or(o.args);
+        self.result = self.result.or(o.result);
+        self.outcome = agreed(&self.outcome, &o.outcome);
+    }
+
+    /// Both carry arguments, or both a result, and they differ: two calls that share an id.
+    fn conflicts(&self, o: &Draft) -> bool {
+        let differ = |a: Option<&Value>, b: Option<&Value>| matches!((a, b), (Some(a), Some(b)) if object_string(a) != object_string(b));
+        differ(self.args, o.args) || differ(self.result, o.result)
+    }
 }
 
 /// An error is never copied onto a call another span saw succeed: they disagree, so pending.

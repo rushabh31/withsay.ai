@@ -408,8 +408,13 @@ fn conversations() {
         [json!("b")]
     );
     assert_eq!(c.session.as_deref(), Some("c2"));
-    assert_eq!(c.notes, ["no_content", "no_conversation"]);
-    assert_eq!(to_trace(&mixed, Some("c9")).unwrap().session, None);
+    assert_eq!(
+        c.notes,
+        ["no_content", "no_conversation", "other_conversations"]
+    );
+    let unmatched = to_trace(&mixed, Some("c9")).unwrap();
+    assert_eq!(unmatched.session, None);
+    assert!(unmatched.notes.contains(&"session_unmatched"));
 
     let one = doc(
         vec![root(), conv(2, "a", Some("c1")), conv(3, "b", None)],
@@ -543,6 +548,191 @@ fn document_errors_and_converted_fields() {
         (c.root_span_id, c.notes),
         (None, vec!["no_content", "no_root"])
     );
+}
+
+fn child_of(mut s: Value, parent: u64) -> Value {
+    s["parentSpanId"] = json!(format!("{parent:016x}"));
+    s
+}
+
+#[test]
+fn mcp_copy_outcome_is_folded() {
+    let mcp = |id, start, extra: &[(&str, Value)]| {
+        let mut a = vec![("mcp.method.name", json!("tools/call"))];
+        a.extend_from_slice(extra);
+        tool_span(id, "t", start, &a)
+    };
+    let mut framework = tool_span(2, "t", 10, &[]);
+    framework["status"] = json!({"code": 2, "message": "boom"});
+    let client = child_of(mcp(3, 11, &[("gen_ai.tool.call.result", json!("r"))]), 2);
+    let server = child_of(mcp(4, 12, &[]), 3);
+    let c = convert(&doc(vec![root(), framework, client, server], Some("path")));
+    let [call] = &calls(&c)[..] else { panic!() };
+    assert_eq!(
+        (&call["pending"], &call["error"], &call["result"]),
+        (&json!(true), &Value::Null, &json!("r")),
+        "framework error, MCP ok: they disagree"
+    );
+    // A nested non-MCP call absorbs its own MCP child, not the grandparent's.
+    let mut nested = child_of(tool_span(3, "t", 11, &[]), 2);
+    nested["status"] = json!({"code": 2});
+    let c = convert(&doc(
+        vec![
+            root(),
+            tool_span(2, "t", 10, &[]),
+            nested,
+            child_of(mcp(4, 12, &[]), 3),
+        ],
+        None,
+    ));
+    let got: Vec<_> = calls(&c).iter().map(|c| c["pending"].clone()).collect();
+    assert_eq!(got, [json!(false), json!(true)]);
+}
+
+#[test]
+fn pending_from_exception_type_and_status_message() {
+    let with_type = |id, t: &str| {
+        let mut s = failing(id, None, Some("m"), None);
+        s["events"][0]["attributes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"key": "exception.type", "value": {"stringValue": t}}));
+        s
+    };
+    let spans = vec![
+        root(),
+        with_type(2, "TimeoutError"),
+        with_type(3, "asyncio.CancelledError"),
+        failing(4, Some("Request Timeout"), None, None),
+        failing(5, Some("Operation Timed Out"), None, None),
+        failing(6, Some("deadline exceeded"), None, None),
+        with_type(7, "RuntimeError"),
+    ];
+    let got: Vec<_> = calls(&convert(&doc(spans, None)))
+        .iter()
+        .map(|c| (c["error"].clone(), c["pending"].clone()))
+        .collect();
+    let pending = (Value::Null, json!(true));
+    assert_eq!(
+        got,
+        [
+            pending.clone(),
+            pending.clone(),
+            pending.clone(),
+            pending.clone(),
+            pending,
+            (json!("m"), json!(false))
+        ]
+    );
+}
+
+#[test]
+fn call_ids_collapse_within_one_trace_without_conflict() {
+    let span = |id, trace: &str, result: &str| {
+        let mut s = tool_span(
+            id,
+            "t",
+            10 + id,
+            &[
+                ("gen_ai.tool.call.id", json!("call_0")),
+                ("gen_ai.tool.call.result", json!(result)),
+            ],
+        );
+        s["traceId"] = json!(trace);
+        s
+    };
+    let other = "ffffffffffffffffffffffffffffffff";
+    let mut other_root = root();
+    other_root["traceId"] = json!(other);
+    let across = vec![
+        root(),
+        other_root,
+        span(2, TRACE_ID, "a"),
+        span(3, other, "a"),
+    ];
+    assert_eq!(calls(&convert(&doc(across, None))).len(), 2, "two turns");
+    let conflict = vec![root(), span(2, TRACE_ID, "a"), span(3, TRACE_ID, "b")];
+    assert_eq!(
+        calls(&convert(&doc(conflict, None))).len(),
+        2,
+        "different results"
+    );
+    let id = ("gen_ai.tool.call.id", json!("call_0"));
+    let as_object = tool_span(
+        2,
+        "t",
+        10,
+        &[id.clone(), ("gen_ai.tool.call.arguments", json!({"k": 1}))],
+    );
+    let as_string = tool_span(
+        3,
+        "t",
+        11,
+        &[id, ("gen_ai.tool.call.arguments", json!(r#"{"k": 1}"#))],
+    );
+    assert_eq!(
+        calls(&convert(&doc(vec![root(), as_object, as_string], None))).len(),
+        1,
+        "the same object, encoded twice"
+    );
+}
+
+#[test]
+fn mcp_copy_without_conversation_is_not_no_conversation() {
+    let framework = tool_span(
+        2,
+        "t",
+        10,
+        &[
+            ("gen_ai.conversation.id", json!("c1")),
+            ("gen_ai.tool.call.result", json!("r")),
+        ],
+    );
+    let client = child_of(
+        tool_span(3, "t", 11, &[("mcp.method.name", json!("tools/call"))]),
+        2,
+    );
+    assert_eq!(
+        under_full(vec![root(), framework, client]),
+        (vec![], "full".into())
+    );
+}
+
+#[test]
+fn session_unmatched_and_other_conversations() {
+    let conv = |id, c: &str| {
+        tool_span(
+            id,
+            "t",
+            10 + id,
+            &[
+                ("gen_ai.conversation.id", json!(c)),
+                ("gen_ai.tool.call.result", json!("r")),
+            ],
+        )
+    };
+    let d = doc(vec![root(), conv(2, "c1"), conv(3, "c2")], Some("full"));
+    let c = to_trace(&d, Some("c9")).unwrap();
+    assert_eq!(
+        (c.notes, c.trace["coverage"].clone()),
+        (
+            vec!["no_calls", "other_conversations", "session_unmatched"],
+            json!("partial")
+        )
+    );
+    let c = to_trace(&d, Some("c1")).unwrap();
+    assert_eq!(
+        (c.notes, c.trace["coverage"].clone()),
+        (vec!["other_conversations"], json!("path")),
+        "a sub-agent in another conversation may have done the write"
+    );
+}
+
+#[test]
+fn exact_duplicate_span_is_one_call() {
+    let s = tool_span(2, "t", 10, &[("gen_ai.tool.call.result", json!("r"))]);
+    let c = convert(&doc(vec![root(), s.clone(), s], None));
+    assert_eq!((calls(&c).len(), c.spans), (1, 3));
 }
 
 // ---------- tests 33/34: F9 parity and lossy transforms ----------
@@ -872,7 +1062,15 @@ fn f9_lossy() {
                     got.iter().all(|v| v[2] != "count_short"),
                     "({name}) {id}: {got:?}"
                 ),
-                'e' | 'f' | 'h' => assert_eq!(got, parity, "({name}) {id}"),
+                'e' | 'f' => assert_eq!(got, parity, "({name}) {id}"),
+                // other_conversations: as the untransformed export vouched no more than `path`.
+                'h' => {
+                    let mut path = base.clone();
+                    if path["coverage"] == "full" {
+                        path["coverage"] = json!("path");
+                    }
+                    assert_eq!(got, otel_run(input, &path, None, &tools), "({name}) {id}");
+                }
                 'i' => assert!(
                     got.iter()
                         .all(|v| v[2] != "read_only" && v[2] != "tool_not_called"),
