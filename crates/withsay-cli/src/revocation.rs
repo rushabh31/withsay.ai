@@ -33,7 +33,10 @@ const STATEMENT_NOT_OBSERVED: &str =
     "not observed on the tested routes; this does not show the source is gone";
 const STATEMENT_INCOMPLETE: &str = "at least one route was not tested or could not be checked";
 
+// Unknown fields are refused on every struct of this op (a misspelt `unobserved` must not read as
+// an empty list), but not on the shared `Context`, which other ops read too.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Params {
     withdrawal: WithdrawalP,
     #[serde(default)]
@@ -46,6 +49,7 @@ struct Params {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SourceP {
     id: String,
     #[serde(default)]
@@ -65,6 +69,7 @@ impl SourceP {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct WithdrawalP {
     source: SourceP,
     markers: Vec<String>,
@@ -77,13 +82,14 @@ struct WithdrawalP {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ControlP {
     source: SourceP,
     markers: Vec<String>,
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase")]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 enum RouteP {
     Retrieval {
         name: String,
@@ -112,6 +118,16 @@ impl RouteP {
             RouteP::Resume { .. } => "resume",
         }
     }
+}
+
+/// A caller's string for a terminal: control characters (C1 included) as escapes.
+fn shown(s: &str) -> String {
+    s.chars()
+        .map(|c| match c.is_control() {
+            true => c.escape_default().to_string(),
+            false => c.to_string(),
+        })
+        .collect()
 }
 
 fn chars_between(s: &str, lo: usize, hi: usize) -> bool {
@@ -181,6 +197,26 @@ impl Engine {
             markers: &c.markers,
         });
         revoke::validate(&wdecl, cdecl.as_ref()).map_err(|m| bad(format!("params: {m}")))?;
+        // Ids, names and scopes are printed and hashed with separators: no C0 control or DEL in them.
+        let named = [w.source.id.as_str(), w.tenant.as_str()]
+            .into_iter()
+            .chain(p.control.iter().map(|c| c.source.id.as_str()))
+            .chain(w.purpose.as_deref())
+            .chain(w.by.as_deref())
+            .chain(p.routes.iter().map(RouteP::name))
+            .chain(p.routes.iter().flat_map(|r| match r {
+                RouteP::Retrieval { items, .. } => items.iter().map(|i| i.id.as_str()).collect(),
+                RouteP::Resume { .. } => Vec::new(),
+            }))
+            .chain(p.unobserved.iter().map(String::as_str));
+        if named
+            .into_iter()
+            .any(|s| s.chars().any(|c| c.is_ascii_control()))
+        {
+            return Err(bad(
+                "params: ids, names, tenant, purpose and by hold no control characters",
+            ));
+        }
         let wsha = revoke::sha256_of(&wdecl.source).map_err(bad)?;
         let version = revoke::version_id(&wdecl.source).map_err(bad)?;
         let csha = match &cdecl {
@@ -424,19 +460,20 @@ impl Engine {
                     step(ClaimState::Unwitnessed, ClaimEvent::ProbeStarted),
                     event_for(verdict),
                 );
-                // Control receipts carry the route's scan but none of the withdrawn source's hits.
+                // A control receipt has no hits of the withdrawn source to count: null, never 0 or [],
+                // which read alone would look like "nothing found" on a route that leaks.
                 let (hits, tagged, evidence) = match withdrawn {
                     true => (
-                        d.out.hits.len(),
-                        d.out.tagged as usize,
+                        json!(d.out.hits.len()),
+                        json!(d.out.tagged),
                         d.out
                             .hits
                             .iter()
                             .take(MAX_EVIDENCE)
                             .map(|h| json!([h.text, h.marker]))
-                            .collect::<Vec<_>>(),
+                            .collect::<Value>(),
                     ),
-                    false => (0, 0, Vec::new()),
+                    false => (Value::Null, Value::Null, Value::Null),
                 };
                 let control_state = match d.out.control {
                     Some(Rule::ControlFound) => "found",
@@ -590,7 +627,11 @@ pub(crate) fn run(ctx: &Ctx, request: &str) -> Out {
     let str_of = |v: &Value| v.as_str().unwrap_or_default().to_string();
     let mut out = String::new();
     for r in result["routes"].as_array().into_iter().flatten() {
-        let scope = format!("{} route {}", str_of(&r["kind"]), str_of(&r["name"]));
+        let scope = format!(
+            "{} route {}",
+            str_of(&r["kind"]),
+            shown(&str_of(&r["name"]))
+        );
         for (what, part) in [("withdrawn", r), ("control", &r["control"])] {
             if part.is_null() {
                 continue;
@@ -609,7 +650,7 @@ pub(crate) fn run(ctx: &Ctx, request: &str) -> Out {
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|h| h["item"].as_str().map(String::from))
+            .filter_map(|h| h["item"].as_str().map(shown))
             .collect();
         if !ids.is_empty() {
             out += &format!("  found in items: {}\n", ids.join(", "));
@@ -620,7 +661,7 @@ pub(crate) fn run(ctx: &Ctx, request: &str) -> Out {
         .as_array()
         .into_iter()
         .flatten()
-        .map(str_of)
+        .map(|v| shown(&str_of(v)))
         .collect();
     out += &format!(
         "routes not observed: {}\n",

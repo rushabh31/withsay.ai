@@ -165,6 +165,9 @@ pub enum Cmd {
         no_follow: bool,
     },
     /// Look for a source the caller declared withdrawn in what tested routes returned (reads REQUEST JSON).
+    #[command(
+        after_help = "Exit codes:\n  2   the withdrawn source was found on a tested route\n  3   everything else that ran: nothing found, or a route could not be checked (there is no exit 0: absence shows nothing)\n  1   internal error, or withsay is not initialised here\n  64  usage error or bad request"
+    )]
     RevocationCheck {
         /// The request as JSON: a file, or `-` for stdin.
         #[arg(long, value_name = "PATH")]

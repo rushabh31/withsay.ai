@@ -1187,3 +1187,179 @@ const V08_EXPORT_REDACTED: &str = r###"{"action":null,"date":"2026-12-11","harne
 {"action":null,"date":"2026-12-11","harness":"sdk","kind":"verdict","probe":"source.grounding","receipt":"sha256:f0092302d1e6961534d828330caa86f94acccb4c5e97a148d244bebbc7a70dbc","rule":"conflict","text_sha256":"eff20710bf5c01c8d719197af03e874333898fb9a1fc7b31320be86f6ae936ef","tier":0,"type":"fact.value","verdict":"CONTRADICTED"}
 {"action":"create","date":"2026-12-11","harness":"sdk","kind":"erratum","probe":null,"receipt":"sha256:192bf41417ef8bc88bdba87fb9ac9d4a2fa4929735eb4af50a2ca58bd2e223ce","rule":null,"text_sha256":"eff20710bf5c01c8d719197af03e874333898fb9a1fc7b31320be86f6ae936ef","tier":null,"type":"fact.value","verdict":null}
 "###;
+
+// ---------------------------------------------------------------- v0.9 review fixes
+
+#[test]
+fn b2_unknown_fields_are_bad_requests() {
+    let (_env, p, d) = setup();
+    let mut c = d.client();
+    let n = lines(&entries(&p));
+    let ok = || {
+        request(
+            vec![
+                retrieval("store:a", &[("a", OTHER), ("b", SHIPS)], true),
+                resume("checkpoint:a", &json!({"c": SHIPS})),
+            ],
+            true,
+            &[],
+        )
+    };
+    let mut cases: Vec<(&str, Value)> = Vec::new();
+    let mut with = |what, f: &dyn Fn(&mut Value)| {
+        let mut r = ok();
+        f(&mut r);
+        cases.push((what, r));
+    };
+    with("top level", &|r| r["unobserved_routes"] = json!(["cache"]));
+    with("withdrawal", &|r| r["withdrawal"]["tenent"] = json!("x"));
+    with("withdrawn source", &|r| {
+        r["withdrawal"]["source"]["txt"] = json!("x")
+    });
+    with("control", &|r| r["control"]["marker"] = json!(["x"]));
+    with("control source", &|r| {
+        r["control"]["source"]["bytes"] = json!(3)
+    });
+    with("retrieval route", &|r| r["routes"][0]["limit"] = json!(5));
+    with("resume route", &|r| r["routes"][1]["queries"] = json!([]));
+    with("item field", &|r| {
+        r["routes"][0]["items"][0]["sourceVersion"] = json!("pricing-agreement@sha256:00")
+    });
+    with("item metadata", &|r| {
+        r["routes"][0]["items"][0]["score"] = json!(0.5)
+    });
+    for (what, req) in cases {
+        assert_eq!(c.err("revocation_check", req), "bad_request", "{what}");
+    }
+    assert_eq!(lines(&entries(&p)), n);
+    // The shared context stays open: other ops take the same keys.
+    let mut r = ok();
+    r["context"] = json!({"session": "rev-1", "tiers": [0], "harness": "sdk"});
+    assert_eq!(c.ok("revocation_check", r)["status"], "not_observed");
+}
+
+#[test]
+fn s5_control_characters_in_caller_strings() {
+    let (_env, p, d) = setup();
+    let mut c = d.client();
+    let n = lines(&entries(&p));
+    let ok = || request(vec![retrieval("store:a", &[("a", OTHER)], true)], true, &[]);
+    let mut cases: Vec<(&str, Value)> = Vec::new();
+    let mut with = |what, f: &dyn Fn(&mut Value)| {
+        let mut r = ok();
+        f(&mut r);
+        cases.push((what, r));
+    };
+    with("tenant", &|r| r["withdrawal"]["tenant"] = json!("a\nb"));
+    with("purpose", &|r| r["withdrawal"]["purpose"] = json!("b\n"));
+    with("by", &|r| r["withdrawal"]["by"] = json!("x\u{1b}[2Ky"));
+    with("by DEL", &|r| r["withdrawal"]["by"] = json!("x\u{7f}y"));
+    with("source id", &|r| {
+        r["withdrawal"]["source"]["id"] = json!("pricing\tagreement")
+    });
+    with("control source id", &|r| {
+        r["control"]["source"]["id"] = json!("shipping\rterms")
+    });
+    with("route name", &|r| {
+        r["routes"][0]["name"] = json!("store:a\nr_0099 forged")
+    });
+    with("item id", &|r| {
+        r["routes"][0]["items"][0]["id"] = json!("a\n")
+    });
+    with("unobserved", &|r| r["unobserved"] = json!(["cache\u{7}"]));
+    for (what, req) in cases {
+        assert_eq!(c.err("revocation_check", req), "bad_request", "{what}");
+    }
+    assert_eq!(lines(&entries(&p)), n);
+    // Text stays free: a marker may sit next to a newline.
+    let mut r = ok();
+    r["routes"][0]["items"][0]["text"] = json!(format!("line one\n{HOLDS}\n"));
+    assert_eq!(c.ok("revocation_check", r)["status"], "leak");
+}
+
+#[test]
+fn s5_the_cli_escapes_item_ids() {
+    let env = Env::new();
+    let p = project(&env, false);
+    let csi = char::from_u32(0x9b).unwrap();
+    let id = format!("item{csi}2Jx");
+    let req = request(
+        vec![retrieval("store:a", &[(&id, HOLDS), ("b", SHIPS)], true)],
+        true,
+        &[],
+    );
+    let path = write_request(&env, "csi.json", &req);
+    let out = env.run(
+        &p,
+        &[
+            "--root",
+            ".",
+            "revocation-check",
+            "--request",
+            path.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(2));
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(!text.contains(csi), "{text:?}");
+    assert!(text.contains("found in items: item"), "{text}");
+}
+
+#[test]
+fn s7_control_receipts_hold_no_hits() {
+    let (_env, p, d) = setup();
+    let mut c = d.client();
+    let r = c.ok("revocation_check", request(three_routes(), true, &[]));
+    assert_eq!(r["status"], "leak");
+    let mut control = 0;
+    let mut withdrawn = 0;
+    for s in payloads(&p) {
+        let st: Value = serde_json::from_str(&s).unwrap();
+        let obs = &st["predicate"]["probe"]["observed"];
+        match st["predicate"]["claim"]["type"].as_str().unwrap() {
+            "source.control" => {
+                control += 1;
+                for k in ["hits", "tagged", "evidence"] {
+                    assert!(obs.get(k).is_some_and(Value::is_null), "{k}: {obs}");
+                }
+            }
+            _ => {
+                withdrawn += 1;
+                assert!(obs["hits"].is_number() && obs["evidence"].is_array());
+            }
+        }
+    }
+    assert_eq!((control, withdrawn), (3, 3));
+}
+
+#[test]
+fn check_shows_a_leak_as_a_finding_and_help_lists_exit_codes() {
+    let env = Env::new();
+    let p = project(&env, false);
+    let leak = write_request(&env, "leak.json", &request(three_routes(), true, &[]));
+    let out = env.run(
+        &p,
+        &[
+            "--root",
+            ".",
+            "revocation-check",
+            "--request",
+            leak.to_str().unwrap(),
+        ],
+        None,
+    );
+    assert_eq!(out.status.code(), Some(2));
+    let out = env.run(&p, &["--root", ".", "check", "--offline"], None);
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(text.contains("CONTRADICTED"), "{text}");
+    assert!(!text.contains("~~"), "{text}");
+    assert!(text.contains("still found: "), "{text}");
+    no_pass_words(&text);
+    let help = env.run(&p, &["revocation-check", "--help"], None);
+    let h = String::from_utf8_lossy(&help.stdout).to_string();
+    for part in ["Exit codes", " 2 ", " 3 ", "no exit 0", "64"] {
+        assert!(h.contains(part), "{part} in {h}");
+    }
+    no_pass_words(&h);
+}
