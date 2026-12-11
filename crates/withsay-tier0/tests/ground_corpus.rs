@@ -488,6 +488,31 @@ const CASES: &[Case] = &[
         truth: &[("June", 'U')],
     },
     Case {
+        name: "a region's date stated for all",
+        source: "Sales in Europe peaked in March.\n===\nSales peaked in March in Asia.",
+        text: "Sales peaked in March.",
+        // True for two regions says nothing about the total.
+        truth: &[("March", 'U')],
+    },
+    Case {
+        name: "a region's growth stated for all",
+        source: "In Europe, sales grew 5%. Sales grew 7% across Asia.",
+        text: "Sales grew 5%. Sales grew 7%.",
+        truth: &[("5%", 'U'), ("7%", 'U')],
+    },
+    Case {
+        name: "a segment's growth stated for all",
+        source: "Cloud revenue grew 21%.",
+        text: "Revenue grew 21%.",
+        truth: &[("21%", 'U')],
+    },
+    Case {
+        name: "a period named after the subject",
+        source: "Total revenue for Q3 reached $4.2 million.",
+        text: "Revenue was $4.2M.",
+        truth: &[("USD 4200000", 'V')],
+    },
+    Case {
         name: "two measures wrong in one clause",
         source: "Revenue grew 8%. Revenue reached $4.2 million.",
         text: "Revenue grew 12% to $5M.",

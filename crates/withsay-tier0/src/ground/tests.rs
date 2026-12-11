@@ -255,6 +255,34 @@ fn scope_guards() {
         ),
         Ambiguous
     );
+    // A narrower subject does not state the claim either; words after the subject are its predicate.
+    for src in [
+        "Sales in Europe peaked in March.",
+        "Sales peaked in March in Europe.",
+    ] {
+        assert_eq!(one("Sales peaked in March", src), Ambiguous, "{src}");
+    }
+    for src in [
+        "In Europe, sales grew 5%.",
+        "Sales grew 5% in Europe.",
+        "European sales grew 5%.",
+    ] {
+        assert_eq!(one("Sales grew 5%", src), Ambiguous, "{src}");
+    }
+    assert_eq!(
+        one(
+            "The defect rate fell to 1.5%",
+            "The defect rate fell by half to 1.5%."
+        ),
+        Found
+    );
+    assert_eq!(
+        one(
+            "Active users grew to 2 million",
+            "Active users doubled to 2 million."
+        ),
+        Found
+    );
     assert_eq!(
         one(
             "The office reopened in March",

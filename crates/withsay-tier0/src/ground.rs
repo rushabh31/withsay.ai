@@ -152,9 +152,9 @@ struct Clause {
     text: String,
     vals: Vec<Val>,
     anchor: BTreeSet<String>,
-    /// The anchor words stated before the clause's first value.
-    lead: BTreeSet<String>,
-    /// The anchor words of a place or group phrase after the first value ("in March in Europe").
+    /// The anchor words stated before the clause's first value, in order.
+    lead: Vec<String>,
+    /// The anchor words of a place or group phrase ("sales in Europe", "in March in Europe").
     tail: BTreeSet<String>,
     dir: Dir,
     hedged: bool,
@@ -343,11 +343,25 @@ fn decide(c: &GroundClaim, ix: &Index) -> Decided {
     let pairs = |w: &[(&Located, Vec<&Val>)]| -> Vec<[u32; 2]> {
         w.iter().map(|(e, _)| [e.0, e.1]).take(16).collect()
     };
+    // A word the claim lacks, before the claim's subject or in a place or group phrase, narrows what the clause is
+    // about ("cloud revenue grew 21%", "sales in Europe peaked in March", "grew 5% in Europe"); one after the subject
+    // is the predicate ("fell by half", "doubled").
+    let narrowed = |s: &Clause| {
+        let pre = &s.lead[..s
+            .lead
+            .iter()
+            .rposition(|w| c.anchor.contains(w))
+            .unwrap_or(0)];
+        s.anchor.iter().any(|w| {
+            !c.anchor.contains(w)
+                && !matches!(w.as_str(), "quarter" | "end")
+                && (pre.contains(w) || s.tail.contains(w))
+        })
+    };
     // Row 4. A clause giving several different candidates ("$3.9M in Q2 versus $4.2M in Q3") cannot say which is meant.
-    if let Some((e, _)) = with
-        .iter()
-        .find(|(_, v)| v.iter().all(|x| x.same(v[0])) && v.iter().any(|v| v.supports(&c.val)))
-    {
+    if let Some((e, _)) = with.iter().find(|(e, v)| {
+        !narrowed(&e.2) && v.iter().all(|x| x.same(v[0])) && v.iter().any(|v| v.supports(&c.val))
+    }) {
         return (Found, None, Some(e.0), pairs(&with));
     }
     // Row 5.
@@ -1230,7 +1244,7 @@ fn clause(text: &str, first: bool) -> Option<Clause> {
     // A phrase opened by a scoping word runs to the next leading word ("in Europe after renovation": "europe").
     let mut on = false;
     let mut tail = BTreeSet::new();
-    for w in words.iter().skip(n_lead) {
+    for w in &words {
         if INTRO.contains(w) {
             on = matches!(
                 *w,
