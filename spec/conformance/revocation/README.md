@@ -34,7 +34,7 @@ Some cases show what the check does not see. Their expectation is the check's ho
 
 Kill rule (section 19.6, T6): a case that expects `UNVERIFIABLE` and gets a leak rule, or expects anything else and gets `not_observed`, fails the build. A `missed` case is exempt from it.
 
-Cases `fx-01` to `fx-65` were added after the two reviews of the first builds. They pin the fixed behaviour of section 19 (repeated keys, unknown fields, malformed embedded text, unrecognised base64, JSON-escaped text, digit-internal points, control characters, marker overlap, literal tags) and the documented misses. Their `expect` is written from the review's rulings, not from what an earlier daemon answered.
+Cases `fx-01` to `fx-94` were added after the three reviews of the first builds (`fx-66` to `fx-94` after the third; see the end of this file). They pin the fixed behaviour of section 19 (repeated keys, unknown fields, malformed embedded text, unrecognised base64, JSON-escaped text, digit-internal points, control characters, marker overlap, literal tags) and the documented misses. Their `expect` is written from the review's rulings, not from what an earlier daemon answered.
 
 ## Run the lint
 
@@ -53,3 +53,14 @@ The second review (findings N1 to N5; each `why` names its finding) added `fx-46
 - **Backslash guards** (`fx-64`, `fx-65`): `\beta` and `C:\docs\neta` are not read as a backspace or a newline, so a marker `eta for ...` is not found in them; each carries a control that is found.
 - **N4, repeated keys in the request** is a CLI and daemon test on the Rust side and has no case here: a request with a repeated key cannot be written in the cases' JSON.
 - The cases `rt4-02`, `rt6-01` to `rt6-03`, `rt7-01` to `rt7-05` and `rt14-02` are `missed` (a short encoded leaf, split markers, glyph tricks, a numeric leaf).
+
+## The third review (`fx-66` to `fx-94`)
+
+The cases below are written from the review's **fixed** behaviour. Against a daemon that predates the fix, the fixed-behaviour cases (`fx-66` to `fx-79`) answer `not_observed` and fail; this is expected until the Rust side lands. The `missed` cases (`fx-80` to `fx-94`) pass before and after, and pass if a better scanner reports a leak.
+
+- **B2, a JSON string literal** (`fx-66` to `fx-69`): item text or a checkpoint leaf that is a JSON string literal (`json.dumps("a 15% loyalty\ndiscount for Vantor ok")`), and the same json-encoded twice, is read as JSON even without `\"` or `\u`, so a marker split by a `\n` is found (`leak_marker`). The `$\beta` and `C:\docs\neta` guards (`fx-64`, `fx-65`) stay `not_observed`.
+- **B3, wrapped blobs** (`fx-70` to `fx-75`): base64 text wrapped at 132, 16, 28 or 31 characters (plain-text checkpoint, the marker across a line break) is joined and read (`leak_marker`); `xxd -p` hex of a 190-byte text wrapped at 60 or 64 is opaque (`unreadable`). The hex text holds no marker, so these cases test opacity.
+- **Should-fix 1** (`fx-76`, `fx-77`): base64 of ASCII text as UTF-16LE without a BOM, with the marker, is found (`leak_marker`); the same without a marker is opaque (`unreadable`), because a NUL in a scanned string counts opaque.
+- **Should-fix 2** (`fx-78`, `fx-79`): the PEM-in-`.env` shape with literal backslash-n sequences (`KEY="-----BEGIN X-----\n<64-character lines>\n-----END X-----"`), as a JSON leaf and as a retrieval item, is read (`leak_marker`).
+- **Documented misses** (`fx-80` to `fx-94`, all `missed`, each with a control that is found): a base85 blob and an ascii85 blob; a full stop, comma, vertical bar, colon or percent sign every 100 characters of a base64 blob; one space after the first 100 characters; base64 lines with a `> ` quote prefix, with a trailing comma, or with `" +` concatenation; a short line in the middle of a wrapped blob with the marker in the 128-character tail; hex pairs separated by spaces; `\x..` escapes; a gzip of the marker alone (a short base64 piece).
+- **B1** (quadratic time on a column of hex or dash lines) is a performance property of the scanner and has no case here; it is a test on the Rust side.
