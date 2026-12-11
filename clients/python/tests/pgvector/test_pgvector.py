@@ -455,7 +455,9 @@ def test_non_finite_metadata_is_skipped_never_written(pg: FakePg, client: Client
     pg.seed("nan", HIT, '{"x": NaN}')
     pg.seed("inf", HIT, '{"x": -Infinity}')
     by_id = {c.id: c for c in connector(pg, client).strike(apply=True).changes}
-    assert (by_id["big"].applied, by_id["big"].skipped) == (False, "Out of range float values are not JSON compliant")
+    big = by_id["big"]
+    # Python 3.12+ appends ": inf" to json's message.
+    assert not big.applied and (big.skipped or "").startswith("Out of range float values are not JSON compliant")
     for rid in ("nan", "inf"):
         assert (by_id[rid].applied, by_id[rid].skipped) == (False, "metadata")
     assert "UPDATE" not in kinds(pg)
