@@ -2,6 +2,8 @@
 //! (docs/design/frameworks.md §4). Pure: no I/O, no credentials, no model.
 //! Zero false CONTRADICTED outranks recall (F9): when in doubt, UNVERIFIABLE.
 
+pub mod otel;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;

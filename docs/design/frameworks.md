@@ -5,7 +5,7 @@ Verified framework facts live in `docs/design/framework-apis/{claude-agent-sdk,l
 
 Supersessions:
 - TSD "There is no daemon before v1.0" → `withsay serve` exists from v0.4 (F1). The one-shot hook path is unchanged.
-- TSD "v0.4 = MCP proxy + OpenTelemetry events" and "`tokio` appears only in `withsay-mcp`", TSD stack row `rmcp` → v0.4 is this addendum; `withsay-mcp` is std-only, no tokio, no rmcp (F16). OTel moves out (F17).
+- TSD "v0.4 = MCP proxy + OpenTelemetry events" and "`tokio` appears only in `withsay-mcp`", TSD stack row `rmcp` → v0.4 is this addendum; `withsay-mcp` is std-only, no tokio, no rmcp (F16). OTel moves out (F17), and comes back in v0.5 as §14.
 - `contract.md` "v0.4+ is out of scope; `withsay-mcp` stays an empty crate" and §1.1 "core is frozen" → core is reopened once for agent K (§3); `withsay-mcp` is owned by agent M.
 
 ## 1. Decisions
@@ -28,8 +28,8 @@ Supersessions:
 | F14 | **Send-back is the adapter's loop, bounded by `max_retries` (default 2).** `instruction` is non-null whenever a blocking verdict exists; on exhaustion the default is `allow` (answer released, erratum stays active and is re-injected), optional `raise`. Daemon unreachable → fail open with one warning; `strict=True` raises. | Hook parity (§10.3: every error → Allow). |
 | F15 | **Errata scope defaults to the session** in framework adapters (`errata_scope="session"`); `"all"` is opt-in. | A multi-tenant agent must not leak one user's struck claim into another's prompt. |
 | F16 | **MCP proxy is in scope:** `crates/withsay-mcp` + `withsay mcp -- <server cmd>`, stdio only, std-only, spec 2026-07-28 with legacy pass-through. It is byte-transparent except for one injected tool (`report_completion`), which it answers itself by running the same engine as `serve`. Streamable HTTP: later. | Receipts are about claims (no new predicate kind, no signed-format change); a tool call alone is not a claim. |
-| F17 | **OTel ingest/emission: out of scope.** | Audit-only (cannot gate); GenAI semconv broke at v0.1.0 (2026-11-21) and is still Development. |
-| F18 | **Memory connectors (Mem0, Graphiti, pgvector, Deep Agents backend strike, LangGraph Store): out of scope this round.** `strike` acts on the files `withsay-trace` already finds under the root. | Per-store maintenance cost; report stage 5. |
+| F17 | **OTel ingest/emission: out of scope in v0.4. Superseded by §14 (F24–F29), v0.5.** | Audit-only (cannot gate); GenAI semconv broke at v0.1.0 (2026-11-21) and is still Development. Both reasons still shape §14: ingest cannot contradict by default, and the mapping is pinned. |
+| F18 | **Memory connectors (Graphiti, pgvector, Deep Agents backend strike, LangGraph Store): out of scope.** `strike` acts on the files `withsay-trace` already finds under the root. **Mem0 is superseded by §14 (F30–F33), v0.5:** a client-side connector; the `strike` op itself is unchanged. | Per-store maintenance cost; report stage 5. |
 | F19 | **Do not build:** LLM-gateway plugins, PyO3/napi bindings, hosted credentials, A2A witness, LLM claim extraction, Stripe/Zendesk probes. | Report. |
 | F20 | **Clients:** `clients/python` (package `withsay`, stdlib-only core, adapters as extras with lazy imports) and `clients/typescript` (package `withsay`, zero runtime dependencies, adapters as subpath exports with optional peers). Nothing is published; the names are unreserved (**flagged**). | Brief. |
 | F21 | **Adapter order and surface:** Claude Agent SDK (Py+TS) → LangChain 1.x middleware (Py+JS) → OpenAI Agents SDK (Py+JS) → Google ADK (Py). **Flagged, from the notes:** the LangChain middleware covers `create_agent` and Deep Agents graphs only, not hand-built LangGraph `StateGraph`s (§8.3); ADK uses the deprecated `LoopAgent` as a bridge (§8.5). | Report order. |
@@ -753,4 +753,238 @@ Add one section, "In your framework", after "Who runs it, and when?", with a tab
 Required copy, verbatim in meaning: (1) "Tier 0 compares the agent's structured claims with its own tool calls. It needs no credentials and uses no model." (2) "At tier 0, VERIFIED means consistent with the run's own tool calls. It is not an observation of the world; a tool that reports success falsely passes." (3) "UNVERIFIABLE claims are never struck." (4) the three tier-0 catches in plain words: claimed a write but only read; claimed success after a tool error; claimed N sources but fetched fewer. Do not use "any agent"; use "coding agents and agent frameworks". No compliance claims. TypeScript variants may be shown as a language toggle where an adapter exists (not ADK).
 
 ## 13. Out of scope this round
-OTel ingest and emission (F17); memory connectors and Deep Agents backend strikes (F18); MCP Streamable HTTP; an ADK `Workflow` gate; ADK TypeScript; Microsoft Agent Framework, CrewAI and the other frameworks in the report's table; tier-1 probes for `action.*` claims (the custom-probe protocol is not wired to them yet); auto-spawning the daemon from clients; a `require_report` policy that forces the tool call; publishing to PyPI, npm or crates.io; everything in F19.
+OTel ingest and emission (F17; **now in scope, §14**); memory connectors and Deep Agents backend strikes (F18; **Mem0 now in scope, §14**; the rest still out, §14.9); MCP Streamable HTTP; an ADK `Workflow` gate; ADK TypeScript; Microsoft Agent Framework, CrewAI and the other frameworks in the report's table; tier-1 probes for `action.*` claims (the custom-probe protocol is not wired to them yet); auto-spawning the daemon from clients; a `require_report` policy that forces the tool call; publishing to PyPI, npm or crates.io; everything in F19.
+
+## 14. v0.5 additions: OTel GenAI and Mem0
+Requested by the maintainer on 2026-12-11 (both features, this round); supersedes F17 and, for Mem0 only, F18. The **flagged** decisions (F26, F29, F32) are the designer's and await the maintainer's approval. Everything in §1–§12 still holds. Notes: `framework-apis/otel-genai.md`, `framework-apis/mem0.md` (✔ = verified there on 2026-12-11; **(u)** as in §8.1). No new op, no protocol version change, no core change, no new workspace dependency, no client-core change.
+
+### 14.1 Decisions
+
+| # | Decision | Why |
+| --- | --- | --- |
+| F24 | **OTel ingest lives in the daemon, inside `witness`.** `params.trace` may be an OTLP/JSON document; it is recognised by a top-level `resourceSpans` member and converted to the §4.1 trace by `withsay_tier0::otel::to_trace` (pure). No new op, CLI command or client method: `Client().witness(trace=<otlp dict>, claims=[…])` already works in both languages, and `withsay mcp` users get it for free. | One mapping in one language. Client-side converters would be two copies of an unstable table. |
+| F25 | **Pinned to `semantic-conventions-genai` v0.1.0** (2026-11-21, Development ✔). The mapping is one table (§14.3) held in one `const` in `otel.rs`. Spans are selected by attribute, **never by span name** (the name rule already differs between the tag and `main` ✔). | The semconv is unstable; a bump must be a one-table diff. |
+| F26 | **OTel-derived coverage is `partial` unless the caller vouches for more** (`trace.coverage`), so by default ingest can only say VERIFIED or UNVERIFIABLE. A vouched value is a ceiling that the structural guards of §14.2 lower. `no_calls` can never come from OTel. **Flagged:** a vouched `full` that is false (a sampled-out span, an uninstrumented tool, an earlier turn in another trace) can still contradict wrongly; no document can prove completeness. | F9. An export is whatever the instrumentation and sampler let through. |
+| F27 | **Absent content is unknown, never empty.** Arguments and results are Opt-In and off by default ✔; a successful span without a result attribute becomes `result: null, truncated: true`. §4.6 row 3 is amended: a truncated candidate makes the count unbounded even when its result is empty. | Otherwise every "read N" claim is `count_short` on a default export. |
+| F28 | **OTel emit lives in `withsay-cli`** (`otel.rs`), for `serve` and `mcp` only. Off unless `--otel-file` and/or `--otel-endpoint` is given. Ambient `OTEL_*` variables are **never** read (the daemon inherits the application's environment). Emission cannot change, fail or delay a witness result. HTTP uses `ureq` on one std thread (D16). F3's "No HTTP" is about the serve transport and stands. | Audit-only, as F17 said. |
+| F29 | **Emit shape: one span `withsay.witness` per witness call, one span event per verdict.** The event is *modelled on* `gen_ai.evaluation.result` (same name and attribute keys ✔) but is not conformant: the spec defines a log event, the maintainer asked for span events. Only receipt-level data leaves (§2.4 rule 4): never tool arguments, results or the trace. **Flagged:** with `--otel-endpoint`, claim excerpts and reasons leave the machine, redacted only as far as `privacy` in the config says. | Evaluation dashboards already read these keys. |
+| F30 | **Mem0 connector = `withsay.mem0` in the Python client, duck-typed.** It never imports `mem0` (the import writes `~/.mem0` and enables telemetry ✔). It needs no daemon change: a memory "matches an active erratum" when `reasserts(<memory text>, session)` returns one. | The matcher is Rust-only (F5); `reasserts` already exposes it. |
+| F31 | **Strike = `update(text, metadata)`, never `delete`.** The text takes the `contract.md` §9.1 marker form, on every line, so the struck memory does not re-assert itself. Undo restores the text byte-identical from metadata and sets the flag false (Mem0 metadata keys cannot be removed ✔). UNVERIFIABLE claims have no erratum, so they are never struck. | Report §Mem0; `delete` hides the memory and loses the audit trail. |
+| F32 | **A Mem0 strike is not a ledger receipt this round.** The trail is Mem0's own `history()` (an `UPDATE` row with old and new text ✔) plus `withsay_erratum` / `withsay_receipt` in metadata. `policy.strike` is not consulted; `apply=True` is the caller's consent. **Flagged.** | Recording needs a new op with external locations; that is a daemon change for a later round. |
+| F33 | **No TypeScript Mem0 connector, no async classes.** | Not trivial: the TS shapes are unverified (u). |
+
+### 14.2 OTel ingest (agent OI; wiring by OE)
+Request: §5.4 unchanged, except that `trace` may be:
+```json
+{"resourceSpans":[{"resource":{…},"scopeSpans":[{"scope":{…},"spans":[{"traceId":"5b8efff798038103d269b633813fc60c","spanId":"eee19b7ec3c1b174","parentSpanId":"eee19b7ec3c1b173",
+   "name":"execute_tool refund_order","kind":1,"startTimeUnixNano":"1765432100000000000","endTimeUnixNano":"1765432100040000000",
+   "attributes":[{"key":"gen_ai.operation.name","value":{"stringValue":"execute_tool"}},{"key":"gen_ai.tool.name","value":{"stringValue":"refund_order"}},
+                 {"key":"gen_ai.tool.call.id","value":{"stringValue":"call_1"}},{"key":"gen_ai.conversation.id","value":{"stringValue":"thread-1"}},
+                 {"key":"gen_ai.tool.call.arguments","value":{"kvlistValue":{"values":[{"key":"order_id","value":{"stringValue":"A-17"}}]}}}],
+   "status":{"code":2,"message":"payment API 503"}}]}]}],
+ "coverage":"path"}
+```
+`coverage` is the caller's vouch (default `partial`; any other value than the three → `bad_request`). An OTLP file with several lines is merged by the caller: concatenate the lines' `resourceSpans`. The 8 MiB line limit applies to the raw document; ≤ 5000 calls after conversion.
+
+Seam (fixed; OI implements, OE calls):
+```rust
+// crates/withsay-tier0/src/otel.rs       (pub mod otel; in lib.rs)
+pub const SEMCONV: &str = "semantic-conventions-genai/v0.1.0";
+pub struct Converted {
+    pub trace: serde_json::Value,          // §4.1, keys as in §4.1; this is what gets hashed and parsed
+    pub session: Option<String>,           // the single gen_ai.conversation.id seen, if any
+    pub trace_id: Option<String>,          // lower-case hex traceId of the last kept call
+    pub root_span_id: Option<String>,      // that trace's root span, when the document has it
+    pub spans: u32,                        // spans in the document
+    pub notes: Vec<&'static str>,          // sorted, deduplicated; table below
+}
+pub fn is_otlp(trace: &serde_json::Value) -> bool;                          // an object with a `resourceSpans` member
+pub fn to_trace(otlp: &serde_json::Value, session: Option<&str>) -> Result<Converted, String>;   // pure, never panics
+```
+Engine (§5.4 step 1, OE): if `is_otlp(trace)` → `to_trace(trace, context.session)`; `Err(m)` → `bad_request` `params.trace: <m>`; then continue exactly as for a native trace with `Converted.trace` (`trace_sha256` is of the **converted** value); `source.session` = `context.session`, else `Converted.session`. The result gains one member, absent for native traces:
+```json
+"otel":{"semconv":"semantic-conventions-genai/v0.1.0","spans":41,"calls":7,"coverage":"partial","notes":["no_root"]}
+```
+`context.harness` stays what the caller sent (default `"sdk"`); there is no `otel` harness. A `report_completion` span with captured arguments is found by `tier0::reported` as usual; without captured arguments pass `claims` or `text`.
+
+Conversion steps, in order:
+1. **Flatten** `resourceSpans[].scopeSpans[].spans[]`. `resourceSpans` not an array → `Err`. Members of the wrong type inside a span make that span unusable (`bad_span`), not the document. Attributes are decoded with the AnyValue table (§14.3).
+2. **Select** a span when `gen_ai.operation.name` = `execute_tool`, or `mcp.method.name` = `tools/call` (MCP spans carry the former only as Recommended ✔). A selected span without a non-empty string `gen_ai.tool.name` is dropped (`no_tool_name`); one without a `spanId` or a non-zero `startTimeUnixNano` is dropped (`bad_span`). Calls are **never** rebuilt from `gen_ai.input.messages` / `gen_ai.output.messages` (§7.3 rule 1).
+3. **Conversation.** `C` = the distinct `gen_ai.conversation.id` values on selected spans. With `session` given and `C` non-empty: keep the spans whose id equals it. Without `session`: more than one value in `C` → `Err("spans from <n> conversations; pass context.session")`; exactly one → it is `Converted.session`. In both cases, when `C` is non-empty, a selected span without the attribute is dropped (`no_conversation`).
+4. **De-duplicate** (one call can be a framework span, an MCP client span and an MCP server span ✔): (a) drop a selected span that carries `mcp.method.name` and has a selected ancestor with the same tool name (ancestors by `parentSpanId` within the same `traceId`; a same-named nested call that is not an MCP span is a real second call and stays); (b) among the rest, spans with the same non-empty `gen_ai.tool.call.id` and tool name collapse into the earliest, which takes arguments and result from a later one where it has none. An error is never copied: if the duplicates disagree on error vs ok, the call is `pending`.
+5. **Order** by (`startTimeUnixNano` as a number, `traceId`, `spanId`); `seq` = rank from 0. More than 5000 → keep the latest 5000 (`dropped`).
+6. **Map** each span to a call with the table of §14.3.
+7. **Coverage** = the vouched value, lowered by the notes:
+
+| Note | When | Effect |
+| --- | --- | --- |
+| `no_root` | a kept span's `traceId` has no span with an empty `parentSpanId` in the document (the export is not closed) | → `partial` |
+| `bad_span`, `no_tool_name`, `no_conversation`, `dropped` | as above | → `partial` |
+| `dropped_attributes` | a kept span has `droppedAttributesCount` > 0 | → `partial` |
+| `no_calls` | no call other than `report_completion` was kept (an unrecognised dialect looks exactly like "no tool use") | `full` → `path` |
+| `foreign` | any span in the document carries a foreign tool marker (§14.3) | `full` → `path` |
+| `no_content` | a kept, non-error span has no result attribute | none (F27 handles it); informational |
+
+What an OTel-derived trace can therefore decide: unvouched → VERIFIED (`matched`, `count_met`) or UNVERIFIABLE; vouched `path` → also `all_failed` / `empty_result` for claims that name their `tool`; vouched `full` and no lowering note → every §4.6 row except `no_calls`.
+
+### 14.3 The mapping (the single table; `otel.rs` holds it as one `const`, and nothing else in the workspace names a `gen_ai.*` key for ingest)
+
+| §4.1 field | Source at v0.1.0 | Rule |
+| --- | --- | --- |
+| `tool` | attr `gen_ai.tool.name` ✔ | string, cut to 128 chars |
+| `args` | attr `gen_ai.tool.call.arguments` ✔ (Opt-In) | decoded; a string that parses as a JSON object becomes that object; absent → `null` |
+| `result` | attr `gen_ai.tool.call.result` ✔ (Opt-In) | decoded; absent → `null` |
+| `error` | `status.code` = 2 ✔, or attr `error.type` present ✔ | text = the first non-empty of: `status.message`; attr `exception.message` of a span event named `exception` or `gen_ai.execute_tool.exception`; `error.type`; `"error"` |
+| `pending` | an error whose `error.type`, lower-cased, contains `timeout`, `cancel` or `abort`; or `endTimeUnixNano` absent or zero | `pending: true`, `error: null` (the outcome is unknown, so it must not count as failed) |
+| `truncated` | a string was cut to 4096 chars (§4.1), or the span is not an error and has no result attribute (F27) | `true` |
+| `effect` | — | always `null`; `gen_ai.tool.type` says nothing about effects. Callers pass `tools`. |
+| `id` | attr `gen_ai.tool.call.id` ✔ | |
+| `agent` | attr `gen_ai.agent.name` ✔ | |
+| `seq` | `startTimeUnixNano` ✔ (decimal string or number) | step 5 |
+| (selection) | attr `gen_ai.operation.name` = `execute_tool` ✔; attr `mcp.method.name` = `tools/call` ✔ | step 2 |
+| (session) | attr `gen_ai.conversation.id` ✔ | step 3 |
+| (foreign markers) | attr `openinference.span.kind` = `TOOL` (u); attr `tool.name` present (u); attr `traceloop.span.kind` = `tool` (u) | note `foreign`. A wrong name here costs recall only. |
+
+AnyValue ✔: `stringValue` → string · `boolValue` → bool · `intValue` (string or number) → number, or the string unchanged when it does not fit · `doubleValue` → number · `arrayValue.values` → array · `kvlistValue.values[{key,value}]` → object (a later duplicate key wins) · `bytesValue` → its string as sent (base64: (u)) · `stringValueStrindex` (profiling only ✔) or **no member set → `null`, never `{}`** (row 8 fires on non-null empties). `traceId` / `spanId` are compared lower-cased.
+
+**§4.6 row 3, amended (OI):** condition gains "and no truncated candidate" (in code: `unbounded` is also true when any candidate, used or not, is truncated). It can change a native verdict only from `count_short` to `incomplete` (a failed or empty candidate whose arguments were truncated now blocks the contradiction); never the other way.
+
+### 14.4 OTel emit (agent OE)
+| Flag (on `serve` and on `mcp`, before `--`) | Behaviour |
+| --- | --- |
+| `--otel-file <PATH>` | Append one line per witness call to PATH: UTF-8 JSON, one `TracesData` object, `\n`-terminated (OTLP JSON Lines ✔, itself Development). Created with mode 0600; opened at start (cannot open → exit 1); one `write_all` per line under a mutex; no fsync, no rotation. A later write error → one stderr warning, the sink is off for the rest of the process. |
+| `--otel-endpoint <URL>` | `http://` or `https://` only (else exit 64); used **verbatim** (give the full `…/v1/traces` ✔). `POST`, `Content-Type: application/json` ✔, body = the same object (a valid `ExportTraceServiceRequest`). `ureq`, 2 s total timeout, no retry, no gzip, no auth headers, response body ignored. One sender thread fed by `std::sync::mpsc::sync_channel(256)` with `try_send`; a full queue or a failed request drops the span; the first failure prints one stderr warning per process. `mcp` waits ≤ 1 s for the queue at exit; `serve` has no clean shutdown (§5.1), so queued spans die with it. |
+
+Both may be given. Neither given → the code path does nothing and opens nothing. No environment variable and no config key turns emission on. The one-shot hooks and `withsay check` do not emit.
+
+Hook: at the end of `engine::witness`, after the result value is built (recorded or not), when it has ≥ 1 verdict. The result returned to the caller is the value built **before** the hook ran.
+```json
+{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"withsay"}},{"key":"service.version","value":{"stringValue":"0.5.0"}}]},
+ "scopeSpans":[{"scope":{"name":"withsay","version":"0.5.0","attributes":[{"key":"withsay.semconv","value":{"stringValue":"semantic-conventions-genai/v0.1.0"}}]},
+  "spans":[{"traceId":"5b8efff798038103d269b633813fc60c","spanId":"0f3a9c1e77b2d481","parentSpanId":"","name":"withsay.witness","kind":1,
+   "startTimeUnixNano":"1765432100000000000","endTimeUnixNano":"1765432100012000000",
+   "attributes":[{"key":"withsay.harness","value":{"stringValue":"langchain"}},{"key":"withsay.session","value":{"stringValue":"thread-1"}},
+                 {"key":"withsay.claims_source","value":{"stringValue":"report_completion"}},{"key":"withsay.verdicts","value":{"intValue":"1"}},
+                 {"key":"withsay.contradicted","value":{"boolValue":true}},{"key":"withsay.recorded","value":{"boolValue":true}},
+                 {"key":"withsay.trace_sha256","value":{"stringValue":"…"}}],
+   "events":[{"timeUnixNano":"1765432100012000000","name":"gen_ai.evaluation.result",
+     "attributes":[{"key":"gen_ai.evaluation.name","value":{"stringValue":"withsay.trace.consistency"}},
+                   {"key":"gen_ai.evaluation.score.label","value":{"stringValue":"CONTRADICTED"}},
+                   {"key":"gen_ai.evaluation.score.value","value":{"doubleValue":0.0}},
+                   {"key":"gen_ai.evaluation.explanation","value":{"stringValue":"no write call in this run: 1 read calls, 0 writes"}},
+                   {"key":"withsay.claim.id","value":{"stringValue":"01JF3M8Q2T…"}},{"key":"withsay.claim.type","value":{"stringValue":"action.write"}},
+                   {"key":"withsay.claim.excerpt","value":{"stringValue":"refunded order A-17"}},{"key":"withsay.rule","value":{"stringValue":"read_only"}},
+                   {"key":"withsay.tier","value":{"intValue":"0"}},{"key":"withsay.receipt","value":{"stringValue":"sha256:…"}},
+                   {"key":"withsay.erratum.id","value":{"stringValue":"E-0003"}},{"key":"withsay.repeat","value":{"boolValue":false}}]}],
+   "status":{}}]}]}]}
+```
+| Field | Rule |
+| --- | --- |
+| encoding ✔ | lowerCamelCase keys; ids lower-case hex (32 / 16 chars); enums as integers (`kind` 1 = INTERNAL); 64-bit integers and all timestamps as decimal strings; doubles as JSON numbers |
+| `traceId`, `parentSpanId` | when the request was OTLP and `Converted.trace_id` is set: that trace id, and `parentSpanId` = `Converted.root_span_id` or `""` (the verdict then shows inside the user's own trace). Otherwise 16 random bytes (`getrandom`) and `""`. |
+| `spanId` | 8 random bytes |
+| times | `std::time::SystemTime`: start = entry of `witness`, end = when the result was built; every event carries the end time |
+| span attributes | `withsay.harness`, `withsay.claims_source`, `withsay.verdicts` (int), `withsay.contradicted`, `withsay.recorded`; `withsay.session`, `withsay.turn`, `withsay.agent_id`, `withsay.trace_sha256`, `withsay.coverage` only when known. **Not** `gen_ai.conversation.id`: the spec reserves it for signals that list it ✔. |
+| `status` | always unset (`{}`): a contradicted claim is not a failed operation |
+| event name | `gen_ai.evaluation.result` ✔ (modelled on, F29) |
+| `gen_ai.evaluation.name` | `withsay.` + the verdict's `probe` (`withsay.trace.consistency`, `withsay.git.push`); `withsay` when `probe` is null |
+| `gen_ai.evaluation.score.label` | the verdict, as in receipts: `VERIFIED`, `CONTRADICTED`, `UNVERIFIABLE`, `STALE` |
+| `gen_ai.evaluation.score.value` | `1.0` for VERIFIED, `0.0` for CONTRADICTED, **omitted** otherwise (the spec says "if applicable" ✔; unverifiable is not a score) |
+| `gen_ai.evaluation.explanation` | the verdict's `reason` |
+| `withsay.*` event attributes | `claim.id`, `claim.type`, `claim.excerpt`, `tier`, `repeat` always; `rule`, `receipt`, `erratum.id` when non-null. Values are exactly those of the witness result (already redacted, §5.4 step 5). Nothing else is emitted. |
+
+Dependencies (adds to §2.3): `cli` + `ureq` (already in `[workspace.dependencies]`, already built for `withsay-probe`); `tier0` unchanged. No tokio, no regex, no OTel SDK crate.
+
+### 14.5 Mem0 connector (agent M0)
+`clients/python/src/withsay/mem0.py`. Imports `withsay` core only; `memory` is typed `Any`. Works with `mem0.Memory` and `mem0.MemoryClient` 2.2.1 ✔ (sync classes).
+```python
+TESTED_WITH = "mem0ai 2.2.1"
+META_STRUCK, META_ERRATUM, META_RECEIPT, META_ORIGINAL = "withsay_struck", "withsay_erratum", "withsay_receipt", "withsay_original"
+
+class WithsayStruck(WithsayError): erratum: Erratum       # code "struck"; message = erratum.text
+@dataclass(frozen=True)
+class Mem0Change: memory_id: str; erratum_id: str; receipt: str; before: str; after: str; applied: bool; skipped: str | None
+@dataclass(frozen=True)
+class Mem0Report: changes: tuple[Mem0Change, ...]; scanned: int; complete: bool    # complete is False when `limit` cut the scan
+
+class Mem0Connector:
+    def __init__(self, memory: Any, *, filters: dict[str, Any], session: str | None, client: Client | None = None,
+                 platform: bool | None = None, limit: int = 10_000, strict: bool = False): ...
+    def strike(self, *, apply: bool = False) -> Mem0Report: ...
+    def undo(self, erratum_id: str | None = None) -> Mem0Report: ...
+    def add(self, messages: Any, **kwargs: Any) -> Any: ...
+```
+- `filters` is required and passed to Mem0 unchanged: Mem0 itself demands one of `user_id` / `agent_id` / `run_id` in it ✔, and it bounds what a strike can touch.
+- `session` is a required keyword with no default: the withsay session whose errata apply (F15); `None` = every active erratum of the ledger root, the caller's explicit choice. Mem0 scopes and withsay sessions are not mapped to each other; the caller supplies both.
+- `platform=None` → `type(memory).__module__.startswith("mem0.client")`.
+
+**Scan** (never a bare `get_all`: OSS returns 20 by default ✔; the platform paginates ✔):
+
+| | Call | Stop |
+| --- | --- | --- |
+| OSS | `memory.get_all(filters=filters, top_k=limit)` ✔ → `["results"]` (`Memory` sets no upper bound on `top_k` ✔; a vector store's own cap is (u)) | `complete` = fewer than `limit` items |
+| Platform | `memory.get_all(filters=filters, page=n, page_size=100)` ✔ for n = 1, 2, … (page size accepted: (u)) | `next` falsy, an empty page, or `limit` items (`complete` false) |
+
+Item: `id` = `item["id"]`, text = `item["memory"]` (skipped unless a non-empty `str`), `meta` = `item.get("metadata") or {}` ✔ (the key is absent when empty; platform shape (u)).
+
+**`strike`**, per item:
+1. `meta[META_STRUCK] is True` → skip (already struck).
+2. `e = client.reasserts(text, session)`; `None` → next item.
+3. Struck text, the `contract.md` §9.1 form on every line (the matcher ignores only lines that start with `STRUCK E-` / `ERRATUM E-`):
+   ```
+   STRUCK E-0003: <line 1>
+   STRUCK E-0003: <line 2>
+   ERRATUM E-0003: <e.reason>; receipt sha256:<first 12 hex>…
+   ```
+4. `apply=False` → report it (`applied: false`). `apply=True` → `memory.update(id, text=<struck>, metadata={**meta, META_STRUCK: True, META_ERRATUM: e.erratum_id, META_RECEIPT: e.receipt, META_ORIGINAL: text})` ✔ (valid on both classes). The **full merged** metadata is sent: OSS merges ✔, the platform may replace (u). An exception from `update` (immutable ✔, deleted, network) → `skipped` = its message (≤ 200 chars), the scan continues.
+
+**`undo`**: scan; candidates have `meta[META_STRUCK] is True`. With `erratum_id`: those struck under it. Without: those whose `META_ERRATUM` is **not** in `client.errata(None)` (withdrawn since; so a verified fix un-strikes on the next `undo()`). A candidate is restored only if its text still starts with `STRUCK <id>: ` and `META_ORIGINAL` is a `str`; else `skipped: "changed"`. Restore = `memory.update(id, text=meta[META_ORIGINAL], metadata={**meta, META_STRUCK: False, META_ORIGINAL: ""})`. "Restored" means: text byte-identical to the pre-strike text, flag false; `withsay_erratum` and `withsay_receipt` stay as the trail (keys cannot be removed ✔). **Flagged:** `undo()` against a daemon for a different ledger root sees no active errata and restores everything; pass `erratum_id` when unsure.
+
+**`add`** (write-back refusal, §7.3 rule 5): texts = `messages` if a `str`; `content` of a `dict`; each `content` of a `list`, skipping `role == "system"` and non-`str` contents ✔. For each text `client.reasserts(text, session)`; on a hit raise `WithsayStruck(erratum)` and do **not** call `memory.add`. Otherwise return `memory.add(messages, **kwargs)` untouched. A struck copy passes (the matcher ignores it). `WithsayUnavailable` or any other `WithsayError` → one warning per process, then add (fail open, F14); `strict=True` re-raises. `strike` and `undo` always raise on a daemon failure: there is nothing to fail open to.
+
+Limits, stated in the module docstring and README: (1) the match is `reasserts` (exact or near-exact); with `infer=True` Mem0's LLM rewrites facts before storing ✔, so a paraphrase is caught neither at `add` nor by `strike`; (2) Mem0's own consolidation may rewrite a struck memory (u); re-run `strike`, it is idempotent; (3) struck memories stay retrievable on purpose: the model sees the marker with the erratum; (4) `memory.update(...)` called directly is not guarded; (5) F32.
+
+### 14.6 Work packages
+Three packages, no shared file. **Phase 0 (orchestrator, before the agents start):** land `crates/withsay-tier0/src/otel.rs` as a signature-only skeleton of the §14.2 seam (`SEMCONV`, `Converted`, `is_otlp` implemented, `to_trace` returning `Err("not implemented")`) plus `pub mod otel;`, so OE compiles from the first minute. Then OI, OE and M0 run in parallel; OE finishes test 37 and the ingest case of test 39 once OI has merged.
+
+| Package | Agent | Owns (may create/edit) |
+| --- | --- | --- |
+| `otel-ingest` | OI | all of `crates/withsay-tier0/**` (expected edits: `src/otel.rs`; in `src/lib.rs` only the row-3 amendment; row-3 cases in `src/tests.rs`; new `tests/otel.rs`, which may share helpers with `tests/conformance.rs`; `Cargo.toml` dev-dependencies if needed, workspace crates only), `spec/conformance/otel/**` (new), `docs/design/framework-apis/otel-genai.md` (resolving (u) items) |
+| `otel-emit` | OE | `crates/withsay-cli/**`: `src/otel.rs` (new), `src/engine.rs`, `src/main.rs`, `src/serve.rs`, `Cargo.toml` (`ureq = { workspace = true }`), `tests/otel.rs` (new), `tests/serve_p95.rs`, `tests/common/**` |
+| `mem0` | M0 | `clients/python/src/withsay/mem0.py` (new), `clients/python/tests/mem0/**` (new), `docs/design/framework-apis/mem0.md` (resolving (u) items) |
+| — | orchestrator | phase 0 skeleton (above); `Cargo.lock`; `clients/python/pyproject.toml` (extra `mem0 = ["mem0ai>=2.2.1,<2.3"]`, declared for the tested range only; nothing imports it); `README.md` and `website/**` copy (the limits of F26, F29, §14.5); `deny.toml` if `cargo deny` asks; version `0.5.0` at release, not before; `docs/**` |
+
+Not touched by anyone: `withsay-core`, `withsay-mcp`, `spec/schemas/**`, `clients/typescript/**`, the Python client core (`__init__.py`, `_proto.py`, `client.py`), CI (the new tests run inside the existing jobs; the `mem0` extra is **not** installed in CI).
+
+Safety (adds to §2.4): 5. No test or probe imports `mem0` without `MEM0_DIR=<tempdir>` and `MEM0_TELEMETRY=false` set first; the connector's tests use the fakes only. 6. OE's HTTP tests talk to a `TcpListener` on `127.0.0.1:0` inside the test; no real collector, no `OTEL_*` variable is honoured. 7. Fixtures under `spec/conformance/otel/**` contain synthetic ids and text only.
+
+### 14.7 Required tests
+Numbering continues §11.1.
+
+| # | Test | Owner |
+| --- | --- | --- |
+| 32 | **Mapping.** Every row of the §14.3 table and every AnyValue member (`{}` → `null`; `intValue` as string and number); selection ignores the span name (fixtures named per the tag, per `main`, and arbitrarily) and takes an MCP `tools/call` span without `gen_ai.operation.name`; de-duplication (framework + MCP client + MCP server spans → one call; equal call ids); `seq` follows start time, not document order; error text precedence; timeout / cancel / unended → pending; conversation filter, `Err` on a mix, `Converted.session`; every note of §14.2 lowers coverage as tabled, default `partial`. | OI |
+| 33 | **F9 parity.** A test-only encoder turns a §4.1 trace into OTLP (root span present, content captured, `effect` moved into `tools`, pending as an unended span, the trace's coverage vouched). For all 80 lines of `spec/conformance/corpus/synthetic.jsonl` and every trace the existing tier-0 conformance harness derives from the 20 scenarios: `observe` over the converted trace gives the same verdict and rule per claim as over the native trace, and **0 CONTRADICTED among the 40 `true_success` lines**. Stated exceptions, all towards UNVERIFIABLE: a native `count_short` may become `incomplete` when a candidate's result is `null` (F27); on a trace with no call other than `report_completion`, a native `no_calls` or `tool_not_called` becomes `incomplete` (F26, `full` → `path`). The test prints every line that differs. | OI |
+| 34 | **F9 lossy.** For the same inputs under each transform: (a) no vouch; (b) root span removed; (c) every other tool span removed, no vouch; (d) arguments and results stripped; (e) each tool span duplicated as MCP client and server children; (f) spans shuffled and renamed; (g) `error.type = "timeout"` on error spans; (h) a second conversation interleaved with `context.session` set; (i) a foreign-marker span added. Assert: (a)(b)(c) yield **no CONTRADICTED at all**; every transform yields no CONTRADICTED on a `true_success` line; (d) never yields `count_short`; (e)(f) give the parity verdicts; (i) never yields `read_only` or `tool_not_called`. | OI |
+| 35 | **F9 property.** proptest: `to_trace` never panics on arbitrary JSON; for arbitrary span documents **without** a vouch and arbitrary structured claims, `observe` never returns CONTRADICTED; with any vouch and zero kept calls, never CONTRADICTED. Plus the row-3 amendment: `full`, a count claim, a truncated null-result candidate → `incomplete`. | OI |
+| 36 | **Real export (u).** One export captured offline from a real GenAI instrumentation (scripted model, in-memory or file exporter, content capture on) is committed under `spec/conformance/otel/real-<name>.json` with its package version, and converts to the expected calls. If none can be produced offline, say so in the report; the spec-derived fixtures are then marked (u) in their file names. | OI |
+| 37 | **Ingest end to end** through `serve`: read-only OTLP + explicit write claim, vouched `full` → CONTRADICTED `read_only`, result has `otel`; the same unvouched → UNVERIFIABLE `incomplete`, no erratum; an error span, a claim naming its tool, vouched `path` → `all_failed`; a conversation mix and a non-array `resourceSpans` → `bad_request`; a native-trace request is byte-for-byte what it was (no `otel` member; all existing tests unchanged). | OE |
+| 38 | **Emit is off by default.** No flag: no file is created and a listener named by `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` in the daemon's environment receives no connection. | OE |
+| 39 | **Emit shape.** `--otel-file`: one line per witness call, mode 0600; each line parses and matches §14.4 exactly (key set, integer enums, string timestamps, id lengths, one event per verdict, `score.value` omitted for UNVERIFIABLE); a marker string placed only in tool arguments and results never appears in the file; an OTLP-ingested request yields the ingested `traceId` and its root as parent. `--otel-endpoint`: a test listener receives `POST` with `Content-Type: application/json` and a body equal to the file line. `withsay mcp --otel-file` emits for a `report_completion`. | OE |
+| 40 | **Emit cannot hurt.** Endpoint refused, hanging, and answering 500: the witness result equals the no-sink result (ids aside), arrives inside the client timeout, one warning in total. `serve_p95` with `--otel-file` on and `--otel-endpoint` at a listener that never answers: p95 < 50 ms (`< 150 ms` under `$CI`). | OE |
+| 41 | **Mem0.** With `withsay.testing.Daemon` (fail, not skip, without `WITHSAY_BIN`), an erratum planted by `witness` as in scenario 19, and the fakes below: dry run changes nothing and lists the one match among several memories; `apply` writes exactly the §14.5 text and metadata and nothing else; a second `strike` makes zero `update` calls; a multi-line memory, once struck, gives `reasserts(...) is None`; `undo(erratum_id)` restores the text byte-identical with the flag false and other metadata intact; `undo()` restores nothing while the erratum is active and restores after a VERIFIED re-claim withdrew it; a memory edited after the strike is `skipped: "changed"`; a memory repeating an UNVERIFIABLE claim (scenario 14) is never struck; an erratum of session A is not applied with `session="B"`; `add` refuses `str`, `dict` and `list` forms with `WithsayStruck` carrying the erratum id and never calls the fake's `add`, lets the struck copy and unrelated text through with `kwargs` unchanged; daemon down → `add` proceeds with one warning, `strict` raises, `strike` raises; `import withsay.mem0` leaves no `mem0` module in `sys.modules`; `mypy --strict` and `ruff` pass. | M0 |
+
+Fakes (`clients/python/tests/mem0/conftest.py`; no network, no key, no `mem0` import). They must be as strict as the real classes ✔, or the tests prove nothing:
+- `FakeMemory` (OSS): `get_all(*, filters=None, top_k=20)` raises `ValueError` without an identity key in `filters` and returns at most `top_k` (a test with 45 memories and the match at position 40 must still strike it); items omit `metadata` when empty; `update(memory_id, text=None, metadata=None)` **merges** metadata, raises `ValueError` on an unknown id or with nothing to update, and appends an `UPDATE` history row; `add(messages, *, user_id=None, agent_id=None, run_id=None, metadata=None, infer=True)` → `{"results":[{"id","memory","event":"ADD"}]}`; `history(memory_id)`; `delete` and `delete_all` raise `AssertionError`.
+- `FakePlatform` (class placed so that `platform=True` is passed explicitly): `get_all(**kwargs)` rejects top-level identity keys, returns `{"count","next","previous","results"}` pages of `page_size`; `update` **replaces** metadata (a pre-existing key must survive strike and undo); one memory flagged immutable raises on `update` (it is `skipped`, the others are still struck); `delete` raises `AssertionError`.
+
+### 14.8 Acceptance
+1. `cargo build --workspace --all-targets`, clippy `-D warnings`, `cargo deny check`; every existing Rust, Python and TypeScript test and all 28 conformance scenarios pass unchanged; `cargo tree -p withsay-cli` shows no tokio and no regex; root `Cargo.toml` `[workspace.dependencies]` is untouched.
+2. Tests 32–41 pass with the temp env of §1.2 / §2.4; none uses the network beyond `127.0.0.1`, an API key, or the real HOME.
+3. F9: tests 33–35 print their counts; **0** CONTRADICTED on `true_success` lines under every transform; the existing `corpus_kill_rule` numbers are unchanged (the row-3 amendment changes no native verdict).
+4. Emission is off in a default run (test 38) and cannot alter a result (test 40).
+5. No Mem0 code path calls `delete`; UNVERIFIABLE is never struck; strike → undo is byte-identical (test 41).
+6. Each agent's report lists every (u) it resolved or could not, and the notes files are updated accordingly.
+
+### 14.9 Still out of scope
+OTLP protobuf and gRPC, gzip, auth headers, retries, batching; honouring `OTEL_*` variables; a config key for emission; emission from one-shot hooks and `withsay check`; ingest of OTel logs or metrics, of calls embedded in `gen_ai.*.messages`, and of the OpenInference / OpenLLMetry dialects (detected only, to lower coverage); a `withsay` CLI command for OTLP files; an `otel` harness value; ledger-recorded Mem0 strikes and a `policy.strike` check for them (F32); a guard on direct `memory.update`; a search-time filter wrapper; `AsyncMemory` / `AsyncMemoryClient`; a TypeScript Mem0 connector (F33); Graphiti, pgvector, LangGraph Store and Deep Agents backend strikes (F18 stands for these); an `examples/` directory and website tab for either feature.
