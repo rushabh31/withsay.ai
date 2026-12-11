@@ -562,10 +562,16 @@ fn concurrent_witness_and_cli_keep_the_ledger_valid() {
                             "claims": [{"verb": "sent", "object": "email", "id": format!("M-{t}-{i}")}],
                             "trace": {"coverage": "full", "calls": [call(0, "get_inbox", json!({}), json!([1]))]},
                             "context": {"session": format!("c-{t}-{i}")}}));
-                        assert_eq!(r["recorded"], json!(true), "{r}");
-                        r["verdicts"][0]["index"].as_u64().unwrap()
+                        // §5.4 step 5: the lock wait is bounded (1 s), so a witness may lose to a CLI
+                        // append under load and come back unrecorded. It must never be recorded twice.
+                        if r["recorded"] == json!(true) {
+                            Some(r["verdicts"][0]["index"].as_u64().unwrap())
+                        } else {
+                            assert_eq!(r["verdicts"][0]["index"], Value::Null, "{r}");
+                            None
+                        }
                     })
-                    .collect::<Vec<u64>>()
+                    .collect::<Vec<Option<u64>>>()
             })
         })
         .collect();
@@ -589,10 +595,13 @@ fn concurrent_witness_and_cli_keep_the_ledger_valid() {
     let mut idx: Vec<u64> = threads
         .into_iter()
         .flat_map(|t| t.join().unwrap())
+        .flatten()
         .collect();
+    let recorded = idx.len();
+    assert!(recorded > 0, "no witness was recorded");
     idx.sort();
     idx.dedup();
-    assert_eq!(idx.len(), 80);
+    assert_eq!(idx.len(), recorded, "an index was issued twice");
     drop(d);
     verify(&env, &p);
 }

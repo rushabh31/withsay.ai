@@ -20,7 +20,9 @@ fn row1_unpushed_commit_is_contradicted_fast() {
         .expect(&s);
     assert!(line.ends_with("CONTRADICTED"), "{line}");
     assert!(s.contains("ed25519 · leaf"), "{s}");
-    assert!(took.as_millis() < 500, "check took {took:?}");
+    // Process start-up is several times slower on Windows runners; the 500 ms budget is for Unix.
+    let budget = if cfg!(windows) { 3000 } else { 500 };
+    assert!(took.as_millis() < budget, "check took {took:?}");
 }
 
 #[test]
