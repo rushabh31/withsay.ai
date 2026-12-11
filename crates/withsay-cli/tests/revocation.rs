@@ -1433,3 +1433,24 @@ fn check_shows_a_leak_as_a_finding_and_help_lists_exit_codes() {
     }
     no_pass_words(&h);
 }
+
+#[test]
+fn r4_a_near_limit_column_of_hex_lines_is_answered_in_seconds() {
+    let (_env, _p, d) = setup();
+    let mut c = d.client();
+    let col: String = (0..60_000).map(|i| format!("{i:064x}\n")).collect();
+    assert!(col.len() > 3_800_000 && col.len() < 4 << 20);
+    let plain = format!("c: {SHIPS}\n{col}");
+    let item = retrieval("store:hex", &[("a", &col), ("c", SHIPS)], true);
+    let cp = json!({"kind": "resume", "name": "cp:hex",
+                    "checkpoint_b64": base64::engine::general_purpose::STANDARD.encode(plain)});
+    let t = std::time::Instant::now();
+    let r = c.ok("revocation_check", request(vec![item], true, &[]));
+    let r2 = c.ok("revocation_check", request(vec![cp], true, &[]));
+    let took = t.elapsed();
+    println!("r4 cli timing (both requests): {took:?}");
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+    for (name, rule, _) in routes_of(&r).into_iter().chain(routes_of(&r2)) {
+        assert_eq!(rule, "unreadable", "{name}");
+    }
+}

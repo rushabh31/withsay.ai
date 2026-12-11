@@ -161,6 +161,9 @@ const MAX_MARKERS: usize = 16;
 const MAX_LAYERS: u32 = 3;
 /// A string longer than this, made only of base64 characters, is decoded.
 const BASE64_MIN: usize = 128;
+/// Bytes a request may have joined, split and decoded in all (a 4 MiB request reaches about a
+/// quarter of it); past it the rest counts opaque.
+const WORK_BUDGET: usize = 64 << 20;
 
 /// Lower-case, every run of non-alphanumeric characters becomes one space, trim. A `.` or `,`
 /// between two digits stays in the token, so `2.15%` is not `15%`.
@@ -370,13 +373,22 @@ fn is_b64(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'-' | b'_')
 }
 
-/// Whitespace-separated runs are joined only when each is at least this long (a wrapped blob has
-/// lines of 64 or 76; a column of short ids of one width must not add up to a blob).
-const WRAP_MIN: usize = 32;
+/// Whitespace-separated runs are joined only when each is at least this long and there are three
+/// or more of them; from `WRAP_PAIR` characters two are enough. No upper bound.
+const WRAP_MIN: usize = 16;
+const WRAP_PAIR: usize = 32;
+
+/// Only hex digits and dashes (digests, ids, UUIDs): never decoded, opaque when over `BASE64_MIN`.
+fn hexdash(s: &str) -> bool {
+    s.trim_end_matches('=')
+        .bytes()
+        .all(|c| c.is_ascii_hexdigit() || c == b'-')
+}
 
 /// Every maximal base64 run of `s` (with its `=` padding). Whitespace-separated runs of one width
 /// (the last may be shorter) are joined into one. Each element lists alternatives, the first that
-/// decodes is read: a trailing word (`-----END`) may have been taken for the last line.
+/// decodes is read: a trailing word (`-----END`) may have been taken for the last line. Linear: a
+/// group is consumed whole, never re-joined from its second line.
 fn b64_runs(s: &str) -> Vec<Vec<String>> {
     let b = s.as_bytes();
     let mut runs: Vec<(usize, usize)> = Vec::new();
@@ -409,7 +421,7 @@ fn b64_runs(s: &str) -> Vec<Vec<String>> {
     while k < runs.len() {
         let n = len(k);
         let mut j = k;
-        while (WRAP_MIN..=BASE64_MIN).contains(&n)
+        while n >= WRAP_MIN
             && j + 1 < runs.len()
             && len(j) == n
             && !padded(j)
@@ -418,10 +430,13 @@ fn b64_runs(s: &str) -> Vec<Vec<String>> {
         {
             j += 1;
         }
-        // Hex or dashes only (digests, ids) are never a wrapped blob.
-        let joined = join(k, j);
-        if j > k && !joined.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
-            out.push(vec![joined, join(k, j - 1)]);
+        if j - k + 1 >= if n >= WRAP_PAIR { 2 } else { 3 } {
+            let joined = join(k, j);
+            out.push(if hexdash(&joined) {
+                vec![joined]
+            } else {
+                vec![joined, join(k, j - 1)]
+            });
             k = j + 1;
         } else {
             out.push(vec![join(k, k)]);
@@ -499,10 +514,23 @@ fn parse_docs(t: &str) -> Option<Vec<J>> {
     lines.iter().map(|l| serde_json::from_str(l).ok()).collect()
 }
 
+/// `\"` or `\u` and four hex digits: an escape only JSON has (`$\beta$` and `C:\docs\neta` are
+/// not JSON, so `\b` and `\n` there are not escapes).
+fn json_like(c: &[char]) -> bool {
+    (0..c.len()).any(|i| {
+        c[i] == '\\'
+            && (c.get(i + 1) == Some(&'"')
+                || (c.get(i + 1) == Some(&'u')
+                    && c.get(i + 2..i + 6)
+                        .is_some_and(|h| h.iter().all(|x| x.is_ascii_hexdigit()))))
+    })
+}
+
 /// A lenient JSON unescape of text that is not itself JSON (`\n`, `\"`, `ü`, surrogate
-/// pairs); anything else stays as written. None when nothing changed. A copy to scan as well as the
-/// text, so it can only add leaks.
-fn unescape(s: &str) -> Option<String> {
+/// pairs); anything else stays as written. `\n`, `\t`, `\b`, `\f` and `\r` are read only when
+/// `json` (the text is or was provably JSON) or the text holds a JSON-only escape. None when
+/// nothing changed. A copy to scan as well as the text, so it can only add leaks.
+fn unescape(s: &str, json: bool) -> Option<String> {
     if !s.contains('\\') {
         return None;
     }
@@ -516,10 +544,7 @@ fn unescape(s: &str) -> Option<String> {
             .then(|| u32::from_str_radix(&h.iter().collect::<String>(), 16).ok())
             .flatten()
     };
-    // `\n`, `\t`, `\b`, `\f` and `\r` read as escapes only beside a JSON-only one (`\"` or `\u` and
-    // four hex digits): `$\beta$` and `C:\docs\neta` are not JSON.
-    let json_like =
-        (0..c.len()).any(|i| hex(i).is_some() || (c[i] == '\\' && c.get(i + 1) == Some(&'"')));
+    let json = json || json_like(&c);
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while i < c.len() {
@@ -533,7 +558,7 @@ fn unescape(s: &str) -> Option<String> {
                 out.push(e);
                 i += 2;
             }
-            Some('n' | 't' | 'r' | 'b' | 'f') if json_like => {
+            Some('n' | 't' | 'r' | 'b' | 'f') if json => {
                 out.push(' ');
                 i += 2;
             }
@@ -568,16 +593,42 @@ fn unescape(s: &str) -> Option<String> {
 }
 
 /// The text, then its JSON-unescaped copy, then that copy's, up to `MAX_LAYERS` times (a string
-/// that was JSON-encoded more than once).
+/// that was JSON-encoded more than once). A string that is a JSON string literal (quotes at both
+/// ends, one string) is parsed first; once a string is JSON, every later pass reads `\n` too.
 fn variants(s: &str) -> Vec<String> {
     let mut v = vec![s.to_string()];
+    let t = s.trim();
+    let mut json = false;
+    if t.len() >= 2
+        && t.starts_with('"')
+        && t.ends_with('"')
+        && let Ok(p) = serde_json::from_str::<String>(t)
+    {
+        v.push(p);
+        json = true;
+    }
     while v.len() <= MAX_LAYERS as usize {
-        match unescape(&v[v.len() - 1]) {
+        let last = &v[v.len() - 1];
+        json = json || (last.contains('\\') && json_like(&last.chars().collect::<Vec<_>>()));
+        match unescape(last, json) {
             Some(u) => v.push(u),
             None => break,
         }
     }
     v
+}
+
+/// The text cut at every literal `\n`, `\t`, `\r`, `\b`, `\f`; None when there is none.
+fn short_escape_pieces(s: &str) -> Option<Vec<&str>> {
+    let (mut pieces, mut from) = (Vec::new(), 0);
+    for (i, w) in s.as_bytes().windows(2).enumerate() {
+        if w[0] == b'\\' && matches!(w[1], b'n' | b't' | b'r' | b'b' | b'f') && i >= from {
+            pieces.push(&s[from..i]);
+            from = i + 2;
+        }
+    }
+    pieces.push(&s[from..]);
+    (pieces.len() > 1).then_some(pieces)
 }
 
 /// What one route showed: the folded markers (and the same under the older fold), the control's,
@@ -593,13 +644,51 @@ struct Scan<'a> {
     opaque: u32,
     /// The retrieval item being scanned: its index and id. Its strings share one hit.
     item: Option<(u32, String)>,
+    /// Bytes joined, split and decoded so far, and the most a request may spend; past it the
+    /// rest counts opaque (once) and is not read.
+    work: usize,
+    budget: usize,
 }
 
 impl Scan<'_> {
+    fn spent(&mut self) -> bool {
+        if self.work <= self.budget {
+            return false;
+        }
+        if self.work != usize::MAX {
+            self.work = usize::MAX;
+            self.opaque += 1;
+        }
+        true
+    }
+
+    /// A marker that occurs once a literal `\n`, `\t`... is read as a break, but in no piece
+    /// between two of them: the text is not provably JSON, so it cannot be told from a path.
+    fn needs_short_escape(&self, v: &str) -> bool {
+        let Some(pieces) = short_escape_pieces(v) else {
+            return false;
+        };
+        let joined = fold(&pieces.join(" "));
+        let each: Vec<String> = pieces.iter().map(|p| fold(p)).collect();
+        self.wm
+            .iter()
+            .any(|m| occurs(&joined, m) && !each.iter().any(|p| occurs(p, m)))
+    }
+
     /// One string, scanned on its own: a marker split across two strings is never joined. A marker
-    /// that only the older fold finds (`2026,15%` for `15%`) makes the text opaque, not a leak.
+    /// that only the older fold finds (`2026,15%` for `15%`) makes the text opaque, not a leak; so
+    /// does a NUL (its stripped copy is scanned too: UTF-16 and UTF-32 text is full of them).
     fn scan(&mut self, s: &str) {
-        let vs = variants(s);
+        let mut vs = variants(s);
+        let nul = vs.iter().any(|v| v.contains('\0'));
+        if nul {
+            let stripped: Vec<String> = vs
+                .iter()
+                .filter(|v| v.contains('\0'))
+                .map(|v| v.replace('\0', ""))
+                .collect();
+            vs.extend(stripped);
+        }
         let fs: Vec<String> = vs.iter().map(|v| fold(v)).collect();
         let at = match &self.item {
             Some((i, _)) => *i,
@@ -619,10 +708,15 @@ impl Scan<'_> {
                     item: self.item.as_ref().map(|(_, id)| id.clone()),
                 });
             }
-        } else if vs.iter().any(|v| {
-            let o = fold_with(v, false);
-            self.wo.iter().any(|m| occurs(&o, m))
-        }) {
+        } else if nul
+            || vs.iter().any(|v| {
+                let o = fold_with(v, false);
+                self.wo.iter().any(|m| occurs(&o, m))
+            })
+            || vs
+                .iter()
+                .any(|v| v.contains('\\') && self.needs_short_escape(v))
+        {
             self.opaque += 1;
         }
         if fs.iter().any(|f| self.cm.iter().any(|m| occurs(f, m))) {
@@ -676,10 +770,16 @@ impl Scan<'_> {
         }
     }
 
-    /// Every base64 run of the text and of its unescaped copies.
+    /// Every base64 run of the text and of its unescaped copies. A literal `\n` or `\r` (a blob
+    /// wrapped inside a one-line value, as in a `.env` file) is whitespace between its lines.
     fn runs(&mut self, s: &str, layers: u32) {
         let mut seen = HashSet::new();
         for v in variants(s) {
+            self.work = self.work.saturating_add(v.len());
+            if self.spent() {
+                return;
+            }
+            let v = v.replace("\\n", " ").replace("\\r", " ");
             for alts in b64_runs(&v) {
                 if seen.insert(alts[0].clone()) {
                     self.run(&alts, layers);
@@ -695,15 +795,21 @@ impl Scan<'_> {
         if alts[0].len() <= BASE64_MIN {
             return;
         }
-        // Hex of any length over the limit is opaque, whether or not it happens to decode.
-        let bytes = alts.iter().find_map(|a| {
-            let body = a.trim_end_matches('=');
-            decode_leaf(body).filter(|_| !body.bytes().all(|b| b.is_ascii_hexdigit()))
-        });
+        // Hex and dashes over the limit are opaque, whether or not they happen to decode.
+        let bytes = if alts.iter().any(|a| hexdash(a)) {
+            None
+        } else {
+            alts.iter()
+                .find_map(|a| decode_leaf(a.trim_end_matches('=')))
+        };
         let Some(bytes) = bytes else {
             self.opaque += 1;
             return;
         };
+        self.work = self.work.saturating_add(bytes.len());
+        if self.spent() {
+            return;
+        }
         if layers >= MAX_LAYERS {
             self.opaque += 1;
             return;
@@ -752,6 +858,17 @@ pub fn check(
     effective: &str,
     started: &str,
 ) -> Outcome {
+    check_with(w, control, route, effective, started, WORK_BUDGET)
+}
+
+fn check_with(
+    w: &Declared,
+    control: Option<&Declared>,
+    route: &Route,
+    effective: &str,
+    started: &str,
+    budget: usize,
+) -> Outcome {
     let version = version_id(&w.source).ok();
     let wm: Vec<String> = w.markers.iter().map(|m| fold(m)).collect();
     let cm: Vec<String> = control
@@ -767,6 +884,8 @@ pub fn check(
         control: false,
         opaque: 0,
         item: None,
+        work: 0,
+        budget,
     };
     let (mut tagged, mut echoes, mut echo_hit) = (0, 0, false);
     let (mut complete, mut digest, mut bytes) = (true, Vec::new(), 0u64);
@@ -917,4 +1036,45 @@ pub fn reason(
         s.push_str("; markers not checked against the source text");
     }
     s.chars().take(200).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn past_the_work_budget_the_rest_is_opaque() {
+        let text = "x".repeat(300);
+        let blob = base64::engine::general_purpose::STANDARD
+            .encode(format!("{text} a 15% loyalty discount for Globex"));
+        let markers = vec!["15% loyalty discount for Globex".to_string()];
+        let w = Declared {
+            source: SourceRef {
+                id: "s",
+                text: None,
+                sha256: Some(&"0".repeat(64)),
+            },
+            markers: &markers,
+        };
+        let bytes = format!("c: {blob}");
+        let route = Route {
+            name: "r",
+            payload: Payload::Resume {
+                bytes: bytes.as_bytes(),
+            },
+        };
+        let go = |budget| {
+            check_with(
+                &w,
+                None,
+                &route,
+                "2020-01-01T00:00:00Z",
+                "2026-01-01T00:00:00Z",
+                budget,
+            )
+        };
+        assert_eq!(go(WORK_BUDGET).rule, Rule::LeakMarker);
+        let o = go(10);
+        assert_eq!((o.rule, o.opaque), (Rule::Unreadable, 1));
+    }
 }
