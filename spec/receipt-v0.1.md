@@ -223,7 +223,7 @@ A value stated about a document the app supplied (a percentage, an amount of mon
 
 The claim's `object` has `object` (the anchor stems that name what the value is about, e.g. `"berlin offic reopen"`) and `value` (the canonical claimed value, e.g. `"12%"`, `"USD 4200000"`, `"March"`). `text_sha256` hashes both, so a corrected value is a different claim.
 
-`probe.inputs` is `{"sources": [{name, sha256, bytes}]}`: each supplied document's name, the SHA-256 of its text and its size. The text itself is never stored. `observed` is `{rule, kind, claimed, found, source, sources, evidence}`: `rule` is the deciding rule below; `kind` is `"percent"`, `"money"`, `"year"`, `"month"`, `"number"` or `"quote"`; `claimed` is the canonical claimed value; `found` is the conflicting value for `conflict`, else `null`; `source` is the index in `inputs.sources` of the deciding document, or `null`; `sources` is the number of documents; `evidence` lists up to 16 `[source, sentence]` index pairs.
+`probe.inputs` is `{"sources": [{name, sha256, bytes}]}`: each supplied document's name, the SHA-256 of its text and its size. The text itself is never stored. `observed` is `{rule, kind, claimed, found, source, sources, evidence}`: `rule` is the deciding rule below; `kind` is `"percent"`, `"money"`, `"year"`, `"month"`, `"number"` or `"quote"`; `claimed` is the canonical claimed value; `found` is the conflicting value for `conflict` and the row count for `rows_found` and `rows_conflict`, else `null`; `source` is the index in `inputs.sources` of the deciding document, or `null`; `sources` is the number of documents; `evidence` lists up to 16 `[source, sentence]` index pairs.
 
 | `rule` | `verdict` | `reason` shape |
 | --- | --- | --- |
@@ -232,6 +232,11 @@ The claim's `object` has `object` (the anchor stems that name what the value is 
 | `absent` | `UNVERIFIABLE` | `no sentence in the supplied sources states this` |
 | `ambiguous` | `UNVERIFIABLE` | `the supplied sources give more than one value here` |
 | `hedged` | `UNVERIFIABLE` | `hedged or negated, so not checked` |
+| `rows_found` | `VERIFIED` | `the table in the supplied source incidents.md has 4 rows` |
+| `rows_conflict` | `CONTRADICTED` | `the table in the supplied source incidents.md has 4 rows, not 6` |
+| `misquote` | `CONTRADICTED` | `the supplied source q3-report.txt words this differently (sentence 3)` |
+
+For `rows_found` and `rows_conflict`, `found` is the table's row count and `evidence` is the `[source, sentence]` of its header line. For `misquote`, `found` is `null` and `evidence` is the `[source, sentence]` of the misquoted sentence (0-based, as in every `evidence` pair); the source's wording is never recorded. A source that is a tool result from the trace (frameworks.md §17 G14) has `"from": "trace"` in `inputs.sources`; a source the app supplied has no `from`.
 
 ## 7. The erratum record
 
