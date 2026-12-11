@@ -1,4 +1,5 @@
 //! `serve_p95` (frameworks.md §5.6) in its own test binary, so other tests' fsyncs do not skew it.
+#![cfg(unix)] // the daemon helper speaks over a Unix socket
 
 mod common;
 

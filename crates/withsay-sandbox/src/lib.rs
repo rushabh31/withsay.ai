@@ -102,9 +102,9 @@ fn run_with(spec: &Spec, mechanism: Mechanism) -> Result<Output, SandboxError> {
         Mechanism::Bubblewrap => {
             let mut c = Command::new("bwrap");
             c.args(["--ro-bind", "/", "/"]);
-            c.arg("--bind").arg(&cwd).arg(&cwd);
             c.args(["--tmpfs", "/tmp"]);
-            // After --tmpfs so the private temp dir is not hidden when it lives under /tmp.
+            // After --tmpfs, so neither the work dir nor the private temp dir is hidden when it lives under /tmp.
+            c.arg("--bind").arg(&cwd).arg(&cwd);
             c.arg("--bind").arg(&tmp_path).arg(&tmp_path);
             c.args(["--dev", "/dev", "--proc", "/proc", "--die-with-parent"]);
             if !spec.network {
@@ -239,6 +239,21 @@ mod tests {
         let out = run_with(&s, Mechanism::None).unwrap();
         assert_eq!(out.exit_code, Some(0));
         assert_eq!(out.mechanism, Mechanism::None);
+    }
+
+    /// The work dir is writable even when it lives under /tmp (Linux temp dirs do): bwrap's /tmp tmpfs
+    /// must not hide it.
+    #[test]
+    fn work_dir_under_tmp_is_writable() {
+        let dir = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+        let out = run(&spec("echo hi > r.xml", dir.path())).unwrap();
+        assert_eq!(
+            out.exit_code,
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(std::fs::read(dir.path().join("r.xml")).unwrap(), b"hi\n");
     }
 
     #[test]

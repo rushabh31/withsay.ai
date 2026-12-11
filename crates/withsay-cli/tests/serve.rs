@@ -1,4 +1,5 @@
 //! `withsay serve` through the real binary (frameworks.md §5, §11.1 rows 25–26). Temp env only.
+#![cfg(unix)] // the daemon listens on a Unix socket; TCP mode is exercised here too, through the same helpers
 
 mod common;
 
