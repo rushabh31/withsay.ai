@@ -43,7 +43,11 @@ jobs:
           command -v bwrap || (sudo apt-get update -q && sudo apt-get install -y -q bubblewrap)
           bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all true
       - name: Tests
-        run: cargo nextest run --workspace --no-fail-fast
+        run: cargo nextest run --workspace --no-fail-fast -E 'not test(=serve_p95)'
+      # The latency budget (frameworks.md §5.6) is measured alone: other tests' fsyncs would skew it.
+      - name: Latency
+        if: runner.os != 'Windows'
+        run: cargo nextest run -p withsay-cli --test serve_p95
       - name: Doc tests
         run: cargo test --doc --workspace
 
