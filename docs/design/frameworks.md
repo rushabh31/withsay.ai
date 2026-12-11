@@ -1206,3 +1206,82 @@ Fakes (in each package's test directory; the examples carry their own smaller in
 
 ### 15.10 Still out of scope
 Ledger-recorded strikes and a `policy.strike` check for any connector (F32); a guard on direct store writes (`memory.update`, `edge.save`, `store.put` / `aput` / `batch`, raw SQL); a search-time filter wrapper; Mem0 async classes in Python; Graphiti episode, entity-summary and community-summary strikes (F37), setting `invalid_at` / `expired_at` on a strike, drivers other than those read; a TypeScript LangGraph Store connector, the async `BaseStore` methods, a `BaseStore` wrapper for `compile(store=…)`, per-item `index` / TTL preservation (F39); pgvector over `asyncpg` or a SQLAlchemy session, tables without a JSON metadata column, re-embedding, a test run against a real PostgreSQL (F40); Deep Agents backend strikes (F18 stands for these); matching paraphrases (the matcher is `reasserts`, F30).
+
+## 16. v0.7: source grounding (document facts)
+
+A summarizer, a report writer or a RAG agent states facts taken from a document: "revenue grew 12%", "the Berlin office reopened in March". Until v0.7 Withsay checked only what an agent *did* (§4, tier 0) or what is true in a git repo (tier 1). Source grounding checks what an agent *says a document says*, against the document the app supplied. It is pure, deterministic and offline: text matching and number parsing, no model, no network, no I/O beyond the request.
+
+### 16.1 Decisions
+
+| # | Decision | Why |
+| --- | --- | --- |
+| G1 | **Opt-in by input.** `witness` gains `sources: [{name, text}]`. Grounding runs iff `sources` is non-empty; `sources` without `text` is `bad_request`. Nothing changes for a caller that does not send `sources`. | Existing callers, the Stop hook and the corpus of §11.3 are untouched. |
+| G2 | **Own extractor.** `withsay_tier0::ground::claims(text)` is a separate entry point. `withsay_extract::extract` is unchanged and never yields a value claim. | Every coding-agent message goes through `extract`; turning each number into a receipt there would flood the ledger. |
+| G3 | **Zero false CONTRADICTED outranks recall** (F9 applied to documents). A value is contradicted only when the supplied sources clearly state a different value for the same thing, never state the claimed one, and nothing on either side is approximate, hedged, negated or forward-looking (§16.4 row 6). Everything else is VERIFIED or UNVERIFIABLE. | A wrongful contradiction strikes a correct sentence; an unverifiable one is shown and never struck. |
+| G4 | **VERIFIED means "found in the supplied source"**, never "true". Every surface says so. | As F8: the check is against the document the app passed, which may itself be wrong. |
+| G5 | **Sources are complete by declaration.** The app passes whole documents. A document the agent read only in part is a trace question (tier 0), not a grounding one. | The app knows the document; the agent's partial read is what tier 0 sees (§16.6). |
+| G6 | **Receipts never hold source text.** `inputs` holds each source's `name`, `sha256` and byte length; `observed` holds the normalised values (redacted and capped like the excerpt) and sentence indices. | A receipt must answer "checked against what" without copying the document into the ledger. |
+| G7 | **Identity includes the value.** `text_sha256 = sha256(normalise("fact <anchor words, sorted> <kind>:<canonical value>"))`. | §5.4 step 5 withdraws on `(type, text_sha256)`: a VERIFIED "8%" must never withdraw the erratum for "12%". |
+| G8 | **Withdrawal (F12 analogue).** A grounding VERIFIED withdraws only errata whose receipt has `probe.kind = "source.grounding"` and the same `source.session`. | A document checked in one session must not clear an erratum raised in another. |
+| G9 | **Not built this round** (said plainly in the docs): counting rows of a table; contradicting a quote (a quote not found is UNVERIFIABLE); paraphrase or synonym matching; units other than percent and money; relative dates ("last month"); grounding through the MCP proxy (it has no `sources`); grounding against tool results in the trace (a caller may pass them as `sources`). | Each needs more than text matching to stay inside G3. |
+
+### 16.2 `witness` changes (§5.4)
+```json
+{"text":"- Revenue grew 12% to $4.2M\n- Churn dropped to 2%",
+ "sources":[{"name":"q3-report.txt","text":"…"}],
+ "trace":{…}, "context":{"session":"s-1"}}
+```
+- `sources`: at most 16; each `name` 1–128 characters (default `source-<n>`), `text` a string; at most 4 MiB of `text` in total (the §5.3 line limit is 8 MiB). Over a limit → `bad_request`.
+- Step 3b (new, after step 3): if `sources` is non-empty, `ground::claims(text)`; more than 64 → `bad_request` (`text: more than 64 groundable values`). Each claim is decided by `ground::observe(claim, sources)`. `claims_source` becomes `"text"` when it would otherwise be `"none"` and step 3b found claims.
+- Verdict JSON as §5.4, with `type: "fact.value"`, `probe: "source.grounding"`, `tier: 0` and `rule` from §16.4.
+- Steps 5 and 6 are unchanged apart from G8. CONTRADICTED values get errata and appear in `instruction`, so `block_stop_on` and strike apply as for every other claim.
+
+### 16.3 Extraction (`ground::claims`)
+1. **Sentences**: split the text on line breaks and on `.`, `!`, `?` followed by whitespace. Leading list markers (`-`, `*`, `•`, `1.`) are dropped. A sentence whose first word is `I` is skipped: it describes the agent's own work, which is tier 0's job (§16.6).
+2. **Clauses**: split each sentence on `;`, `:`, `,` (but not a comma between digits), and the words `and`, `but`, `while`, `whereas`.
+3. **Values** in a clause, each with a **kind** and a canonical form:
+   - `percent`: a number followed by `%`, `percent`, `per cent` or `pct`;
+   - `money`: a currency mark (`$ € £ ¥` or `USD EUR GBP JPY`) before a number, or a number followed by `dollars`, `euros` or `pounds`, with an optional scale (`k`, `m`, `mn`, `bn`, `b`, `thousand`, `million`, `billion`, `trillion`); canonical = currency and the amount in units;
+   - `year`: a four-digit number from 1900 to 2099 with no comma or decimals;
+   - `month`: a month name, capitalised, or a three-letter abbreviation followed by `.`, a day or a year (`May` alone at the start of a sentence is not a month);
+   - `number`: any other number, in digits or a number word from `two` to `twenty`, `thirty` … `ninety`, `dozen` (`one` is excluded: it is too often not a quantity);
+   - `quote`: text inside straight or curly double quotes with at least 3 words.
+   A value's **precision** is half a unit of its last digit, times its scale (`$4.2M` → ±$50,000; `12%` → ±0.5).
+4. **Role** of a value, from the word before it: `to`, `at`, `reached`, `was`, `is`, `were`, `are`, `of` → *level*; `by` → *change*; `from` → *start*; otherwise *unknown*. Two roles are compatible when equal or when either is unknown.
+5. **Direction** of a clause: *up* (`grew rose increased gained climbed jumped improved expanded up` and inflections), *down* (`fell dropped declined decreased shrank lost slipped reduced cut down` and inflections) or none.
+6. **Flags** of a clause: *approximate* (`about around roughly approximately nearly almost over under more than less than at least up to ~`, or a `+` after the number); *hedged* (`may might could would should will expect expected expects projected forecast target plan plans estimate estimated guidance budget`); *negated* (`not no never without`, `n't`).
+7. **Anchor**: the clause's content words, lower-cased and stemmed (plural `s`/`es`, `ed`, `ing`), minus stop words, direction words, flag words, role words and the value tokens. A value with an empty anchor is not a claim.
+8. One claim per value: `excerpt` = the clause, redacted (§2.4 rule 4); `object.noun` = the anchor words joined by spaces; `object.value` = the canonical value. Quotes are claims with an empty anchor.
+
+### 16.4 Rules (`ground::observe`; first row that applies)
+Sources are split into sentences and clauses as in §16.3 (a line break always ends a sentence). An **evidence clause** for a claim is a source clause that contains every anchor word, is neither hedged nor negated, and, when the claim's value role is not *level* and the claim has a direction, has the same direction. Its **candidates** are its values of the claim's kind with a compatible role. `same(a, b)`: equal currency (money) and `|a − b| ≤ max(precision(a), precision(b))`; years, months and quotes compare exactly.
+
+| # | Condition | Rule → verdict |
+| --- | --- | --- |
+| 1 | the claim's clause is hedged or negated | `hedged` → UNVERIFIABLE |
+| 2 | quote: its normalised text occurs in a normalised source | `found` → VERIFIED |
+| 3 | quote: otherwise | `absent` → UNVERIFIABLE |
+| 4 | some candidate in some evidence clause is `same` as the claim | `found` → VERIFIED |
+| 5 | no evidence clause has a candidate | `absent` → UNVERIFIABLE |
+| 6 | the claim is not approximate; every evidence clause with a candidate has exactly one, not approximate; all of them are `same` as one value V; and no value anywhere in any source, of any role, is `same` as the claim | `conflict` → CONTRADICTED |
+| 7 | otherwise | `ambiguous` → UNVERIFIABLE |
+
+Invariants (property tests): adding a source sentence that contains the anchor and the claimed value never yields CONTRADICTED; marking a claim approximate, hedged or negated never yields CONTRADICTED; `observe` is deterministic; no source text is ever in `observed`.
+
+### 16.5 Core types and receipts
+- `ClaimType::FactValue` (`"fact.value"`); `ClaimObject.value: Option<String>` (canonical value, ≤ 128 characters; skipped when absent, so existing receipts are unchanged).
+- `Observed::Ground {rule, kind, claimed, found, sources, evidence}`: `rule` is §16.4's rule; `kind` the value kind; `claimed` the canonical claimed value; `found` the canonical conflicting value V (row 6 only, else `null`); `sources` the number of sources; `evidence` up to 16 `[source, sentence]` index pairs. `claimed` and `found` pass through `redact_excerpt` before recording.
+- Observation `kind = "source.grounding"`, `inputs = {"sources": [{"name", "sha256", "bytes"}]}` (names redacted).
+- Reasons: `found in the supplied source <name>`; `the supplied source <name> gives <V>, not <claimed>`; `no sentence in the supplied sources states this`; `the supplied sources give more than one value here`; `hedged or negated, so not checked`.
+
+### 16.6 The agent's own reading ("I reviewed all 40 pages")
+Unchanged by v0.7: a sentence about the agent's own work goes to tier 0. A structured claim `{"verb":"read","object":"page","count":40}` (explicit or through `report_completion`) is decided by §4.6 rows 2–4 against the run's read calls. With one call per page returning JSON and `coverage: "full"`, 25 page reads give `count_short` → CONTRADICTED. A single cut-off read of the whole document stays UNVERIFIABLE (`incomplete`): the trace cannot say how many pages it held. F11 still holds, so the same sentence in free text is `uncovered`.
+
+### 16.7 Work, tests, acceptance
+- `withsay-core`: §16.5 types, `decide`/`reason` rows, serde round-trips.
+- `withsay-tier0::ground`: §16.3 and §16.4, one positive and one negative test per extraction kind and per rule row, the §16.4 invariants as property tests, and a kill-rule corpus (`crates/withsay-tier0/tests/ground_corpus.rs`) of realistic summary and source pairs, each with the expected verdict. **Kill rule: any false CONTRADICTED in the corpus fails the build.**
+- `withsay-cli`: §16.2 wiring, G8 in `may_withdraw`, limits; `tests/serve.rs` gets an end-to-end witness with `sources`, then `trace` and `strike` of a `fact.value` erratum in a notes file.
+- Clients: `witness(..., sources=[{"name", "text"}])` in Python and `sources` in TypeScript, passed through unchanged.
+- `examples/summarizer-python`: the summarizer of the docs, offline, self-checking, in the CI examples matrix.
+- Docs: `spec/receipt-v0.1.md` (the new type, kind and `observed` shape), a docs-site page, the README.
+- Acceptance: every existing test, conformance scenario and example passes unchanged; the corpus has no false CONTRADICTED.
