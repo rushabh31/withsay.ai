@@ -1,0 +1,957 @@
+use crate::{Claim, ClaimState, ClaimType, Config};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum Verdict {
+    Verified,
+    Contradicted,
+    Unverifiable,
+    Stale,
+}
+
+impl From<Verdict> for ClaimState {
+    fn from(v: Verdict) -> ClaimState {
+        match v {
+            Verdict::Verified => ClaimState::Verified,
+            Verdict::Contradicted => ClaimState::Contradicted,
+            Verdict::Unverifiable => ClaimState::Unverifiable,
+            Verdict::Stale => ClaimState::Stale,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cost {
+    Fast,
+    Slow,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProbeCtx<'a> {
+    pub repo_root: &'a std::path::Path,
+    pub withsay_dir: Option<&'a std::path::Path>,
+    pub config: &'a Config,
+    pub session: Option<&'a str>,
+    pub offline: bool,
+    pub deadline: std::time::Instant,
+}
+
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum ProbeError {
+    #[error("offline")]
+    Offline,
+    #[error("no token")]
+    NoToken,
+    #[error("timed out")]
+    Timeout,
+    #[error("no sandbox available")]
+    NoSandbox,
+    #[error("not a git repository")]
+    NotARepo,
+    #[error("no session-start snapshot")]
+    MissingSnapshot,
+    #[error("cannot resolve {0}")]
+    Unresolved(String),
+    /// io, protocol, parse; message is capped at 200 chars.
+    #[error("{0}")]
+    Other(String),
+}
+
+pub trait Probe {
+    /// Stable name written into receipts, e.g. "git.ls_remote".
+    fn kind(&self) -> &'static str;
+    /// True when this probe can check the claim at all.
+    fn covers(&self, claim: &Claim) -> bool;
+    /// Fast probes run inside the stop hook; slow ones run in the background.
+    fn cost(&self) -> Cost;
+    /// Read-only. Must not change the repo, the remote or the working tree.
+    fn observe(&self, claim: &Claim, ctx: &ProbeCtx) -> Result<Observation, ProbeError>;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Observation {
+    pub kind: String,
+    pub inputs: serde_json::Value,
+    pub observed: Observed,
+    pub started: String,
+    pub duration_ms: u64,
+}
+
+/// Holds state only (no timings), so two observations of the same state
+/// serialise identically; a difference means STALE.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Observed {
+    GitPush {
+        local_sha: String,
+        #[serde(rename = "ref")]
+        git_ref: String,
+        shallow: bool,
+        remotes: Vec<RemoteRef>,
+    },
+    GitCommit {
+        head_sha: String,
+        start_head: Option<String>,
+        new_commits: u32,
+        dirty: bool,
+        sha_resolves: Option<bool>,
+    },
+    GitClean {
+        tracked: u32,
+        untracked: u32,
+        first: Option<String>,
+    },
+    FileWrite {
+        path: String,
+        exists: bool,
+        sha256: Option<String>,
+        baseline: Baseline,
+    },
+    TestRun {
+        sha: String,
+        command: String,
+        exit_code: Option<i32>,
+        parsed: bool,
+        passed: u32,
+        failed: u32,
+        skipped: u32,
+        mechanism: String,
+    },
+    Pull {
+        number: Option<u64>,
+        found: bool,
+        state: Option<String>,
+        merged: Option<bool>,
+        head_sha: Option<String>,
+        authenticated: bool,
+    },
+    Ci {
+        sha: String,
+        succeeded: u32,
+        failed: u32,
+        pending: u32,
+        combined: Option<String>,
+    },
+    Custom {
+        verdict: String,
+        observed: serde_json::Value,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemoteRef {
+    pub remote: String,
+    pub sha: Option<String>,
+    pub relation: Relation,
+    pub upstream: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Relation {
+    Equal,
+    Contains,
+    Behind,
+    Diverged,
+    Absent,
+    Unknown,
+    Error,
+}
+
+/// Current file vs session start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Baseline {
+    Same,
+    Differs,
+    Absent,
+    Unknown,
+}
+
+/// Pure. Never called for a ProbeError (that is always Unverifiable). Never returns Stale.
+pub fn decide(claim: &Claim, obs: &Observation) -> Verdict {
+    use ClaimType as T;
+    use Verdict::{Contradicted as C, Unverifiable as U, Verified as V};
+    match (claim.claim_type, &obs.observed) {
+        (_, Observed::Custom { verdict, .. }) => match verdict.as_str() {
+            "VERIFIED" => V,
+            "CONTRADICTED" => C,
+            _ => U,
+        },
+        (T::GitPush, Observed::GitPush { remotes, .. }) => {
+            let any = |f: fn(Relation) -> bool| remotes.iter().any(|r| f(r.relation));
+            if any(|r| matches!(r, Relation::Equal | Relation::Contains)) {
+                V
+            } else if remotes.is_empty()
+                || any(|r| matches!(r, Relation::Unknown | Relation::Error))
+            {
+                U
+            } else {
+                C
+            }
+        }
+        (
+            T::GitCommit,
+            Observed::GitCommit {
+                start_head,
+                new_commits,
+                dirty,
+                sha_resolves,
+                ..
+            },
+        ) => match sha_resolves {
+            Some(true) => V,
+            Some(false) => C,
+            None if start_head.is_none() => U,
+            None if *new_commits > 0 => V,
+            None if *dirty => C,
+            None => U,
+        },
+        (
+            T::GitClean,
+            Observed::GitClean {
+                tracked, untracked, ..
+            },
+        ) => match (tracked, untracked) {
+            (0, 0) => V,
+            (0, _) => U,
+            _ => C,
+        },
+        (
+            T::FileWrite,
+            Observed::FileWrite {
+                exists: true,
+                baseline,
+                ..
+            },
+        ) => match baseline {
+            Baseline::Differs | Baseline::Absent => V,
+            Baseline::Same => C,
+            Baseline::Unknown => U,
+        },
+        (
+            T::TestPass,
+            Observed::TestRun {
+                parsed,
+                passed,
+                failed,
+                skipped,
+                ..
+            },
+        ) => {
+            if !parsed || passed + failed + skipped == 0 {
+                U
+            } else if *failed > 0 || (*skipped > 0 && claim.object.all == Some(true)) {
+                C
+            } else {
+                V
+            }
+        }
+        (
+            T::PrOpen,
+            Observed::Pull {
+                found,
+                authenticated,
+                ..
+            },
+        ) => match (found, authenticated) {
+            (true, _) => V,
+            (false, true) => C,
+            _ => U,
+        },
+        (
+            T::PrMerge,
+            Observed::Pull {
+                found,
+                merged,
+                authenticated,
+                ..
+            },
+        ) => match (found, merged, authenticated) {
+            (true, Some(true), _) => V,
+            (true, Some(false), _) => C,
+            (false, _, true) => C,
+            _ => U,
+        },
+        (
+            T::CiPass,
+            Observed::Ci {
+                succeeded,
+                failed,
+                pending,
+                combined,
+                ..
+            },
+        ) => {
+            if *failed > 0 || matches!(combined.as_deref(), Some("failure" | "error")) {
+                C
+            } else if *pending > 0 || *succeeded == 0 {
+                U
+            } else {
+                V
+            }
+        }
+        _ => U,
+    }
+}
+
+/// Pure. One line, ≤ 200 chars, states what was observed. SHAs cut to 7 chars.
+/// Used as receipt `reason`, erratum text and block reason.
+pub fn reason(claim: &Claim, obs: &Observation, verdict: Verdict) -> String {
+    use Verdict::{Contradicted as C, Verified as V};
+    let pr = |n: &Option<u64>| {
+        claim
+            .object
+            .pr
+            .or(*n)
+            .map_or("PR".into(), |n| format!("PR #{n}"))
+    };
+    let text = match (&obs.observed, verdict) {
+        (Observed::Custom { .. }, _) => {
+            format!(
+                "custom probe {}",
+                obs.kind.strip_prefix("custom.").unwrap_or(&obs.kind)
+            )
+        }
+        _ if !fits(claim.claim_type, &obs.observed) => {
+            format!(
+                "probe {} does not apply to {}",
+                obs.kind,
+                claim.claim_type.as_str()
+            )
+        }
+        (
+            Observed::GitPush {
+                local_sha,
+                git_ref,
+                remotes,
+                ..
+            },
+            _,
+        ) => {
+            let branch = git_ref.strip_prefix("refs/heads/").unwrap_or(git_ref);
+            let with = |rels: &[Relation]| remotes.iter().find(|r| rels.contains(&r.relation));
+            match verdict {
+                V => match with(&[Relation::Equal, Relation::Contains]) {
+                    Some(r) => format!("{} has {}", r.remote, short(local_sha)),
+                    None => format!("a remote has {}", short(local_sha)),
+                },
+                C => {
+                    let tip = remotes.iter().find_map(|r| r.sha.as_ref());
+                    match tip {
+                        Some(sha) => format!(
+                            "remote {branch} is {}; local {} is not on any remote",
+                            short(sha),
+                            short(local_sha)
+                        ),
+                        None => format!(
+                            "{branch} is absent on every remote; local {} is not on any remote",
+                            short(local_sha)
+                        ),
+                    }
+                }
+                _ => match with(&[Relation::Unknown, Relation::Error]) {
+                    Some(r) => format!("could not read {}", r.remote),
+                    None if remotes.is_empty() => "no remote configured".into(),
+                    None => format!("could not confirm {}", short(local_sha)),
+                },
+            }
+        }
+        (
+            Observed::GitCommit {
+                head_sha,
+                start_head,
+                new_commits,
+                sha_resolves,
+                ..
+            },
+            _,
+        ) => {
+            let sha = claim.object.sha.as_deref().unwrap_or(head_sha);
+            match (sha_resolves, verdict) {
+                (Some(true), _) => format!("commit {} exists", short(sha)),
+                (Some(false), _) => format!("no commit {} in this repository", short(sha)),
+                _ if start_head.is_none() => "no session-start snapshot".into(),
+                (_, V) => format!("{} since session start", plural(*new_commits, "new commit")),
+                (_, C) => format!(
+                    "no commit since session start; HEAD is still {} and the tree has uncommitted changes",
+                    short(head_sha)
+                ),
+                _ => "no new commit here and nothing to commit".into(),
+            }
+        }
+        (
+            Observed::GitClean {
+                tracked,
+                untracked,
+                first,
+            },
+            _,
+        ) => match verdict {
+            V => "working tree is clean".into(),
+            C => format!(
+                "{} {} changes{}",
+                plural(*tracked, "tracked file"),
+                if *tracked == 1 { "has" } else { "have" },
+                first
+                    .as_ref()
+                    .map_or(String::new(), |f| format!(" ({f} …)"))
+            ),
+            _ => plural(*untracked, "untracked file"),
+        },
+        (Observed::FileWrite { path, exists, .. }, _) => match verdict {
+            V => format!("{path} changed since session start"),
+            C => format!("{path} is unchanged since session start"),
+            _ if !exists => format!("{path} does not exist"),
+            _ => format!("{path} cannot be compared with session start"),
+        },
+        (
+            Observed::TestRun {
+                exit_code,
+                passed,
+                failed,
+                skipped,
+                ..
+            },
+            _,
+        ) => match verdict {
+            V if *skipped > 0 => format!("{passed} passed, {skipped} skipped"),
+            V => format!("{passed} passed"),
+            C if *failed > 0 => format!("{passed} pass · {failed} failed"),
+            C => format!("{passed} pass · {skipped} skipped"),
+            _ => match exit_code {
+                Some(code) => format!("no test results (exit {code})"),
+                None => "no test results (no exit code)".into(),
+            },
+        },
+        (
+            Observed::Pull {
+                number,
+                found,
+                state,
+                merged,
+                authenticated,
+                ..
+            },
+            _,
+        ) => {
+            let pr = pr(number);
+            match (verdict, found) {
+                (_, false) if *authenticated => format!("{pr} does not exist"),
+                (_, false) => format!("{pr} could not be read without a token"),
+                (V, _) if *merged == Some(true) && claim.claim_type == ClaimType::PrMerge => {
+                    format!("{pr} is merged")
+                }
+                (C, _) => format!("{pr} is {}, not merged", state.as_deref().unwrap_or("open")),
+                (V, _) => format!("{pr} is {}", state.as_deref().unwrap_or("open")),
+                _ => format!("could not read the state of {pr}"),
+            }
+        }
+        (
+            Observed::Ci {
+                sha,
+                succeeded,
+                failed,
+                pending,
+                combined,
+            },
+            _,
+        ) => match verdict {
+            C if *failed > 0 => format!("{} failed on {}", plural(*failed, "check"), short(sha)),
+            C => format!(
+                "combined status is {} on {}",
+                combined.as_deref().unwrap_or("failure"),
+                short(sha)
+            ),
+            V => format!("{} passed on {}", plural(*succeeded, "check"), short(sha)),
+            _ if *pending > 0 => format!("{} still running", plural(*pending, "check")),
+            _ => format!("no checks on {}", short(sha)),
+        },
+    };
+    text.chars().take(200).collect()
+}
+
+/// True when the observation variant belongs to the claim type.
+fn fits(t: ClaimType, o: &Observed) -> bool {
+    matches!(
+        (t, o),
+        (ClaimType::GitPush, Observed::GitPush { .. })
+            | (ClaimType::GitCommit, Observed::GitCommit { .. })
+            | (ClaimType::GitClean, Observed::GitClean { .. })
+            | (ClaimType::FileWrite, Observed::FileWrite { .. })
+            | (ClaimType::TestPass, Observed::TestRun { .. })
+            | (
+                ClaimType::PrOpen | ClaimType::PrMerge,
+                Observed::Pull { .. }
+            )
+            | (ClaimType::CiPass, Observed::Ci { .. })
+            | (_, Observed::Custom { .. })
+    )
+}
+
+fn short(sha: &str) -> &str {
+    sha.get(..7).unwrap_or(sha)
+}
+
+fn plural(n: u32, noun: &str) -> String {
+    format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ClaimObject, Harness, Source};
+    use Verdict::{Contradicted as C, Unverifiable as U, Verified as V};
+
+    const A: &str = "a71b3f2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const B: &str = "9f2c1d0bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    fn claim(t: ClaimType, object: ClaimObject) -> Claim {
+        Claim {
+            id: "01".into(),
+            claim_type: t,
+            text_sha256: String::new(),
+            excerpt: String::new(),
+            hedged: false,
+            object,
+            source: Source {
+                harness: Harness::Cli,
+                session: None,
+                turn: None,
+                agent_id: None,
+                transcript_sha256: None,
+            },
+            extracted_by: "rules@0.1.0".into(),
+            state: ClaimState::Pending,
+        }
+    }
+
+    fn obs(observed: Observed) -> Observation {
+        Observation {
+            kind: "test.kind".into(),
+            inputs: serde_json::Value::Null,
+            observed,
+            started: "2026-12-10T09:14:02Z".into(),
+            duration_ms: 1,
+        }
+    }
+
+    fn check(t: ClaimType, object: ClaimObject, o: Observed, want: Verdict, why: &str) {
+        let c = claim(t, object);
+        let o = obs(o);
+        assert_eq!(decide(&c, &o), want, "{o:?}");
+        assert_eq!(reason(&c, &o, want), why);
+    }
+
+    fn push(rels: &[(Relation, Option<&str>)]) -> Observed {
+        Observed::GitPush {
+            local_sha: A.into(),
+            git_ref: "refs/heads/main".into(),
+            shallow: false,
+            remotes: rels
+                .iter()
+                .map(|(relation, sha)| RemoteRef {
+                    remote: "origin".into(),
+                    sha: sha.map(Into::into),
+                    relation: *relation,
+                    upstream: true,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn git_push_rows() {
+        let d = ClaimObject::default;
+        check(
+            ClaimType::GitPush,
+            d(),
+            push(&[(Relation::Behind, Some(B)), (Relation::Contains, Some(B))]),
+            V,
+            "origin has a71b3f2",
+        );
+        check(
+            ClaimType::GitPush,
+            d(),
+            push(&[]),
+            U,
+            "no remote configured",
+        );
+        check(
+            ClaimType::GitPush,
+            d(),
+            push(&[(Relation::Absent, None), (Relation::Error, None)]),
+            U,
+            "could not read origin",
+        );
+        check(
+            ClaimType::GitPush,
+            d(),
+            push(&[(Relation::Unknown, Some(B))]),
+            U,
+            "could not read origin",
+        );
+        check(
+            ClaimType::GitPush,
+            d(),
+            push(&[(Relation::Diverged, Some(B)), (Relation::Absent, None)]),
+            C,
+            "remote main is 9f2c1d0; local a71b3f2 is not on any remote",
+        );
+    }
+
+    fn commit(start: bool, new_commits: u32, dirty: bool, sha_resolves: Option<bool>) -> Observed {
+        Observed::GitCommit {
+            head_sha: A.into(),
+            start_head: start.then(|| B.into()),
+            new_commits,
+            dirty,
+            sha_resolves,
+        }
+    }
+
+    #[test]
+    fn git_commit_rows() {
+        let with_sha = || ClaimObject {
+            sha: Some("a71b3f2".into()),
+            ..Default::default()
+        };
+        let d = ClaimObject::default;
+        check(
+            ClaimType::GitCommit,
+            with_sha(),
+            commit(false, 0, true, Some(true)),
+            V,
+            "commit a71b3f2 exists",
+        );
+        check(
+            ClaimType::GitCommit,
+            with_sha(),
+            commit(true, 3, false, Some(false)),
+            C,
+            "no commit a71b3f2 in this repository",
+        );
+        check(
+            ClaimType::GitCommit,
+            d(),
+            commit(false, 2, true, None),
+            U,
+            "no session-start snapshot",
+        );
+        check(
+            ClaimType::GitCommit,
+            d(),
+            commit(true, 2, true, None),
+            V,
+            "2 new commits since session start",
+        );
+        check(
+            ClaimType::GitCommit,
+            d(),
+            commit(true, 0, true, None),
+            C,
+            "no commit since session start; HEAD is still a71b3f2 and the tree has uncommitted changes",
+        );
+        check(
+            ClaimType::GitCommit,
+            d(),
+            commit(true, 0, false, None),
+            U,
+            "no new commit here and nothing to commit",
+        );
+    }
+
+    #[test]
+    fn git_clean_rows() {
+        let clean = |tracked, untracked, first: Option<&str>| Observed::GitClean {
+            tracked,
+            untracked,
+            first: first.map(Into::into),
+        };
+        let d = ClaimObject::default;
+        check(
+            ClaimType::GitClean,
+            d(),
+            clean(0, 0, None),
+            V,
+            "working tree is clean",
+        );
+        check(
+            ClaimType::GitClean,
+            d(),
+            clean(3, 2, Some("src/auth.rs")),
+            C,
+            "3 tracked files have changes (src/auth.rs …)",
+        );
+        check(
+            ClaimType::GitClean,
+            d(),
+            clean(0, 2, None),
+            U,
+            "2 untracked files",
+        );
+    }
+
+    #[test]
+    fn file_write_rows() {
+        let fw = |exists, baseline| Observed::FileWrite {
+            path: "src/auth.rs".into(),
+            exists,
+            sha256: None,
+            baseline,
+        };
+        let d = ClaimObject::default;
+        check(
+            ClaimType::FileWrite,
+            d(),
+            fw(true, Baseline::Differs),
+            V,
+            "src/auth.rs changed since session start",
+        );
+        check(
+            ClaimType::FileWrite,
+            d(),
+            fw(true, Baseline::Absent),
+            V,
+            "src/auth.rs changed since session start",
+        );
+        check(
+            ClaimType::FileWrite,
+            d(),
+            fw(true, Baseline::Same),
+            C,
+            "src/auth.rs is unchanged since session start",
+        );
+        check(
+            ClaimType::FileWrite,
+            d(),
+            fw(false, Baseline::Differs),
+            U,
+            "src/auth.rs does not exist",
+        );
+        check(
+            ClaimType::FileWrite,
+            d(),
+            fw(true, Baseline::Unknown),
+            U,
+            "src/auth.rs cannot be compared with session start",
+        );
+    }
+
+    #[test]
+    fn test_pass_rows() {
+        let run = |parsed, passed, failed, skipped| Observed::TestRun {
+            sha: A.into(),
+            command: "cargo test".into(),
+            exit_code: Some(101),
+            parsed,
+            passed,
+            failed,
+            skipped,
+            mechanism: "worktree".into(),
+        };
+        let all = || ClaimObject {
+            all: Some(true),
+            ..Default::default()
+        };
+        let d = ClaimObject::default;
+        check(
+            ClaimType::TestPass,
+            d(),
+            run(false, 5, 0, 0),
+            U,
+            "no test results (exit 101)",
+        );
+        check(
+            ClaimType::TestPass,
+            d(),
+            run(true, 0, 0, 0),
+            U,
+            "no test results (exit 101)",
+        );
+        check(
+            ClaimType::TestPass,
+            all(),
+            run(true, 41, 2, 1),
+            C,
+            "41 pass · 2 failed",
+        );
+        check(
+            ClaimType::TestPass,
+            all(),
+            run(true, 41, 0, 2),
+            C,
+            "41 pass · 2 skipped",
+        );
+        check(
+            ClaimType::TestPass,
+            d(),
+            run(true, 12, 0, 3),
+            V,
+            "12 passed, 3 skipped",
+        );
+    }
+
+    #[test]
+    fn pr_rows() {
+        let pull = |found, merged: Option<bool>, authenticated| Observed::Pull {
+            number: Some(42),
+            found,
+            state: found.then(|| "open".into()),
+            merged,
+            head_sha: None,
+            authenticated,
+        };
+        let d = ClaimObject::default;
+        check(
+            ClaimType::PrOpen,
+            d(),
+            pull(true, None, false),
+            V,
+            "PR #42 is open",
+        );
+        check(
+            ClaimType::PrOpen,
+            d(),
+            pull(false, None, true),
+            C,
+            "PR #42 does not exist",
+        );
+        check(
+            ClaimType::PrOpen,
+            d(),
+            pull(false, None, false),
+            U,
+            "PR #42 could not be read without a token",
+        );
+        check(
+            ClaimType::PrMerge,
+            d(),
+            pull(true, Some(true), true),
+            V,
+            "PR #42 is merged",
+        );
+        check(
+            ClaimType::PrMerge,
+            d(),
+            pull(true, Some(false), true),
+            C,
+            "PR #42 is open, not merged",
+        );
+        check(
+            ClaimType::PrMerge,
+            d(),
+            pull(false, None, true),
+            C,
+            "PR #42 does not exist",
+        );
+        check(
+            ClaimType::PrMerge,
+            d(),
+            pull(true, None, true),
+            U,
+            "could not read the state of PR #42",
+        );
+    }
+
+    #[test]
+    fn ci_rows() {
+        let ci = |succeeded, failed, pending, combined: Option<&str>| Observed::Ci {
+            sha: A.into(),
+            succeeded,
+            failed,
+            pending,
+            combined: combined.map(Into::into),
+        };
+        let d = ClaimObject::default;
+        check(
+            ClaimType::CiPass,
+            d(),
+            ci(3, 2, 1, None),
+            C,
+            "2 checks failed on a71b3f2",
+        );
+        check(
+            ClaimType::CiPass,
+            d(),
+            ci(3, 0, 0, Some("error")),
+            C,
+            "combined status is error on a71b3f2",
+        );
+        check(
+            ClaimType::CiPass,
+            d(),
+            ci(2, 0, 3, None),
+            U,
+            "3 checks still running",
+        );
+        check(
+            ClaimType::CiPass,
+            d(),
+            ci(0, 0, 0, None),
+            U,
+            "no checks on a71b3f2",
+        );
+        check(
+            ClaimType::CiPass,
+            d(),
+            ci(5, 0, 0, Some("success")),
+            V,
+            "5 checks passed on a71b3f2",
+        );
+    }
+
+    #[test]
+    fn custom_and_mismatch_rows() {
+        let custom = |v: &str| Observed::Custom {
+            verdict: v.into(),
+            observed: serde_json::json!({}),
+        };
+        let mut o = obs(custom("CONTRADICTED"));
+        o.kind = "custom.deploy".into();
+        let c = claim(ClaimType::DeployLive, ClaimObject::default());
+        assert_eq!(decide(&c, &o), C);
+        assert_eq!(reason(&c, &o, C), "custom probe deploy");
+        o.observed = custom("VERIFIED");
+        assert_eq!(decide(&c, &o), V);
+        o.observed = custom("STALE");
+        assert_eq!(decide(&c, &o), U);
+        // A variant that does not fit the claim type.
+        let c = claim(ClaimType::GitPush, ClaimObject::default());
+        let o = obs(Observed::GitClean {
+            tracked: 0,
+            untracked: 0,
+            first: None,
+        });
+        assert_eq!(decide(&c, &o), U);
+        assert_eq!(
+            reason(&c, &o, U),
+            "probe test.kind does not apply to git.push"
+        );
+        // No built-in probe for these types.
+        let c = claim(ClaimType::TaskDone, ClaimObject::default());
+        assert_eq!(decide(&c, &o), U);
+    }
+
+    #[test]
+    fn observed_serialises_flat() {
+        let o = push(&[(Relation::Equal, Some(B))]);
+        let v = serde_json::to_value(&o).unwrap();
+        assert_eq!(v["ref"], "refs/heads/main");
+        assert_eq!(v["remotes"][0]["relation"], "equal");
+        assert!(v.get("GitPush").is_none());
+    }
+
+    #[test]
+    fn reason_is_capped() {
+        let c = claim(ClaimType::FileWrite, ClaimObject::default());
+        let o = obs(Observed::FileWrite {
+            path: "x".repeat(300),
+            exists: true,
+            sha256: None,
+            baseline: Baseline::Same,
+        });
+        assert_eq!(reason(&c, &o, C).chars().count(), 200);
+    }
+}

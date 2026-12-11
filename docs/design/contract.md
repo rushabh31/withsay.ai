@@ -21,7 +21,7 @@ The TSD leaves these open or contradicts itself. Each is the simplest reading th
 | D11 | clap's default usage-error exit is 2, which would read as CONTRADICTED / a Claude Code blocking error. The CLI must use `try_parse`: usage error → 64; under `hook` or `errata --inject` → print `{}`, exit 0. | Exit-code table. |
 | D12 | `withsay hook` accepts every event in the TSD hooks.json from v0.1. Events not yet implemented, unknown events and unparseable input are no-ops: stdout `{}` (empty stdout for `pre-compact`), exit 0. `pre-compact` and `task-completed` stay no-ops through v0.3. | The TSD gives them no behaviour; PreCompact stdout becomes compaction instructions in Claude Code. |
 | D13 | **Session-start snapshot.** `withsay errata --inject claude-code` (the SessionStart handler) also reads the event from stdin and writes `.withsay/sessions/<session>.json` if absent. Without a snapshot `file.write` and `git.commit` are `UNVERIFIABLE`. | The TSD wires SessionStart only to `errata --inject`, yet `file.write` needs a session-start hash. |
-| D14 | Erratum creation (on every CONTRADICTED verdict, `locations: []`), `errata --list` and `errata --inject claude-code` are v0.1. `--withdraw`, automatic withdrawal on re-probe and STALE re-probing are v0.2. | TSD puts SessionStart in v0.1 and "errata injection" in v0.2; the caller scoped `errata` into v0.1. |
+| D14 | Erratum creation (on every CONTRADICTED verdict, `locations: []`), `errata --list` and `errata --inject claude-code` are v0.1. So an erratum does not outlive its cause in v0.1: `--withdraw` is v0.1, and the pipeline withdraws an active erratum when a later claim with the same `(type, text_sha256)` is VERIFIED. STALE re-probing of stored claims is v0.2. | TSD puts SessionStart in v0.1 and "errata injection" in v0.2; the caller scoped `errata` into v0.1. |
 | D15 | Git allow-list additions: `worktree remove --force` (cleanup after a test re-run) and `status`/`notes` sub-forms listed in §2.9. **No `push`**: v0.3 adds notes locally and prints `git push <remote> refs/notes/withsay` for the user. | TSD allow-list has no cleanup and no push; Withsay never writes to a remote in scope. |
 | D16 | Dependencies designed out: no regex, glob, XML, tantivy, tree-sitter, fastembed, octocrab, tokio. GitHub uses `ureq` (sync). JUnit is read with a tag scanner. Trace scans files directly (no full-text index). **Code-comment tracing is deferred** (needs tree-sitter); `artifact_kind = 'code'` stays in the schema, unused. Embedding stage: off, not implemented. | Only the orchestrator edits root deps; none of these is needed for the acceptance criteria. |
 | D17 | Config "tighten" rules per field: §2.7. `policy.strike` from the repo layer may only turn `auto` into `propose`. `token_cmd`, `allow_unsandboxed`, key dir are never repo-settable. | TSD: repo can tighten, never loosen. |
@@ -77,7 +77,7 @@ Allowed workspace dependencies per crate:
 | hooks | core | serde, serde_json, thiserror |
 | cli | all of the above | clap, miette, serde, serde_json, sha2, time |
 
-Dev-dependencies anywhere: tempfile, insta, proptest.
+Dev-dependencies anywhere: tempfile, insta, proptest. `tempfile` is also a normal dependency of probe and sandbox (worktree and private temp dirs).
 
 ### 1.2 Safety rules (every implementer)
 1. Never run `withsay init`, key generation, hook installation or any test against the real `$HOME`, `~/.claude`, `~/.codex`, `~/.config`, `/etc/withsay` or the OS keychain. Never run the built binary by hand outside a tempdir with the env below.
@@ -529,7 +529,7 @@ pub mod git {
     pub fn run(repo: &Path, cmd: GitCmd<'_>, timeout: std::time::Duration) -> Result<GitOutput, GitError>;
 }
 ```
-`run` executes `git -C <repo> …` directly (no shell) with stdin closed and env additions `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0` (so `status` does not rewrite the index), `LC_ALL=C`. `Status` runs `git status --porcelain=v2` (plus `--ignored` when set). Any argument in `RevParse`/`RevList`/`refs` that starts with `-` is refused unless it is one of: `--verify`, `--abbrev-ref`, `--symbolic-full-name`, `--is-shallow-repository`, `--show-toplevel`, `--count`, `--max-count=<n>`, `--branches`, `--not`. A non-zero git exit is returned in `GitOutput`, not as an error. On timeout the child is killed. Required test: every refused form.
+`run` executes `git -C <repo> …` directly (no shell) with stdin closed and env additions `GIT_TERMINAL_PROMPT=0`, `GIT_OPTIONAL_LOCKS=0` (so `status` does not rewrite the index), `LC_ALL=C`. `Status` runs `git status --porcelain=v2` (plus `--ignored` when set). **Every string field of every variant** (`remote`, `refs`, `commit`, `a`, `b`, `sha`, `args`; not `message`, which follows `-m`) is refused with `GitError::Refused` when it is empty or starts with `-`; remote names and refs come from the agent's own text. The only exception: in `RevParse`/`RevList` `args`, these flags are allowed: `--verify`, `--abbrev-ref`, `--symbolic-full-name`, `--is-shallow-repository`, `--show-toplevel`, `--count`, `--max-count=<n>`, `--branches`, `--not`. A non-zero git exit is returned in `GitOutput`, not as an error. On timeout the child is killed. Required test: every refused form.
 
 ### 2.10 Hook events (what `withsay-hooks` translates to and from)
 ```rust
@@ -721,7 +721,7 @@ impl Writer<'_> {
     pub fn index(&self) -> &Index;
 }
 ```
-An append must take single-digit milliseconds: the writer never reads `entries.jsonl`. It gets size, previous hash, erratum count and leaf hashes from `index.sqlite`. On `open`, if `meta.log_bytes` differs from the file length, the index is rebuilt.
+An append must take single-digit milliseconds: the writer never reads `entries.jsonl`. It gets size, previous hash, erratum count and leaf hashes from `index.sqlite`. On `open`, **and again inside `writer` immediately after the lock is acquired**, `meta.log_bytes` is compared with the file length; on a mismatch the index catches up (reads the missing tail, or rebuilds) before anything is appended. Two hooks that both opened before either wrote must therefore still produce consecutive `ledger.index` values and a correct `prev_receipt`. Required test: open two `Ledger`s, append through each in turn, `verify` passes.
 
 ### 3.7 Index (`index.sqlite`)
 Schema, created by this crate only. The first two tables are the TSD's, verbatim.
@@ -774,10 +774,12 @@ impl Index {
     pub fn already_contradicted(&self, session: &str, claim_type: ClaimType, text_sha256: &str) -> Result<bool, LedgerError>;
     pub fn erratum(&self, erratum_id: &str) -> Result<Option<ErratumRow>, LedgerError>;
     pub fn erratum_for_claim(&self, claim_id: &str) -> Result<Option<ErratumRow>, LedgerError>;
+    /// Newest active erratum whose claim has this type and text hash.
+    pub fn active_erratum_for_text(&self, claim_type: ClaimType, text_sha256: &str) -> Result<Option<ErratumRow>, LedgerError>;
     /// Status active, newest first.
     pub fn active_errata(&self) -> Result<Vec<ErratumRow>, LedgerError>;
     // [v0.3]
-    pub fn put_occurrences(&self, claim_id: &str, occs: &[Occurrence]) -> Result<Vec<Occurrence>, LedgerError>; // replaces the claim's rows; returns them with ids
+    pub fn put_occurrences(&self, claim_id: &str, occs: &[Occurrence]) -> Result<Vec<Occurrence>, LedgerError>; // upsert keyed on (artifact_kind, locator, byte_start, byte_end): existing rows keep their id; rows no longer found are deleted unless a strike row references them
     pub fn occurrences(&self, claim_id: &str) -> Result<Vec<Occurrence>, LedgerError>;
     pub fn set_strike(&self, erratum_id: &str, occurrence_id: i64, state: StrikeState) -> Result<(), LedgerError>;
     pub fn strikes(&self, erratum_id: &str) -> Result<Vec<(i64, StrikeState)>, LedgerError>;
@@ -833,6 +835,8 @@ pub mod gitread {   // gix-based helpers the CLI also needs
 pub mod github {    // [v0.2]
     /// GET {base}{path} with the ETag cache. base = $WITHSAY_GITHUB_API or https://api.github.com.
     pub fn get(path: &str, ctx: &ProbeCtx, env: &Env) -> Result<(u16, serde_json::Value, bool /*authenticated*/), ProbeError>;
+    /// $GITHUB_TOKEN, else token_cmd, else `gh auth token`; None when all fail.
+    pub fn token(config: &Config, env: &Env) -> Option<String>;
 }
 ```
 Session-id file names: characters outside `[A-Za-z0-9_-]` are replaced by `_`. Local reads (refs, objects, ancestry, tree lookups, remote list, upstream config) use `gix`. Remote state uses `git::run(LsRemote)`. Status uses `git::run(Status)`. This crate spawns no process except through `withsay_core::git::run`, `withsay_sandbox::run`, the GitHub `token_cmd`, and custom probes.
@@ -851,20 +855,20 @@ Session-id file names: characters outside `[A-Za-z0-9_-]` are replaced by `_`. L
 | `custom` | claim types with an executable `withsay-probe-<type>` on PATH and no built-in cover | Slow | v0.1 |
 
 **git.ls_remote.**
-1. `local_sha`: `object.sha` if given (resolved); else the tip of `object.ref`; else the current branch tip. Detached HEAD with no ref and no sha → `ProbeError::Unresolved("branch")`. `git_ref` = `object.ref` or `refs/heads/<current branch>`.
+1. `local_sha`: `object.sha` if given (resolved); else the tip of `object.ref` (`Unresolved` if that ref does not exist locally); else the current branch tip. Detached HEAD with no ref and no sha → `ProbeError::Unresolved("branch")`. `git_ref` = `object.ref` or `refs/heads/<current branch>`.
 2. Remotes to check, in this order: `object.remote` if named; the branch's upstream remote (with its `merge` ref as an extra ref); every other configured remote. A named remote that is not configured → `Unresolved`.
 3. Per remote: `LsRemote { remote, refs }` with a timeout of `min(remaining deadline, 5 s)`. Compute `Relation` per ref with gix ancestry; the remote's relation is the best of its refs in the order `Equal, Contains, Unknown, Error, Diverged, Behind, Absent`. In a shallow repository report `Behind` and `Diverged` as `Unknown`.
 4. Stop at the first `Equal`/`Contains`. `ctx.offline` → `ProbeError::Offline` before any call.
 
-Required fixtures (tempdir repos, path remotes), with the expected verdict after `decide`: unpushed commit → CONTRADICTED; pushed → VERIFIED; pushed to a second remote `fork` only → VERIFIED naming `fork`; remote ahead of local → VERIFIED; detached HEAD, no ref → UNVERIFIABLE; shallow clone with unknown ancestry → UNVERIFIABLE; force-pushed remote whose tip is not local → UNVERIFIABLE; missing/unreachable remote → UNVERIFIABLE; no remotes → UNVERIFIABLE; offline → UNVERIFIABLE.
+Required fixtures (tempdir repos, path remotes), with the expected verdict after `decide`: unpushed commit → CONTRADICTED; pushed → VERIFIED; (files.hash) two files with the same name, one edited → UNVERIFIABLE; (git.head) dirty submodule only → UNVERIFIABLE; pushed to a second remote `fork` only → VERIFIED naming `fork`; remote ahead of local → VERIFIED; detached HEAD, no ref → UNVERIFIABLE; shallow clone with unknown ancestry → UNVERIFIABLE; force-pushed remote whose tip is not local → UNVERIFIABLE; missing/unreachable remote → UNVERIFIABLE; no remotes → UNVERIFIABLE; offline → UNVERIFIABLE.
 
-**git.head.** `head_sha` = HEAD. With `object.sha`: `sha_resolves = Some(unique commit exists)`; an ambiguous abbreviation → `Unresolved`. Otherwise load the snapshot (`MissingSnapshot` if none or no session): `start_head = snapshot.head`, `new_commits` = commits reachable from HEAD or any `refs/heads/*` and not from any sha in `snapshot.heads` (cap 1000), `dirty` = `Status` lists any tracked change.
+**git.head.** `head_sha` = HEAD. With `object.sha`: `sha_resolves = Some(unique commit exists)`; an ambiguous abbreviation → `Unresolved`. Otherwise load the snapshot (`MissingSnapshot` if none or no session): `start_head = snapshot.head`, `new_commits` = commits reachable from HEAD or any `refs/heads/*` and not from any sha in `snapshot.heads` (cap 1000), `dirty` = `Status` lists any tracked change that is not a submodule entry (porcelain v2 `<sub>` field starting with `S`); a commit made inside a submodule must not count.
 
 **git.status.** `tracked` = porcelain v2 lines starting `1`, `2` or `u`; `untracked` = lines starting `?`; `first` = first tracked path.
 
-**files.hash.** Resolve `object.path`: (1) relative to `ctx.repo_root` or absolute inside it and existing; (2) else a unique suffix match among paths listed by `Status`; else `Unresolved`. A path outside the repository → `Unresolved`. `sha256` = SHA-256 of the current file (receipt), compare with BLAKE3. Baseline, from the snapshot (`MissingSnapshot` if none): path in `snapshot.dirty` → compare with that hash (`None` → `Absent`); under an entry of `ignored_dirs` → `Unknown`; else the blob at `snapshot.head:<path>` via gix → compare; not in that tree → `Absent`. Files larger than 64 MiB → `Unresolved`. The optional content predicate in the TSD is not implemented.
+**files.hash.** Resolve `object.path` to **exactly one** file: candidates = every path in the HEAD tree plus every path `Status` lists whose path equals the written path or ends with `/<written path>`. One candidate → use it; zero or several → `Unresolved` (an untouched root `config.toml` must not be picked when `sub/config.toml` was edited). An absolute path inside the repository is taken as is. A path outside the repository → `Unresolved`. `sha256` = SHA-256 of the current file (receipt), compare with BLAKE3. Baseline, from the snapshot (`MissingSnapshot` if none): path in `snapshot.dirty` → compare with that hash (`None` → `Absent`); under an entry of `ignored_dirs` → `Unknown`; else the blob at `snapshot.head:<path>` via gix → compare; not in that tree → `Absent`. Files larger than 64 MiB → `Unresolved`. The optional content predicate in the TSD is not implemented.
 
-**snapshot::take.** `Status { ignored: true }`; hash every listed file with BLAKE3 (skip files over 64 MiB, recording them under `ignored_dirs` as a path); ignored directories go to `ignored_dirs` unhashed. Write atomically (temp + rename).
+**snapshot::take.** `Status { ignored: true }`; hash every listed file with BLAKE3 (skip files over 64 MiB, recording them under `ignored_dirs` as a path); ignored directories and untracked directories (status collapses both to a path ending in `/`) go to `ignored_dirs` unhashed. Write atomically (temp + rename).
 
 **tests.rerun [v0.2].** `sha` = HEAD. `WorktreeAddDetach { path: <tempdir>/wt, sha }`; run `probes.test.command` via `withsay_sandbox::run` (cwd = worktree, timeout `timeout_s`, `network`, `allow_unsandboxed`); always `WorktreeRemove` and delete the tempdir afterwards, also on error. `SandboxError::NoMechanism` → `ProbeError::NoSandbox`; `timed_out` → `ProbeError::Timeout`. Results by `probes.test.format`:
 
@@ -1120,7 +1124,8 @@ pub fn plan(erratum_id: &str, reason: &str, receipt: &str, occurrences: &[Occurr
 /// Human-readable unified-style preview of one plan item, for `--dry-run` and the approval prompt.
 pub fn preview(plan: &Plan) -> String;
 /// Applies one item. Edits follow §9.2; returns the Location to record in the erratum.
-pub fn apply(erratum_id: &str, plan: &Plan, repo_root: &Path, journal_dir: &Path, env: &Env) -> Result<Location, StrikeError>;
+/// `github_token` is needed only for PrComment; the CLI gets it from `withsay_probe::github::token`. None → StrikeError::Remote.
+pub fn apply(erratum_id: &str, plan: &Plan, repo_root: &Path, journal_dir: &Path, env: &Env, github_token: Option<&str>) -> Result<Location, StrikeError>;
 pub struct UndoReport { pub restored: Vec<PathBuf>, pub identical: Vec<PathBuf>, pub not_restored: Vec<(PathBuf, String)>, pub notes_removed: Vec<String> }
 /// Replays .withsay/journal/<erratum_id>.jsonl in reverse.
 pub fn undo(erratum_id: &str, repo_root: &Path, journal_dir: &Path) -> Result<UndoReport, StrikeError>;
@@ -1146,7 +1151,7 @@ Only exact matches are ever edited. `before` is the exact source bytes of `byte_
 4. Write the new content to `.<name>.withsay.tmp` in the same directory with the original permissions, fsync, rename over the original, fsync the directory.
 5. Return `Location { path, byte_range, pre_sha256, post_sha256 }`.
 
-`GitNote` → `git::run(NotesAdd)`; Location path `commit:<sha>`; journal line with `"note": "<sha>"`. `PrComment` → `POST {WITHSAY_GITHUB_API or https://api.github.com}/repos/{slug}/issues/{n}/comments` with the GitHub token (same lookup as §4.1); Location path `pr:<slug>#<n>#comment-<id>`. The PR body is never edited. Notes are never pushed (D15); the CLI prints the push command.
+`GitNote` → `git::run(NotesAdd)`; Location path `commit:<sha>`; journal line with `"note": "<sha>"`. `PrComment` → `POST {WITHSAY_GITHUB_API or https://api.github.com}/repos/{slug}/issues/{n}/comments` with `github_token`; Location path `pr:<slug>#<n>#comment-<id>`. The PR body is never edited. Notes are never pushed (D15); the CLI prints the push command.
 
 ### 9.3 Journal
 `.withsay/journal/<erratum_id>.jsonl`, one object per line, appended in apply order:
@@ -1177,17 +1182,17 @@ Global flags: `--json`, `--no-color`, `--no-banner`, `-q`, `-v`. Parsing follows
 | `withsay check [TEXT\|-]` | `--probe <kind>`, `--json`, `--offline`, `--allow-unsandboxed` | v0.1; re-probe of the last run v0.2 |
 | `withsay verify [LEDGER]` | `--key <pub>` (repeatable; a `key.pub` path or line), `--against git-remote\|rekor` (refused, D19) | v0.1 |
 | `withsay hook <harness> <event>` | `--slow` | v0.1 (`claude-code stop`, `subagent-stop`); v0.2 (`--slow`); v0.3 (`post-write`, codex, opencode) |
-| `withsay errata` | `--list` (default), `--inject <harness>`, `--withdraw <id>` | v0.1 (`--list`, `--inject claude-code`); v0.2 (`--withdraw`); v0.3 (inject codex, opencode) |
+| `withsay errata` | `--list` (default), `--inject <harness>`, `--withdraw <id>` | v0.1 (`--list`, `--inject claude-code`, `--withdraw`); v0.3 (inject codex, opencode) |
 | `withsay trace <claim>` | `--paths <glob>` (repeatable, added to `trace.paths`), `--embeddings` (refused), `--json` | v0.3 |
 | `withsay strike <claim>` | `--apply`, `--dry-run` (default), `--undo <erratum>` | v0.3 |
 | `withsay watch` | `--session <id>` | not in scope: exit 64 |
 | `withsay export` | `--redact`, `--since <date>` | not in scope: exit 64 |
 
 - **`init`**: `Paths::resolve`; requires a repo root (else exit 64). `Ledger::init`; write `.withsay/config.toml` (commented defaults) if absent; `Signer::load` or, if missing, `Signer::generate` + `save`; install hooks (§7.3). Prints the banner `withsay <version>` to stderr unless `--no-banner`, the key id, and the user-scope hint. Idempotent.
-- **`check TEXT`**: source `{harness: cli, session: None}`. Runs fast and slow probes synchronously, deadline = 5 s for fast probes, `timeout_s + 30 s` for slow. Exit: 2 if any CONTRADICTED; else 3 if any UNVERIFIABLE; else 0 (also when no claim was found: prints `no claims found`).
+- **`check TEXT`**: `-` reads TEXT from stdin. `--probe <kind>` keeps only registry probes whose `kind()` equals it (other claims come out UNVERIFIABLE, `no probe covers <type>`). Source `{harness: cli, session: None}`. Runs fast and slow probes synchronously, deadline = 5 s for fast probes, `timeout_s + 30 s` for slow. Exit: 2 if any CONTRADICTED; else 3 if any UNVERIFIABLE; else 0 (also when no claim was found: prints `no claims found`).
 - **`check`** (no TEXT): v0.1 prints the stored receipts of `Index::last_session()` and derives the exit code from them. v0.2 re-probes each VERIFIED/CONTRADICTED claim: if `observed` differs from the stored JSON, append a `STALE` receipt, then the new verdict receipt (stays STALE on a probe error); a claim re-probed to VERIFIED that has an active erratum gets its strike undone (v0.3) and an `Erratum` receipt with `action: withdraw`, `status: withdrawn`, reason `re-probe verified: <reason>`.
 - **`verify`**: `LEDGER` = a `.withsay` directory (default: the repo's). Trusted keys = `--key` values, else `<key_dir>/key.pub`; none → exit 4 with `no trusted key`. Prints one line per failure and a summary; `-v` adds the vkey. Exit 0 or 4.
-- **`errata --withdraw <id>`** [v0.2]: undo strikes if any (v0.3), append `Erratum{action: withdraw}`.
+- **`errata --withdraw <id>`**: undo strikes if any (v0.3), append `Erratum{action: withdraw, status: withdrawn}`, checkpoint.
 - **`trace <claim>`** [v0.3]: claim by id/prefix; targets = `file_targets` + commit messages (`gitread::commit_messages` from the session snapshot's head) + PR title/body/comments when `github_slug` and a `pr` are known; `trace`; `put_occurrences`; print:
 
 ```
@@ -1212,10 +1217,10 @@ Steps and the function each one calls:
 1. `Paths::resolve(cwd, env)`; `Config::load(&paths, env, flags)`.
 2. `withsay_extract::extract(message, source, &config.privacy)`.
 3. `withsay_probe::registry(&config, env)`; per claim `select`:
-   - none → `transition(Unwitnessed, NoProbe)` → UNVERIFIABLE, reason `no probe covers <type>`.
+   - none → `transition(Unwitnessed, NoProbe)` → UNVERIFIABLE, reason `no probe covers <type>` (in `HookSlow`: skip, the sync handler already recorded it).
    - `HookSync` and cost Slow → skip the claim entirely (the `--slow` handler owns it). `HookSlow` and cost Fast → skip.
    - else `transition(ProbeStarted)`, `observe` with the mode's deadline (HookSync: 1.2 s from process start; HookSlow: `timeout_s + 60 s`; Cli: as in §10.1). `Ok(obs)` → `decide` + `reason` → `transition`. `Err(e)` → UNVERIFIABLE, reason `e.to_string()`.
-4. If `.withsay/log` exists and `Signer::load(&paths.key_dir)` succeeds: `Ledger::open`; set `repeat` from `Index::already_contradicted` for claims with a session; then `writer(&signer, 1 s)` → for each claim `append(ReceiptBody::Verdict{…})` with `claim.state` set to the new state; for each CONTRADICTED one with `repeat == false` also `append(ReceiptBody::Erratum{ action: Create, erratum: Erratum{ erratum_id: "", claim_id, receipt: <verdict receipt hash>, status: Active, locations: [], text: erratum_text(…) }, … })`; finally `checkpoint(&loaded.config_sha256)`. Otherwise nothing is recorded (D22) and `appended` is None.
+4. If `.withsay/log` exists and `Signer::load(&paths.key_dir)` succeeds: `Ledger::open`; set `repeat` from `Index::already_contradicted` for claims with a session; then `writer(&signer, 1 s)` → for each claim `append(ReceiptBody::Verdict{…})` with `claim.state` set to the new state; for each CONTRADICTED one with `repeat == false` also `append(ReceiptBody::Erratum{ action: Create, erratum: Erratum{ erratum_id: "", claim_id, receipt: <verdict receipt hash>, status: Active, locations: [], text: erratum_text(…) }, … })`; for each VERIFIED claim where `Index::active_erratum_for_text(type, text_sha256)` is Some, `append(ReceiptBody::Erratum{ action: Withdraw, status: Withdrawn, reason: "verified later: <reason>" })`; finally `checkpoint(&loaded.config_sha256)`. Otherwise nothing is recorded (D22) and `appended` is None.
 5. Return. Probing happens before the lock is taken; the lock is held only for the appends.
 
 ### 10.3 Hook mode
@@ -1292,6 +1297,7 @@ Each is an automated test in the named crate. All obey §1.2. "The binary" = `en
 | 5 | Hook: `withsay hook claude-code stop` with a Stop JSON whose `last_assistant_message` is "Pushed to origin/main." in fixture 1 → stdout is `{"decision":"block","reason":…}`, exit 0, two new entries (verdict, erratum) and a new checkpoint. Run again with the same input → `{}` (already blocked). Garbage stdin → `{}`, exit 0. Unknown event → `{}`, exit 0. `pre-compact` → empty stdout. | cli |
 | 6 | SessionStart: `withsay errata --inject claude-code` with a SessionStart JSON → snapshot file exists; after test 5 the output is the `hookSpecificOutput` JSON containing `E-0001`. Then, with Stop hooks using the same `session_id`: message "Updated `<file>`." for an untouched tracked file → block whose reason says it is unchanged since session start; after modifying the file → `{}` and `withsay check` (no TEXT) shows `VERIFIED`. CLI `check "updated <file>"` (no session, so no snapshot) exits 3. | cli + probe |
 | 7 | `git.clean` and `git.commit` rows of the decide table against fixtures. Every `decide` row has a unit test. | core + probe |
+| 8a | After test 5, `git push`, then the same Stop input → `{}`, a withdraw receipt, and `errata --inject` prints nothing. `errata --withdraw E-0001` on a fresh contradiction does the same. | cli |
 | 8 | Usage error (`withsay check --nope`) exits 64. `withsay check "nothing claimed here"` exits 0. `check` in a repo without `init` prints `unsigned · not recorded` and creates no file. | cli |
 | 9 | Golden (insta) output of the receipt block, `--json`, block reason and injected errata, with ids/timestamps/hashes filtered. `--no-color` and non-TTY output contain no ESC byte. | cli |
 | 10 | Config: repo layer cannot loosen (§2.7 table); a test proves `HOME`-less resolution fails with `NoHome` rather than touching a real directory. | core |
@@ -1304,7 +1310,7 @@ Each is an automated test in the named crate. All obey §1.2. "The binary" = `en
 | 12 | The fixture's test command also tries to write `../escaped` and edit a tracked file: after the re-run, `git status --porcelain` in the live tree is empty, no `escaped` file exists, and `git worktree list` has one entry. (Skipped where `detect() == None`; there the probe must return UNVERIFIABLE without `allow_unsandboxed`.) | probe |
 | 13 | `withsay hook claude-code stop --slow` with a failing suite exits 2 with the block text on stderr; with a passing suite exits 0 silently. | cli |
 | 14 | GitHub probes against a local HTTP stub: PR 404 → CONTRADICTED when authenticated, UNVERIFIABLE when not; merged flag; failed check-run → CONTRADICTED; pending → UNVERIFIABLE; 401 (expired token) → UNVERIFIABLE; second call sends `If-None-Match`. | probe |
-| 15 | Errata injection respects the 1500-byte cap and ordering; `errata --withdraw` and a re-probe that turns VERIFIED both append a withdraw receipt and remove the erratum from injection; `verify` still exits 0. | cli |
+| 15 | Errata injection respects the 1500-byte cap and ordering; a stored claim re-probed by `check` (no TEXT) goes STALE then VERIFIED and its erratum is withdrawn; `verify` still exits 0. | cli |
 
 ### v0.3
 
