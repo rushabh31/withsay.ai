@@ -39,7 +39,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 # tests, as CI runs them (the latency test runs alone, see below)
 cargo nextest run --workspace --no-fail-fast -E 'not test(=serve_p95)'
-cargo nextest run -p withsay-cli --test serve_p95 --no-capture --retries 2
+sync && cargo nextest run -p withsay-cli --test serve_p95 --no-capture   # sync: flush build writes first
 cargo test --doc --workspace
 
 # without nextest
