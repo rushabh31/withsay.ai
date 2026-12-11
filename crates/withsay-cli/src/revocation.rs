@@ -584,6 +584,58 @@ impl Engine {
     }
 }
 
+/// A JSON value read so that a key that appears twice in one object is an error: `Value` keeps
+/// only the last, which would let a second `items` hide the first from the scan.
+struct Unique(Value);
+
+impl<'de> Deserialize<'de> for Unique {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, MapAccess, SeqAccess, Visitor};
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = Value;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON value")
+            }
+            fn visit_bool<E: Error>(self, v: bool) -> Result<Value, E> {
+                Ok(v.into())
+            }
+            fn visit_i64<E: Error>(self, v: i64) -> Result<Value, E> {
+                Ok(v.into())
+            }
+            fn visit_u64<E: Error>(self, v: u64) -> Result<Value, E> {
+                Ok(v.into())
+            }
+            fn visit_f64<E: Error>(self, v: f64) -> Result<Value, E> {
+                Ok(v.into())
+            }
+            fn visit_str<E: Error>(self, v: &str) -> Result<Value, E> {
+                Ok(v.into())
+            }
+            fn visit_unit<E: Error>(self) -> Result<Value, E> {
+                Ok(Value::Null)
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Value, A::Error> {
+                let mut v = Vec::new();
+                while let Some(Unique(x)) = a.next_element()? {
+                    v.push(x);
+                }
+                Ok(Value::Array(v))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Value, A::Error> {
+                let mut m = serde_json::Map::new();
+                while let Some((k, Unique(x))) = a.next_entry::<String, Unique>()? {
+                    if m.insert(k.clone(), x).is_some() {
+                        return Err(A::Error::custom(format!("duplicate key `{k}`")));
+                    }
+                }
+                Ok(Value::Object(m))
+            }
+        }
+        d.deserialize_any(V).map(Unique)
+    }
+}
+
 /// `withsay revocation-check --request <PATH or ->`: runs the op in-process (as `withsay mcp` does).
 pub(crate) fn run(ctx: &Ctx, request: &str) -> Out {
     let mut raw = String::new();
@@ -592,7 +644,7 @@ pub(crate) fn run(ctx: &Ctx, request: &str) -> Out {
         path => std::fs::read_to_string(ctx.cwd.join(path)).map(|s| raw = s),
     }
     .map_err(|e| cmd::usage(format!("--request {request}: {e}")))?;
-    let mut p: Value = serde_json::from_str(&raw)
+    let Unique(mut p) = serde_json::from_str(&raw)
         .map_err(|e| cmd::usage(format!("--request {request}: not JSON: {e}")))?;
     let Some(top) = p.as_object_mut() else {
         return Err(cmd::usage("--request: expected a JSON object"));

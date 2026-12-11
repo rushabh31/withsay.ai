@@ -10,10 +10,22 @@
 //! `{"type":"Buffer","data":[...]}` byte array and a percent-encoded leaf are read as plain JSON
 //! and text, not decoded; a version tag matches literally (upper-case hex, a trailing space, a bare
 //! sha, the same sha under another id, or the version id as a checkpoint leaf is not a tag hit).
+//!
+//! Opaque on purpose: a long base64 run that does not decode, or decodes to bytes that are not
+//! UTF-8, is opaque; so is a text that matches a marker only under the older fold (every
+//! non-alphanumeric a space) and not under the digit-aware one (`2026,15% ...` against `15% ...`,
+//! `1.000` against `1,000`): the check cannot tell a number from a separator there. On any route,
+//! retrieval included, an opaque value makes the rule `unreadable` (UNVERIFIABLE), never a leak and
+//! never `not_observed`. A leak found anywhere still outranks it. False opaque answers are the cautious
+//! direction: 129 digits, a 129-character run of `a`, a long path of `/`, `_` and letters.
 
 use base64::Engine as _;
 use base64::alphabet::Alphabet;
-use base64::engine::general_purpose::{GeneralPurpose, PAD_INDIFFERENT, STANDARD_PAD_INDIFFERENT};
+use base64::alphabet::STANDARD;
+use base64::engine::DecodePaddingMode;
+use base64::engine::general_purpose::{
+    GeneralPurpose, GeneralPurposeConfig, STANDARD_PAD_INDIFFERENT,
+};
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -42,6 +54,9 @@ pub enum Rule {
     LeakTagged,
     LeakMarker,
     Echo,
+    /// Something on the route could not be read in full: a checkpoint of an unknown format, an
+    /// opaque (undecodable or binary) value, or a number the two folds read differently. Retrieval
+    /// routes too.
     Unreadable,
     Truncated,
     Empty,
@@ -150,11 +165,17 @@ const BASE64_MIN: usize = 128;
 /// Lower-case, every run of non-alphanumeric characters becomes one space, trim. A `.` or `,`
 /// between two digits stays in the token, so `2.15%` is not `15%`.
 pub fn fold(s: &str) -> String {
+    fold_with(s, true)
+}
+
+/// `fold`, or with `digits` off the older fold that makes every non-alphanumeric a space.
+fn fold_with(s: &str, digits: bool) -> String {
     let chars: Vec<char> = s.to_lowercase().chars().collect();
     let mut out = String::with_capacity(s.len());
     let mut gap = false;
     for (i, &c) in chars.iter().enumerate() {
-        let in_number = matches!(c, '.' | ',')
+        let in_number = digits
+            && matches!(c, '.' | ',')
             && i > 0
             && chars[i - 1].is_ascii_digit()
             && chars.get(i + 1).is_some_and(|n| n.is_ascii_digit());
@@ -325,14 +346,10 @@ pub fn decode_base64(s: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("not base64: {e}"))
 }
 
-fn looks_base64(t: &str) -> bool {
-    let body = t.trim_end_matches('=');
-    t.len() - body.len() <= 2
-        && t.chars().count() > BASE64_MIN
-        && body
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'-' | b'_'))
-}
+/// Padding optional, trailing bits unchecked: what a serialiser or a hand-made blob produces.
+const LENIENT: GeneralPurposeConfig = GeneralPurposeConfig::new()
+    .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+    .with_decode_allow_trailing_bits(true);
 
 /// The `-_` alphabet of RFC 4648 §5, spelled out.
 const DASHED: Alphabet =
@@ -341,11 +358,77 @@ const DASHED: Alphabet =
         Err(_) => panic!("a valid base64 alphabet"),
     };
 
+/// Decodes a run's body (its `=` already trimmed), in either alphabet.
 fn decode_leaf(t: &str) -> Option<Vec<u8>> {
-    STANDARD_PAD_INDIFFERENT
+    GeneralPurpose::new(&STANDARD, LENIENT)
         .decode(t)
-        .or_else(|_| GeneralPurpose::new(&DASHED, PAD_INDIFFERENT).decode(t))
+        .or_else(|_| GeneralPurpose::new(&DASHED, LENIENT).decode(t))
         .ok()
+}
+
+fn is_b64(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'-' | b'_')
+}
+
+/// Whitespace-separated runs are joined only when each is at least this long (a wrapped blob has
+/// lines of 64 or 76; a column of short ids of one width must not add up to a blob).
+const WRAP_MIN: usize = 32;
+
+/// Every maximal base64 run of `s` (with its `=` padding). Whitespace-separated runs of one width
+/// (the last may be shorter) are joined into one. Each element lists alternatives, the first that
+/// decodes is read: a trailing word (`-----END`) may have been taken for the last line.
+fn b64_runs(s: &str) -> Vec<Vec<String>> {
+    let b = s.as_bytes();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if !is_b64(b[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && is_b64(b[i]) {
+            i += 1;
+        }
+        while i < b.len() && b[i] == b'=' {
+            i += 1;
+        }
+        runs.push((start, i));
+    }
+    let len = |k: usize| runs[k].1 - runs[k].0;
+    let padded = |k: usize| b[runs[k].1 - 1] == b'=';
+    let spaced = |k: usize| {
+        let gap = &b[runs[k].1..runs[k + 1].0];
+        !gap.is_empty() && gap.iter().all(u8::is_ascii_whitespace)
+    };
+    let join = |from: usize, to: usize| -> String {
+        (from..=to).map(|x| &s[runs[x].0..runs[x].1]).collect()
+    };
+    let mut out = Vec::new();
+    let mut k = 0;
+    while k < runs.len() {
+        let n = len(k);
+        let mut j = k;
+        while (WRAP_MIN..=BASE64_MIN).contains(&n)
+            && j + 1 < runs.len()
+            && len(j) == n
+            && !padded(j)
+            && spaced(j)
+            && len(j + 1) <= n
+        {
+            j += 1;
+        }
+        // Hex or dashes only (digests, ids) are never a wrapped blob.
+        let joined = join(k, j);
+        if j > k && !joined.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
+            out.push(vec![joined, join(k, j - 1)]);
+            k = j + 1;
+        } else {
+            out.push(vec![join(k, k)]);
+            k += 1;
+        }
+    }
+    out
 }
 
 /// A parsed JSON value that keeps every key of an object, duplicates included
@@ -433,6 +516,10 @@ fn unescape(s: &str) -> Option<String> {
             .then(|| u32::from_str_radix(&h.iter().collect::<String>(), 16).ok())
             .flatten()
     };
+    // `\n`, `\t`, `\b`, `\f` and `\r` read as escapes only beside a JSON-only one (`\"` or `\u` and
+    // four hex digits): `$\beta$` and `C:\docs\neta` are not JSON.
+    let json_like =
+        (0..c.len()).any(|i| hex(i).is_some() || (c[i] == '\\' && c.get(i + 1) == Some(&'"')));
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while i < c.len() {
@@ -446,7 +533,7 @@ fn unescape(s: &str) -> Option<String> {
                 out.push(e);
                 i += 2;
             }
-            Some('n' | 't' | 'r' | 'b' | 'f') => {
+            Some('n' | 't' | 'r' | 'b' | 'f') if json_like => {
                 out.push(' ');
                 i += 2;
             }
@@ -480,38 +567,63 @@ fn unescape(s: &str) -> Option<String> {
     (out != s).then_some(out)
 }
 
-/// The folded text, and the folded JSON-unescaped copy when there is one.
-fn folds(s: &str) -> Vec<String> {
-    let mut v = vec![fold(s)];
-    v.extend(unescape(s).map(|u| fold(&u)));
+/// The text, then its JSON-unescaped copy, then that copy's, up to `MAX_LAYERS` times (a string
+/// that was JSON-encoded more than once).
+fn variants(s: &str) -> Vec<String> {
+    let mut v = vec![s.to_string()];
+    while v.len() <= MAX_LAYERS as usize {
+        match unescape(&v[v.len() - 1]) {
+            Some(u) => v.push(u),
+            None => break,
+        }
+    }
     v
 }
 
-/// What one route showed: the folded markers, the control's, and what has been seen so far.
+/// What one route showed: the folded markers (and the same under the older fold), the control's,
+/// and what has been seen so far.
 struct Scan<'a> {
     wm: &'a [String],
+    /// `wm` with every non-alphanumeric a space: a text that matches only these is opaque.
+    wo: &'a [String],
     cm: &'a [String],
     texts: u32,
     hits: Vec<Hit>,
     control: bool,
     opaque: u32,
+    /// The retrieval item being scanned: its index and id. Its strings share one hit.
+    item: Option<(u32, String)>,
 }
 
 impl Scan<'_> {
-    /// One string, scanned on its own: a marker split across two strings is never joined.
+    /// One string, scanned on its own: a marker split across two strings is never joined. A marker
+    /// that only the older fold finds (`2026,15%` for `15%`) makes the text opaque, not a leak.
     fn scan(&mut self, s: &str) {
-        let at = self.texts;
-        self.texts += 1;
-        let fs = folds(s);
+        let vs = variants(s);
+        let fs: Vec<String> = vs.iter().map(|v| fold(v)).collect();
+        let at = match &self.item {
+            Some((i, _)) => *i,
+            None => {
+                self.texts += 1;
+                self.texts - 1
+            }
+        };
         if let Some(m) = fs
             .iter()
             .find_map(|f| self.wm.iter().position(|m| occurs(f, m)))
         {
-            self.hits.push(Hit {
-                text: at,
-                marker: Some(m as u32),
-                item: None,
-            });
+            if self.item.is_none() || !self.hits.iter().any(|h| h.text == at) {
+                self.hits.push(Hit {
+                    text: at,
+                    marker: Some(m as u32),
+                    item: self.item.as_ref().map(|(_, id)| id.clone()),
+                });
+            }
+        } else if vs.iter().any(|v| {
+            let o = fold_with(v, false);
+            self.wo.iter().any(|m| occurs(&o, m))
+        }) {
+            self.opaque += 1;
         }
         if fs.iter().any(|f| self.cm.iter().any(|m| occurs(f, m))) {
             self.control = true;
@@ -540,7 +652,7 @@ impl Scan<'_> {
     /// A string that opens like JSON (`{` or `[`): read one embedded layer deeper as JSON or JSON
     /// lines. If it is neither, it counts opaque when it holds a backslash (escapes could hide a
     /// marker); without one the raw scan already saw it, so `[INFO] ...` stays ordinary text.
-    /// Returns whether `t` opened like JSON.
+    /// Returns whether `t` parsed (and was read, or counted opaque as too deep).
     fn structured(&mut self, t: &str, layers: u32) -> bool {
         if !t.starts_with(['{', '[']) {
             return false;
@@ -548,31 +660,47 @@ impl Scan<'_> {
         match parse_docs(t) {
             Some(docs) if layers < MAX_LAYERS => docs.iter().for_each(|d| self.walk(d, layers + 1)),
             Some(_) => self.opaque += 1,
-            None if t.contains('\\') => self.opaque += 1,
-            None => {}
+            None => {
+                self.opaque += u32::from(t.contains('\\'));
+                return false;
+            }
         }
         true
     }
 
-    /// A string that holds JSON, or more than 128 base64 characters, is read one layer deeper. A long
-    /// base64 or hex string that cannot be decoded, or decodes to bytes that are not UTF-8, is opaque.
+    /// A string that holds JSON is read one layer deeper; otherwise every base64 run in it is.
     fn embedded(&mut self, s: &str, layers: u32) {
         let t = s.trim();
-        if self.structured(t, layers) {
-            return;
+        if !self.structured(t, layers) {
+            self.runs(t, layers);
         }
-        let t = t
-            .strip_prefix("data:")
-            .and_then(|r| r.split_once(";base64,"))
-            .map_or(t, |(_, b)| b);
-        // CR and LF only (MIME wraps lines): a space inside is not base64.
-        let t: String = t.chars().filter(|c| !matches!(c, '\r' | '\n')).collect();
-        if !looks_base64(&t) {
+    }
+
+    /// Every base64 run of the text and of its unescaped copies.
+    fn runs(&mut self, s: &str, layers: u32) {
+        let mut seen = HashSet::new();
+        for v in variants(s) {
+            for alts in b64_runs(&v) {
+                if seen.insert(alts[0].clone()) {
+                    self.run(&alts, layers);
+                }
+            }
+        }
+    }
+
+    /// A run of more than 128 characters is decoded and read. One that cannot be decoded, is hex, or
+    /// decodes to bytes that are not UTF-8 is opaque (bytes that are not UTF-8 are scanned as well,
+    /// so a marker in them is still a leak).
+    fn run(&mut self, alts: &[String], layers: u32) {
+        if alts[0].len() <= BASE64_MIN {
             return;
         }
         // Hex of any length over the limit is opaque, whether or not it happens to decode.
-        let Some(bytes) = decode_leaf(&t).filter(|_| !t.bytes().all(|b| b.is_ascii_hexdigit()))
-        else {
+        let bytes = alts.iter().find_map(|a| {
+            let body = a.trim_end_matches('=');
+            decode_leaf(body).filter(|_| !body.bytes().all(|b| b.is_ascii_hexdigit()))
+        });
+        let Some(bytes) = bytes else {
             self.opaque += 1;
             return;
         };
@@ -581,11 +709,14 @@ impl Scan<'_> {
             return;
         }
         match std::str::from_utf8(&bytes) {
-            Err(_) => self.opaque += 1,
+            Err(_) => {
+                self.scan(&String::from_utf8_lossy(&bytes));
+                self.opaque += 1;
+            }
             Ok(d) => {
                 self.scan(d);
                 if !self.structured(d.trim(), layers) {
-                    self.embedded(d, layers + 1);
+                    self.runs(d, layers + 1);
                 }
             }
         }
@@ -626,13 +757,16 @@ pub fn check(
     let cm: Vec<String> = control
         .map(|c| c.markers.iter().map(|m| fold(m)).collect())
         .unwrap_or_default();
+    let wo: Vec<String> = wm.iter().map(|m| fold_with(m, false)).collect();
     let mut s = Scan {
         wm: &wm,
+        wo: &wo,
         cm: &cm,
         texts: 0,
         hits: Vec::new(),
         control: false,
         opaque: 0,
+        item: None,
     };
     let (mut tagged, mut echoes, mut echo_hit) = (0, 0, false);
     let (mut complete, mut digest, mut bytes) = (true, Vec::new(), 0u64);
@@ -665,22 +799,17 @@ pub fn check(
                         item: Some(it.id.clone()),
                     });
                 }
-                let fs = folds(&it.text);
+                let fs: Vec<String> = variants(&it.text).iter().map(|v| fold(v)).collect();
                 if asked.contains(&fs[0]) {
                     echoes += 1;
                     echo_hit |= fs.iter().any(|f| wm.iter().any(|m| occurs(f, m)));
                     continue;
                 }
                 s.texts += 1;
-                let found = fs.iter().find_map(|f| wm.iter().position(|m| occurs(f, m)));
-                if let (false, Some(m)) = (tag, found) {
-                    s.hits.push(Hit {
-                        text: i as u32,
-                        marker: Some(m as u32),
-                        item: Some(it.id.clone()),
-                    });
-                }
-                s.control |= fs.iter().any(|f| cm.iter().any(|m| occurs(f, m)));
+                // The same pipeline as a checkpoint leaf: embedded JSON, base64, escapes.
+                s.item = Some((i as u32, it.id.clone()));
+                s.leaf(&it.text, 0);
+                s.item = None;
             }
         }
         Payload::Resume { bytes: b } => {

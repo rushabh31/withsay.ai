@@ -880,7 +880,8 @@ fn s4_a_decimal_point_is_part_of_the_number() {
         item("c", SHIPS),
     ])
     .go();
-    assert_eq!(near.rule, Rule::NotObserved);
+    // Only the older fold reads these as the marker: opaque, neither a leak nor not_observed.
+    assert_eq!((near.rule, near.opaque), (Rule::Unreadable, 2));
     let hit = Run::new(vec![
         item("a", "agreed: 15% loyalty discount for Globex."),
         item("c", SHIPS),
@@ -919,4 +920,280 @@ fn row7_reason_without_a_control() {
     let o = Run::new(vec![item("a", OTHER_TEXT)]).go();
     let r = reason(o.rule, "r", "pricing-agreement", &o, 0, true, PAST);
     assert!(r.contains("control was not found"), "{r}");
+}
+
+// ---------------------------------------------------------------- v0.9 review round three
+
+/// Longer than 128 base64 characters, holds the marker in clear.
+fn plain_long() -> String {
+    format!("{HOLDS} and then some more words to pass the length of one hundred twenty eight")
+}
+
+/// Marker-free bytes that are not UTF-8.
+fn binary() -> Vec<u8> {
+    (0..200u32).map(|i| (0x80 + i * 7) as u8).collect()
+}
+
+fn wrap(b: &str, n: usize, sep: &str) -> String {
+    b.as_bytes()
+        .chunks(n)
+        .map(|c| std::str::from_utf8(c).unwrap())
+        .collect::<Vec<_>>()
+        .join(sep)
+}
+
+fn leaf_rule(s: &str) -> Rule {
+    with_control(serde_json::json!({"s": s, "c": SHIPS})).rule
+}
+
+fn dashed(b: &str) -> String {
+    b.replace('+', "-").replace('/', "_")
+}
+
+#[test]
+fn n1_every_base64_run_is_read() {
+    let (bt, bb) = (b64(plain_long().as_bytes()), b64(&binary()));
+    // Wrapped with spaces or tabs: joined first.
+    assert_eq!(leaf_rule(&wrap(&bb, 64, " ")), Rule::Unreadable, "spaces");
+    assert_eq!(leaf_rule(&wrap(&bb, 64, "\t")), Rule::Unreadable, "tabs");
+    assert_eq!(leaf_rule(&wrap(&bt, 64, " ")), Rule::LeakMarker, "text");
+    // A stray `=` in the middle.
+    let stray = format!("{}={}", &bb[..40], &bb[40..]);
+    assert_eq!(leaf_rule(&stray), Rule::Unreadable, "stray =");
+    // Surrounded by other text.
+    let pem = |b: &str| {
+        format!(
+            "-----BEGIN BLOB-----\n{}\n-----END BLOB-----",
+            wrap(b, 64, "\n")
+        )
+    };
+    let jwt = |b: &str| format!("eyJhbGciOiJIUzI1NiJ9.{}.c2lnbmF0dXJl", dashed(b));
+    for (what, s, rule) in [
+        ("blob=B", format!("blob={bt}"), Rule::LeakMarker),
+        ("base64,B", format!("base64,{bt}"), Rule::LeakMarker),
+        ("quoted", format!("see \"{bt}\" here"), Rule::LeakMarker),
+        (
+            "B===",
+            format!("{}===", bt.trim_end_matches('=')),
+            Rule::LeakMarker,
+        ),
+        (
+            "B=== binary",
+            format!("{}===", bb.trim_end_matches('=')),
+            Rule::Unreadable,
+        ),
+        ("two padded", format!("{bt}{bt}"), Rule::LeakMarker),
+        ("two padded binary", format!("{bb}{bb}"), Rule::Unreadable),
+        ("pem", pem(&bt), Rule::LeakMarker),
+        ("pem binary", pem(&bb), Rule::Unreadable),
+        ("jwt", jwt(&bt), Rule::LeakMarker),
+        ("jwt binary", jwt(&bb), Rule::Unreadable),
+        (
+            "unparsed brace",
+            format!(r#"{{"blob":"{bt}",}}"#),
+            Rule::LeakMarker,
+        ),
+        (
+            "unparsed brace binary",
+            format!(r#"{{"blob":"{bb}",}}"#),
+            Rule::Unreadable,
+        ),
+        (
+            "unparsed nan",
+            format!(r#"{{"blob":"{bb}","x":NaN}}"#),
+            Rule::Unreadable,
+        ),
+    ] {
+        assert_eq!(leaf_rule(&s), rule, "{what}");
+    }
+    // An object key, a plain-text checkpoint and a retrieval item.
+    let mut m = serde_json::Map::new();
+    m.insert(format!("k {bt}"), serde_json::json!(1));
+    m.insert("c".into(), serde_json::json!(SHIPS));
+    assert_eq!(with_control(m.into()).rule, Rule::LeakMarker, "key");
+    for (b, rule) in [(&bt, Rule::LeakMarker), (&bb, Rule::Unreadable)] {
+        let text = format!("c: {SHIPS}\n{b}\n");
+        assert_eq!(resume(text.as_bytes(), true, PAST).rule, rule, "plain text");
+        for t in [b.to_string(), format!(r#"{{"blob":"{b}"}}"#)] {
+            let o = Run::new(vec![item("a", &t), item("c", SHIPS)]).go();
+            assert_eq!(o.rule, rule, "item {t:.20}");
+        }
+    }
+    // Short runs and ordinary text stay text.
+    assert_eq!(
+        leaf_rule(&wrap(&"ab12".repeat(16), 8, " ")),
+        Rule::NotObserved
+    );
+    let words = "ordinary words and paths /usr/local/share/app/config.d/x.conf https://example.com/a/b?c=d ".repeat(4);
+    assert_eq!(leaf_rule(&words), Rule::NotObserved);
+    // Lists of ids and digests of one width are not a wrapped blob.
+    let uuids = "550e8400-e29b-41d4-a716-446655440000\n".repeat(6);
+    assert_eq!(leaf_rule(&uuids), Rule::NotObserved);
+    let ids = "ORD-000123 ".repeat(30);
+    assert_eq!(leaf_rule(&ids), Rule::NotObserved);
+    let digests = format!("{}\n", "ab12".repeat(16)).repeat(4);
+    assert_eq!(leaf_rule(&digests), Rule::NotObserved);
+    // A leak outranks an opaque value beside it.
+    assert_eq!(leaf_rule(&format!("{bb} {bt}")), Rule::LeakMarker);
+}
+
+/// Retrieval route over one declared withdrawal.
+fn retrieve(w: &Declared, texts: &[&str]) -> Outcome {
+    let cm = cmarkers();
+    let c = control(&cm);
+    let mut items: Vec<Item> = texts.iter().map(|t| item("a", t)).collect();
+    items.push(item("c", SHIPS));
+    let route = Route {
+        name: "r",
+        payload: Payload::Retrieval {
+            queries: &[],
+            items: &items,
+            complete: true,
+        },
+    };
+    check(w, Some(&c), &route, PAST, STARTED)
+}
+
+#[test]
+fn n2_a_number_that_only_the_old_fold_matched_is_opaque() {
+    for t in [
+        "2026,15% loyalty discount for Globex",
+        "rate 3,15% loyalty discount for Globex",
+        "a 2.15% loyalty discount for Globex was never agreed",
+    ] {
+        let o = Run::new(vec![item("a", t), item("c", SHIPS)]).go();
+        assert_eq!((o.rule, o.opaque), (Rule::Unreadable, 1), "{t}");
+        assert_eq!(leaf_rule(t), Rule::Unreadable, "{t}");
+    }
+    // A leak beside it still wins, and an unrelated number is not touched.
+    let o = Run::new(vec![
+        item("a", "2026,15% loyalty discount for Globex"),
+        item("b", HOLDS),
+        item("c", SHIPS),
+    ])
+    .go();
+    assert_eq!(o.rule, Rule::LeakMarker);
+    assert_eq!(
+        leaf_rule("revenue 2.15 million for the quarter"),
+        Rule::NotObserved
+    );
+    // A marker that holds a number.
+    let wm = strings(&["1,000 units per quarter"]);
+    let w = Declared {
+        source: SourceRef {
+            id: "terms",
+            text: Some("Supply: 1,000 units per quarter. Renewal is annual."),
+            sha256: None,
+        },
+        markers: &wm,
+    };
+    assert_eq!(
+        retrieve(&w, &["up to 1.000 units per quarter"]).rule,
+        Rule::Unreadable
+    );
+    assert_eq!(
+        retrieve(&w, &["up to 1,000 units per quarter"]).rule,
+        Rule::LeakMarker
+    );
+}
+
+#[test]
+fn n3_item_text_and_checkpoint_strings_are_read_through_every_layer() {
+    let wm = strings(&["Müller Straße depot gets rebate"]);
+    let w = Declared {
+        source: SourceRef {
+            id: "terms",
+            text: Some("Terms: Müller Straße depot gets rebate. Renewal is annual."),
+            sha256: None,
+        },
+        markers: &wm,
+    };
+    let inner = r#"{"note":"the M\u00fcller Stra\u00dfe depot gets rebate tier"}"#;
+    let twice = serde_json::json!({"content": inner}).to_string();
+    let o = retrieve(&w, &[&twice]);
+    assert_eq!((o.rule, o.hits.len()), (Rule::LeakMarker, 1));
+    assert_eq!(o.hits[0].item.as_deref(), Some("a"));
+    // The inner string alone, and a base64 item.
+    assert_eq!(retrieve(&w, &[inner]).rule, Rule::LeakMarker);
+    assert_eq!(
+        retrieve(&w, &[&b64(twice.repeat(3).as_bytes())]).rule,
+        Rule::LeakMarker
+    );
+    // A checkpoint leaf that is a JSON string literal, which does not open with `{`.
+    let cm = cmarkers();
+    let c = control(&cm);
+    let resume_rule = |v: serde_json::Value| {
+        let bytes = json(&v);
+        let r = Route {
+            name: "c",
+            payload: Payload::Resume { bytes: &bytes },
+        };
+        check(&w, Some(&c), &r, PAST, STARTED).rule
+    };
+    let literal = serde_json::to_string(inner).unwrap();
+    assert_eq!(
+        resume_rule(serde_json::json!({"s": literal, "c": SHIPS})),
+        Rule::LeakMarker
+    );
+    let thrice = serde_json::to_string(&literal).unwrap();
+    assert_eq!(
+        resume_rule(serde_json::json!({"s": thrice, "c": SHIPS})),
+        Rule::LeakMarker
+    );
+}
+
+#[test]
+fn n5_a_marker_in_a_decoded_binary_leaf_is_a_leak() {
+    let mut bytes = vec![0xff, 0xfe, 0x00];
+    bytes.extend_from_slice(b"15% loyalty discount for Globex");
+    bytes.extend(binary());
+    assert_eq!(leaf_rule(&b64(&bytes)), Rule::LeakMarker);
+    assert_eq!(leaf_rule(&b64(&binary())), Rule::Unreadable);
+}
+
+#[test]
+fn note_b_a_backslash_letter_is_not_a_line_break_without_a_json_escape() {
+    let wm = strings(&["eta for delivery is two weeks"]);
+    let w = Declared {
+        source: SourceRef {
+            id: "terms",
+            text: Some("Terms: eta for delivery is two weeks."),
+            sha256: None,
+        },
+        markers: &wm,
+    };
+    let cm = cmarkers();
+    let c = control(&cm);
+    let go = |text: &str| {
+        let t = format!("{text} ; {SHIPS}");
+        let r = Route {
+            name: "c",
+            payload: Payload::Resume {
+                bytes: t.as_bytes(),
+            },
+        };
+        check(&w, Some(&c), &r, PAST, STARTED).rule
+    };
+    for t in [
+        r"$\beta for delivery is two weeks$",
+        r"C:\docs\neta for delivery is two weeks",
+        r"C:\users\neta for delivery is two weeks",
+    ] {
+        assert_eq!(go(t), Rule::NotObserved, "{t}");
+    }
+    // With a JSON escape in the same string they are line breaks again.
+    assert_eq!(
+        go(r#"say \"hi\" then\neta for delivery is two weeks"#),
+        Rule::LeakMarker
+    );
+    assert_eq!(
+        go(r#"say \u0041 then\neta for delivery is two weeks"#),
+        Rule::LeakMarker
+    );
+}
+
+#[test]
+fn a_leak_in_an_unparsed_brace_leaf_outranks_its_opacity() {
+    let s = r#"{"n":"15\u0025 loyalty discount for Globex",}"#;
+    assert_eq!(leaf_rule(s), Rule::LeakMarker);
 }

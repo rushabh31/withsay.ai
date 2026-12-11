@@ -742,6 +742,71 @@ fn cli_exit_codes_and_output() {
     no_pass_words(&String::from_utf8_lossy(&help.stdout));
 }
 
+#[test]
+fn cli_refuses_a_duplicate_key_in_the_request() {
+    let env = Env::new();
+    let p = project(&env, false);
+    let run = |raw: &str| {
+        let out = env.run(
+            &p,
+            &[
+                "--root",
+                ".",
+                "revocation-check",
+                "--request",
+                "-",
+                "--json",
+            ],
+            Some(raw),
+        );
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        )
+    };
+    let (w, c) = (withdrawal(PAST), control());
+    let leak = json!({"id": "a", "text": HOLDS});
+    let clear = json!({"id": "b", "text": SHIPS});
+    let route =
+        |tail: &str| format!(r#"{{"kind":"retrieval","name":"store:a","queries":["q"],{tail}}}"#);
+    let whole = |routes: &str, rest: &str| {
+        format!(r#"{{"withdrawal":{w},"control":{c},"routes":[{routes}]{rest}}}"#)
+    };
+    // The same request without a duplicate is read: a leak, exit 2.
+    let ok = route(&format!(r#""items":[{leak},{clear}],"complete":true"#));
+    assert_eq!(run(&whole(&ok, "")).0, Some(2));
+    let items_twice = route(&format!(
+        r#""items":[{leak}],"items":[{clear}],"complete":true"#
+    ));
+    let text_twice = route(&format!(
+        r#""items":[{{"id":"a","text":"{HOLDS}","text":"x"}},{clear}],"complete":true"#
+    ));
+    let complete_twice = route(&format!(
+        r#""items":[{leak}],"complete":false,"complete":true"#
+    ));
+    let cp_twice =
+        r#"{"kind":"resume","name":"cp","checkpoint_b64":"e30=","checkpoint_b64":"e30="}"#;
+    for (what, raw) in [
+        ("items", whole(&items_twice, "")),
+        ("item text", whole(&text_twice, "")),
+        ("complete", whole(&complete_twice, "")),
+        (
+            "unobserved",
+            whole(&ok, r#","unobserved":["cache"],"unobserved":[]"#),
+        ),
+        ("routes", whole(&ok, &format!(r#","routes":[{ok}]"#))),
+        ("checkpoint_b64", whole(cp_twice, "")),
+        (
+            "withdrawal",
+            whole(&ok, "").replacen("\"markers\"", "\"markers\":[],\"markers\"", 1),
+        ),
+    ] {
+        let (code, err) = run(&raw);
+        assert_eq!(code, Some(64), "{what}: {err}");
+        assert!(err.contains("duplicate"), "{what}: {err}");
+    }
+}
+
 // ---------------------------------------------------------------- T15
 
 const BANNED: [&str; 9] = [
