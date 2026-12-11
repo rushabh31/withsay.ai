@@ -3,16 +3,24 @@
 from __future__ import annotations
 
 import itertools
-from typing import Any
+from typing import Annotated, Any
 
 import pytest
 from deepagents import create_deep_agent
 from langchain.agents import create_agent
-from langchain.messages import AIMessage, HumanMessage, SystemMessage
-from langchain_core.tools import StructuredTool
+from langchain.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.tools import InjectedToolCallId, StructuredTool, tool
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
 
-from withsay import REPORT_COMPLETION_SCHEMA, AsyncClient, Client, WithsayContradicted, WithsayUnavailable
+from withsay import (
+    REPORT_COMPLETION_SCHEMA,
+    AsyncClient,
+    Client,
+    TraceRecorder,
+    WithsayContradicted,
+    WithsayUnavailable,
+)
 from withsay.langchain import CAPABILITIES, TESTED_WITH, WithsayMiddleware, report_completion
 from withsay.testing import StubServer, capture_warnings
 
@@ -286,3 +294,29 @@ async def test_parallel_writes_each_get_their_own_answer(
     assert sorted(written) == ["/a", "/c"]
     refused = [t.tool_call_id for t in out["messages"] if getattr(t, "status", None) == "error"]
     assert refused == [out["messages"][1].tool_calls[1]["id"]]
+
+
+def test_command_result_is_recorded_from_its_tool_message(stub: StubServer, model: Any) -> None:
+    """Review finding 2: a tool returning a Command (Deep Agents' task, write_file) must not be recorded as null."""
+
+    @tool
+    def create_issue(title: str, tool_call_id: Annotated[str, InjectedToolCallId]) -> Command[Any]:
+        """Open an issue."""
+        return Command(update={"messages": [ToolMessage("opened issue #42", tool_call_id=tool_call_id)]})
+
+    @tool
+    def close_issue(n: int, tool_call_id: Annotated[str, InjectedToolCallId]) -> Command[Any]:
+        """Close an issue."""
+        return Command(update={"messages": [ToolMessage("no such issue", tool_call_id=tool_call_id, status="error")]})
+
+    mw = WithsayMiddleware(client=Client(stub.endpoint))
+    m = model(calls(("create_issue", {"title": "x"}), ("close_issue", {"n": 7})), AIMessage("done"))
+    create_agent(m, tools=[create_issue, close_issue], middleware=[mw]).invoke({"messages": [HumanMessage("go")]}, CFG)
+    got = sorted((c["tool"], c["result"], c["error"]) for c in mw._recorders["t1"].snapshot()["calls"])
+    assert got == [("close_issue", None, "no such issue"), ("create_issue", "opened issue #42", None)]
+    # A Command with no message for this call (e.g. to the parent graph): known to have run, result not null.
+    rec = TraceRecorder()
+    rec.start("c9", "handoff", {})
+    WithsayMiddleware._end(rec, "c9", Command(graph=Command.PARENT, goto="other", update={"handoff": True}))
+    (call,) = rec.snapshot()["calls"]
+    assert call["result"] == {"command": ["handoff"]} and call["error"] is None and call["pending"]

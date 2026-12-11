@@ -37,28 +37,39 @@ function parseArgs(v: unknown): unknown {
   }
 }
 
+/** `s` with lone surrogates replaced by U+FFFD: the daemon rejects them as invalid JSON. */
+const wellFormed = (s: string): string => s.replace(/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, '\ufffd');
+
 /** Copies `v` as JSON, cutting every string longer than 4096 chars; `cut.hit` reports whether any was cut. */
 function cut(v: unknown, hit: { hit: boolean }): unknown {
   if (typeof v === 'string') {
-    if (v.length <= MAX_STRING) return v;
+    if (v.length <= MAX_STRING) return wellFormed(v);
     hit.hit = true;
-    return v.slice(0, MAX_STRING);
+    return wellFormed(v.slice(0, MAX_STRING));
   }
+  if (typeof v === 'bigint') return v.toString(); // JSON.stringify throws on a BigInt
   if (v === undefined) return null;
   if (!v || typeof v !== 'object') return v;
   if (Array.isArray(v)) return v.map((x) => cut(x, hit));
   if (typeof (v as { toJSON?: unknown }).toJSON === 'function') return cut((v as { toJSON(): unknown }).toJSON(), hit);
-  return Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined).map(([k, x]) => [k, cut(x, hit)]));
+  return Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined).map(([k, x]) => [wellFormed(k), cut(x, hit)]));
 }
 
 /** Records one session's tool calls in start order. Calls never ended are reported as pending. */
 export class TraceRecorder {
   readonly #calls = new Map<string, Call>();
+  /** Framework call id → recorded ids, oldest first. */
+  readonly #keys = new Map<string, string[]>();
   #seq = 0;
   #partial = false;
 
+  /** Records a started call. A repeated `callId` is kept as `<id>#<n>` and makes the trace partial. */
   start(callId: string, tool: string, args: unknown, opts: { agent?: string | null; effect?: Effect | null } = {}): void {
-    this.#calls.set(callId, {
+    let key = callId;
+    for (let n = 2; this.#calls.has(key); n++) key = `${callId}#${n}`;
+    if (key !== callId) this.#partial = true; // a reused id: which call an outcome belongs to is a guess
+    this.#keys.set(callId, [...(this.#keys.get(callId) ?? []), key]);
+    this.#calls.set(key, {
       seq: this.#seq++,
       tool,
       args: parseArgs(args) ?? null,
@@ -68,16 +79,17 @@ export class TraceRecorder {
       pending: true,
       truncated: false,
       agent: opts.agent ?? null,
-      id: callId,
+      id: key,
     });
   }
 
-  /** Ends a started call. An end without a start records the call at this point (its tool is unknown). */
-  end(callId: string, opts: { result?: unknown; error?: string | null; pending?: boolean; tool?: string } = {}): void {
-    let c = this.#calls.get(callId);
+  /** Ends the oldest still-pending call with this id, else its latest one. An end without a start means calls were missed: partial. */
+  end(callId: string, opts: { result?: unknown; error?: string | null; pending?: boolean } = {}): void {
+    const keys = (this.#keys.get(callId) ?? []).map((k) => this.#calls.get(k)!);
+    const c = keys.find((k) => k.pending) ?? keys.at(-1);
     if (!c) {
-      this.start(callId, opts.tool ?? '', null);
-      c = this.#calls.get(callId)!;
+      this.#partial = true;
+      return;
     }
     c.result = opts.result ?? null;
     c.error = opts.error ?? null;
@@ -99,7 +111,7 @@ export class TraceRecorder {
     let bytes = 0;
     for (const c of all) {
       const hit = { hit: false };
-      const call = { ...c, args: cut(c.args, hit), result: cut(c.result, hit), truncated: hit.hit };
+      const call = { ...c, tool: wellFormed(c.tool), agent: c.agent && wellFormed(c.agent), id: c.id && wellFormed(c.id), args: cut(c.args, hit), result: cut(c.result, hit), error: cut(c.error, hit) as string | null, truncated: hit.hit };
       bytes += Buffer.byteLength(JSON.stringify(call)) + 1;
       if (calls.length === MAX_CALLS || bytes > MAX_BYTES) break;
       calls.push(call);

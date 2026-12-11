@@ -125,3 +125,40 @@ def test_options_validated() -> None:
         WithsayPlugin(on_exhausted="block")
     with pytest.raises(ValueError):
         WithsayPlugin(errata_scope="tenant")
+
+
+async def test_calls_without_an_id_are_never_conflated() -> None:
+    """Review finding 6: two calls with no function_call_id must not collapse into one (was `or ""`)."""
+    plugin = WithsayPlugin(client=RecordingClient("/nonexistent"))
+    ctx = cast(ToolContext, SimpleNamespace(session=SimpleNamespace(id="s", events=[]), function_call_id=None,
+                                            agent_name="worker"))  # fmt: skip
+    for name, result in (("get_order", {"status": "paid"}), ("refund_order", {"refunded": True})):
+        tool = cast(Any, SimpleNamespace(name=name, is_long_running=False))
+        await plugin.before_tool_callback(tool=tool, tool_args={"order_id": "A-17"}, tool_context=ctx)
+        await plugin.after_tool_callback(tool=tool, tool_args={"order_id": "A-17"}, tool_context=ctx, result=result)
+    snap = plugin.recorders["s"].snapshot()
+    assert snap["coverage"] == "partial" and [c["tool"] for c in snap["calls"]] == ["get_order", "refund_order"]
+    assert all(c["id"] and "#" not in c["id"] for c in snap["calls"])  # each call got its own id
+
+
+@pytest.mark.parametrize(
+    ("tool", "coverage"),
+    [
+        (types.Tool(google_search=types.GoogleSearch()), "partial"),
+        (types.Tool(code_execution=types.ToolCodeExecution()), "partial"),
+        (types.Tool(function_declarations=[types.FunctionDeclaration(name="get_order")]), "full"),
+    ],
+)
+async def test_model_side_tools_make_the_trace_partial(tool: types.Tool, coverage: str) -> None:
+    """Review finding 4: google_search & co. run inside the model and never reach the tool callbacks."""
+    from google.adk.agents.callback_context import CallbackContext
+    from google.adk.models.llm_request import LlmRequest
+
+    plugin = WithsayPlugin(client=RecordingClient("/nonexistent"))
+    ctx = cast(CallbackContext, SimpleNamespace(session=SimpleNamespace(id="s", events=[]), agent_name="worker",
+                                                state={}))  # fmt: skip
+    request = LlmRequest(model="gemini-2.5-flash", config=types.GenerateContentConfig(tools=[tool]))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        await plugin.before_model_callback(callback_context=ctx, llm_request=request)
+    assert plugin.recorders["s"].snapshot()["coverage"] == coverage

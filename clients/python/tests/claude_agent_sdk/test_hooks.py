@@ -226,3 +226,15 @@ def test_async_client_across_event_loops(stub: StubServer) -> None:
     h = Hooks(withsay_hooks(client=AsyncClient(stub.endpoint)))
     assert asyncio.run(h("UserPromptSubmit", prompt="hi")) == {}
     assert asyncio.run(h("Stop", stop_hook_active=False, last_assistant_message="x"))["decision"] == "block"
+
+
+async def test_retries_reset_per_prompt_without_prompt_id(stub: StubServer) -> None:
+    """Review finding 12: with no prompt_id, a new prompt still gets its own retries (as in TypeScript)."""
+    stub.on("witness", contradicted())
+    h = hooks_for(stub, max_retries=1)
+    h.base.pop("prompt_id")
+    await h("UserPromptSubmit", prompt="refund A-17")
+    assert (await h("Stop", last_assistant_message="done"))["decision"] == "block"
+    assert await h("Stop", last_assistant_message="done") == {}
+    await h("UserPromptSubmit", prompt="and B-9")
+    assert (await h("Stop", last_assistant_message="done"))["decision"] == "block"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 from collections.abc import Callable
@@ -156,12 +157,27 @@ def discover(endpoint: str | os.PathLike[str] | None = None) -> Endpoint:
         if d.get("v") != PROTOCOL:
             raise WithsayUnavailable(f"{path}: unsupported serve.json version {d.get('v')!r}")
         if d["transport"] == "unix":
-            return Endpoint("unix", str(d["path"]), None)
-        if d["transport"] == "tcp":
-            return Endpoint("tcp", str(d["addr"]), str(d["token"]))
-        raise WithsayUnavailable(f"{path}: unknown transport {d['transport']!r}")
+            ep = Endpoint("unix", str(d["path"]), None)
+        elif d["transport"] == "tcp":
+            ep = Endpoint("tcp", str(d["addr"]), str(d["token"]))
+        else:
+            raise WithsayUnavailable(f"{path}: unknown transport {d['transport']!r}")
+        if endpoint is None and not os.environ.get("WITHSAY_SERVE") and not _trusted(path, ep):
+            raise WithsayUnavailable(f"ignoring {path}: not a local endpoint in a file only this user can write")
+        return ep
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         raise WithsayUnavailable(f"cannot read {path}: {e}") from e
+
+
+def _trusted(path: Path, ep: Endpoint) -> bool:
+    """A serve.json found by walking up may be planted in an untrusted checkout: use it only for a unix socket or
+    loopback TCP, and on POSIX only when the file is ours and not group/world-writable."""
+    if ep.transport == "tcp" and not ipaddress.ip_address(ep.host_port()[0]).is_loopback:
+        return False
+    if not hasattr(os, "getuid"):
+        return True
+    st = path.stat()
+    return st.st_uid == os.getuid() and not st.st_mode & 0o022
 
 
 def encode(rid: str, op: str, params: dict[str, Any], token: str | None) -> bytes:
@@ -169,8 +185,11 @@ def encode(rid: str, op: str, params: dict[str, Any], token: str | None) -> byte
     if token is not None:
         req["token"] = token
     req["params"] = params
-    # json.dumps escapes control characters, so the line never contains a raw newline.
-    line = (json.dumps(req, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    # json.dumps escapes control characters, so the line never contains a raw newline. A lone surrogate becomes "?".
+    try:
+        line = (json.dumps(req, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8", "replace")
+    except (TypeError, ValueError) as e:  # fail open in adapters, like any other WithsayError
+        raise WithsayError("bad_request", f"cannot encode the request: {e}") from e
     if len(line) > MAX_LINE:
         raise WithsayError("too_large", f"request is {len(line)} bytes; the limit is {MAX_LINE}")
     return line

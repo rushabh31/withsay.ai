@@ -24,8 +24,40 @@ def test_seq_follows_start_order_and_outcomes() -> None:
                   "truncated": False, "agent": None, "id": "c1"}  # fmt: skip
     assert c2["error"] == "payment API 503" and c2["agent"] == "billing" and c2["effect"] == "write"
     assert c3["pending"] is True  # never ended
-    r.start("c1", "other", {})  # repeated id ignored
-    assert len(r.snapshot()["calls"]) == 3
+
+
+def test_repeated_call_id_keeps_both_calls_and_marks_partial() -> None:
+    """Review finding 6: a reused id (adapter fallback "", server reuse, second worker) must not lose a call."""
+    r = TraceRecorder()
+    r.start("call_0", "get_order", {"order_id": "A-17"})
+    r.end("call_0", result={"status": "paid"})
+    r.start("call_0", "refund_order", {"order_id": "A-17"})
+    r.end("call_0", result={"refunded": True})
+    snap = r.snapshot()
+    assert snap["coverage"] == "partial"
+    assert [(c["id"], c["tool"], c["result"]) for c in snap["calls"]] == [
+        ("call_0", "get_order", {"status": "paid"}),
+        ("call_0#2", "refund_order", {"refunded": True}),
+    ]
+    # interleaved: outcomes go to the oldest call still pending
+    r2 = TraceRecorder()
+    r2.start("", "a", {})
+    r2.start("", "b", {})
+    r2.end("", result=1)
+    r2.end("", result=2)
+    assert [(c["tool"], c["result"]) for c in r2.snapshot()["calls"]] == [("a", 1), ("b", 2)]
+
+
+def test_lone_surrogate_is_scrubbed_not_raised() -> None:
+    """Review finding 11: a lone surrogate anywhere in a call must not make every later gate raise."""
+    r = TraceRecorder()
+    r.start("c1", "t\ud83d", {"q\ud83d": "a\ud83db"}, agent="x\udc00")
+    r.end("c1", result=["\ud83d"], error="e\ud83d")
+    snap = r.snapshot()
+    (c,) = snap["calls"]
+    assert c["args"] == {"q?": "a?b"} and c["result"] == ["?"] and c["error"] == "e?"
+    assert c["tool"] == "t?" and c["agent"] == "x?"
+    json.dumps(snap, ensure_ascii=False).encode("utf-8")
 
 
 def test_pending_end_and_unparseable_args() -> None:

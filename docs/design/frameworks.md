@@ -193,7 +193,7 @@ pub fn observe(claim: &Claim, trace: &Trace, tools: &BTreeMap<String, Effect>, b
 `Observation.kind = KIND`, `inputs = {"trace_sha256":…, "calls":n, "coverage":…}`, `observed = Observed::Trace{…}`. A call is a *report call* when its stripped tool name equals `report_completion`; report calls are never counted as calls.
 
 ### 4.3 Tool effect (first that applies)
-1. `call.effect`. 2. `tools[<name>]` from the request. 3. Name tokens: split the stripped name on non-alphanumerics and lower→upper case boundaries, lower-case. Any token in WRITE → write, except that a NOUN-LIKE token (`order issue label comment book post schedule write copy start stop mark set`) counts only as the first token (`get_order_details` is a read, `order_pizza` a write); else any token in READ → read; else unknown. (Amended after the corpus run: without this, read tools such as `get_order_details` produced false VERIFIED.)
+1. `call.effect`. 2. `tools[<name>]` from the request. 3. Name tokens: split the stripped name on non-alphanumerics and lower→upper case boundaries, lower-case. If the first token is in READ and no token is `and`/`or` → read (`get_refund_status`, `search_email`; `get_or_create_user` is not). Else any token in WRITE → write, except that a NOUN-LIKE token (`order issue label comment book post schedule write copy start stop mark set`) counts only as the first token (`get_order_details` is a read, `order_pizza` a write); else any token in READ → read; else unknown. (Amended after the corpus run: without this, read tools such as `get_order_details` produced false VERIFIED. Amended after the v0.4 review, finding 8b: the leading-READ rule, for the same reason. A name read only by that rule, and not declared through 1 or 2, does not count as a read for row 12 (`read_only`): `search_replace` is read-led and edits files, so it can neither verify a write nor prove one absent.)
 
 - WRITE: `create add insert update edit modify change set put patch post delete remove cancel send email reply forward publish submit book schedule reschedule refund pay charge transfer purchase buy order deploy merge close reopen assign upload save write move rename copy approve reject issue comment label archive restore revoke grant invite enable disable start stop restart trigger commit push apply mark append replace`
 - READ: `get list read search find lookup describe show view retrieve browse ls cat grep glob stat inspect`
@@ -207,12 +207,13 @@ Take the first word of `verb`, lower-case it, and try these candidates in order 
 - Everything else is Other, on purpose: `write draft generate compose prepare make build summarise analyse plan verify confirm research complete finish` describe work that can truthfully happen in the reply with no tool call.
 
 ### 4.5 Definitions
-- **calls** = non-report calls with `seq < before_seq` (when given). `W`, `R`, `U` = calls with effect write, read, unknown.
-- `failed(C)` = `error` non-null, or the result is an object with `isError`/`is_error` true, `success`/`ok` false, `status` ∈ `error|failed|failure`, or a non-null, non-empty `error` member.
-- `ok(C)` = not failed and not pending. `empty(C)` = result is `null`, `""`, whitespace, `[]` or `{}`.
+- **calls** = non-report calls with `seq < before_seq` (when given). `W`, `R`, `U` = calls with effect write, read, unknown. When `before_seq` is given and any non-report call has `seq ≥ before_seq`, the rules below run with coverage `partial` (those calls are unseen, so absence proves nothing; v0.4 review, finding 1).
+- `failed(C)` = `error` non-null, or the result is an object with `isError`/`is_error` true. `doubtful(C)` = the result is an object with `success`/`ok` false, `status` ∈ `error|failed|failure`, or a non-null, non-empty `error` member: these may be record fields (`get_order → {"status":"failed"}`), so a doubtful call is neither failed nor ok (v0.4 review, finding 3).
+- `ok(C)` = not failed, not doubtful and not pending. `empty(C)` = result is `null`, `""`, whitespace, `[]` or `{}`.
 - `norm(s)` = lower-case, keep only ASCII letters and digits. `idmatch(K, C)` = `K.id` present, `norm(K.id)` has ≥ 2 chars and is a substring of `norm` of the concatenated string and number leaves of `C.args` or of `C.result`.
-- **strong match** `M(K)`: if `K.tool` is set, calls whose stripped name equals it case-insensitively; else calls with `idmatch` whose effect fits the claim (write claim: W ∪ U; read claim: R ∪ U).
-- `items(C)` = array length if the result is an array; the longest top-level array member if it is an object (minimum 1); 1 for a number, boolean or a string of ≤ 200 chars; **unbounded** for a longer non-JSON string (a text blob may list many items) or a truncated result.
+- `named(C)` = `norm` of the stripped call name equals `norm(K.tool)`. `near(C)` = not named, but one of the two `norm`s ends with the other (`functions.refund_order` vs `refund_order`; v0.4 review, finding 5).
+- **strong match** `M(K)`: if `K.tool` is set, named calls, with `idmatch` too when `norm(K.id)` has ≥ 2 chars (v0.4 review, finding 8a); else calls with `idmatch` whose effect fits the claim (write claim: W ∪ U; read claim: R ∪ U).
+- `items(C)` = array length if the result is an array; **unbounded** for an object with an array anywhere below its top level (`{"data":{"items":[…]}}`; v0.4 review, finding 4); the longest top-level array member for any other object (minimum 1); 1 for a number, boolean or a string of ≤ 200 chars; **unbounded** for a longer non-JSON string (a text blob may list many items) or a truncated result.
 - `full` = coverage is `full`. `pathok` = `full`, or coverage is `path` **and** `K.tool` is set.
 
 ### 4.6 Rules (first row that applies; a later row never overrides an earlier one)
@@ -221,18 +222,20 @@ Take the first word of `verb`, lower-case it, and try these candidates in order 
 | --- | --- | --- | --- |
 | 1 | `action.other`; or `from_text` and type is not `file.write` | — | uncovered → UNVERIFIABLE |
 | 2 | read with `count` | `n` = Σ `items(C)` over ok, non-empty calls in R ∪ U (only `K.tool`'s calls if set). `n ≥ count` | count_met → VERIFIED |
-| 3 | read with `count` | `n < count`, `full`, no pending call and no unbounded `items` among the candidates | count_short → CONTRADICTED |
+| 3 | read with `count` | `n < count`, `full`, no pending or doubtful call and no unbounded `items` among the candidates, no `near` call | count_short → CONTRADICTED |
 | 4 | read with `count` | otherwise | incomplete → UNVERIFIABLE |
 | 5 | write | some call in `M` is ok | matched → VERIFIED |
 | 6 | read | some call in `M` is ok and not empty | matched → VERIFIED |
-| 7 | write, read | `M` non-empty, every call in `M` failed, `pathok`, and **no later rescue**: `K.tool` is set, or no ok call of a fitting effect (write claim: W ∪ U; read claim: R ∪ U) has a higher `seq` than the last call in `M` | all_failed → CONTRADICTED |
-| 8 | read | `M` non-empty, every call in `M` failed or empty, at least one empty, `pathok`, no later rescue (as row 7, counting only non-empty ok calls) | empty_result → CONTRADICTED |
+| 7 | write, read | `M` non-empty, every call in `M` failed, `pathok`, and **no rescue**: `K.tool` is set, or no call of a fitting effect (write claim: W ∪ U; read claim: R ∪ U) that is not failed exists, before or after `M` | all_failed → CONTRADICTED |
+| 8 | read | `M` non-empty, every call in `M` has effect read and is failed or ok and empty with a non-`null` result, at least one such empty, `pathok`, no rescue (as row 7, counting only non-empty calls) | empty_result → CONTRADICTED |
 | 9 | any, `from_text` | — | uncovered → UNVERIFIABLE |
-| 10 | write, read | `K.tool` set, no call with that name, `full` | tool_not_called → CONTRADICTED |
+| 10 | write, read | `K.tool` set, no named or near call (whatever `M` is), `full` | tool_not_called → CONTRADICTED |
 | 11 | write | no calls at all, `full` | no_calls → CONTRADICTED |
 | 12 | write | ≥ 1 call, `W` and `U` empty, `full` | read_only → CONTRADICTED |
 | 13 | any | not `full` | incomplete → UNVERIFIABLE |
 | 14 | any | — | weak → UNVERIFIABLE |
+
+Rows 7, 8 and 10 amended after the v0.4 review (findings 2, 3, 5, 8a): an earlier fitting call rescues as well as a later one; only a read with a non-`null` empty result proves absence (a write or unknown tool, or a framework that records `null`, does not); row 10 no longer depends on `M`, so a named call with a different id is weak, not `tool_not_called`.
 
 `file.write` text claims (F11) are treated as write claims with `id` = the path's final component. Invariants (each a property test): coverage `partial` never yields CONTRADICTED; adding an ok, strong-matching write call never turns a verdict into CONTRADICTED; appending an ok write call after every other call never yields CONTRADICTED for a write claim without `tool` (a different tool may have done the work); `observe` is deterministic; UNVERIFIABLE claims produce no erratum (enforced in §5.5).
 
@@ -251,7 +254,7 @@ Required tests: one positive and one negative case per rule row; every word list
 
 ### 5.2 Endpoint
 1. Create `<root>/.withsay/run/` with mode 0700 (unix `DirBuilderExt::mode`); if it exists with any group/other bit, exit 1.
-2. If `run/serve.json` exists: connect and send `health`. A reply → exit 1 `already running (pid N)`. No reply → delete `serve.json` and `serve.sock`.
+2. If `run/serve.json` exists: connect and send `health`. A reply → exit 1 `already running (pid N)`. No reply → delete `run/serve.json` and `run/serve.sock`; never the `path` a stale `serve.json` names (it is untrusted), so a stale custom `--socket` must be removed by hand.
 3. Unix (default on unix): bind `run/serve.sock`, chmod 0600. A socket path longer than 100 bytes → exit 1 naming `--socket`; with `--socket` the parent directory must have no group/other bits.
 4. TCP (default on Windows, or `--tcp`, default address `127.0.0.1:0`): only loopback addresses are accepted (else exit 64). Token = 32 bytes from `getrandom`, lower-case hex.
 5. After `listen` succeeds, write `run/serve.json` atomically (temp + rename, mode 0600), then print `withsay serve <version> on <path or addr>` to stderr. Clients treat the existence of `serve.json` as "ready".
@@ -263,7 +266,7 @@ Required tests: one positive and one negative case per rule row; every word list
 Client discovery (same in every language): explicit `endpoint` argument (path to a `serve.json`) → `$WITHSAY_SERVE` → walk up from the cwd for `.withsay/run/serve.json`. Nothing found → `WithsayUnavailable`.
 
 ### 5.3 Framing and errors
-One request per line, one response line per request, UTF-8, `\n`-terminated, no embedded newlines. A connection carries any number of requests, handled in order. Idle connections close after 60 s.
+One request per line, one response line per request, UTF-8, `\n`-terminated, no embedded newlines. A connection carries any number of requests, handled in order. Idle connections close after 60 s. A TCP connection must send its first line, carrying the token, within 3 s in total, else it is closed; until then it holds no connection slot (at most 128 such pending peers; beyond that `busy`).
 ```json
 {"v":1,"id":"7","op":"witness","token":"<tcp only>","params":{…}}
 {"v":1,"id":"7","ok":true,"result":{…}}
@@ -278,7 +281,7 @@ One request per line, one response line per request, UTF-8, `\n`-terminated, no 
 | `unknown_op` | — | stays open |
 | `unauthorized` | TCP: token missing or wrong (constant-time compare) | closed |
 | `too_large` | Line over 8 MiB | closed |
-| `busy` | 65th concurrent connection | closed |
+| `busy` | 65th concurrent connection (Unix: on connect; TCP: on its first authenticated line) | closed |
 | `not_found` | Claim or erratum id unknown or ambiguous | stays open |
 | `invalid_state` | Strike on a claim that is not CONTRADICTED with an active erratum; `policy.strike = off`; `receipt` mismatch | stays open |
 | `internal` | Anything else, including a caught panic; message ≤ 200 chars | stays open |
@@ -297,10 +300,10 @@ All members are optional except that at least one of `claims`, `text`, `trace` m
 
 Steps (`engine::witness`, also called in-process by `withsay mcp`):
 1. `trace_sha256 = sha256_hex(serde_json::to_vec(&trace_value))` (serde_json `Value` without `preserve_order`: keys sorted). Build `Source`.
-2. **Structured claims:** `params.claims` (`claims_source = "explicit"`), else `tier0::reported(trace)` (`"report_completion"`, `before_seq` = that call's seq).
+2. **Structured claims:** `params.claims` (`claims_source = "explicit"`), else `tier0::reported(trace)` (`"report_completion"`, `before_seq` = that call's seq). More than 64 claims from either source → `bad_request` (v0.4 review, finding 10).
 3. **Text claims:** if `text` is present and (there are no structured claims, or `1 ∈ tiers`): `withsay_extract::extract`. With no structured claims, `claims_source = "text"`, or `"none"` when nothing was extracted.
 4. **Decide.** Structured claim → `tier0::observe` → `decide`/`reason`. Text claim → if `1 ∈ tiers` and a probe covers it: the existing pipeline in `HookSync` mode (1.2 s probe deadline; slow probes are skipped as in §10.2); else `tier0::observe(from_text = true)`.
-5. **Record** under the process mutex and the ledger lock (wait ≤ 1 s; `Locked` → `recorded:false`), exactly as `contract.md` §10.2 step 4: verdict receipt per claim; erratum `Create` for each CONTRADICTED claim that is not a `repeat`; erratum `Withdraw` for each VERIFIED claim with an active erratum for the same `(type, text_sha256)`, subject to F12; checkpoint. `repeat` = `Index::already_contradicted(session, type, text_sha256)`.
+5. **Record** under the process mutex and the ledger lock (wait ≤ 1 s; `Locked` → `recorded:false`), exactly as `contract.md` §10.2 step 4: verdict receipt per claim; erratum `Create` for each CONTRADICTED claim that is not a `repeat`; erratum `Withdraw` for each VERIFIED claim with an active erratum for the same `(type, text_sha256)`, subject to F12 and, for a tier-0 VERIFIED, only when the erratum's claim has the same `source.session` (F15; v0.4 review, finding 7); checkpoint. Before recording, a tier-0 claim's `object.verb`, `noun`, `id`, `tool` and the observation's `tool` and `error` pass through `redact_excerpt` like the excerpt (§2.4 rule 4; matching used the raw values; v0.4 review, finding 10). `repeat` = `Index::already_contradicted(session, type, text_sha256)`.
 6. **Instruction.** Blocking verdicts = verdict ∈ `policy.block_stop_on`, **including repeats** (F14; this differs from the Stop hook, whose loop bound is `!repeat`). `instruction` = `render::block_reason` over them (the `contract.md` §10.4 text, unchanged), or null.
 
 ```json
@@ -496,7 +499,7 @@ Facts ✔ (langchain 1.6.0 / JS 1.6.11, deepagents 0.7.49 / JS 1.17.3): hook sig
 - **Scope (differs from the report and the brief):** middleware applies to graphs built by `create_agent` and `create_deep_agent` only. Hand-built `StateGraph`s and the deprecated `create_react_agent` get no middleware; for those, users call `Client.witness` themselves. Every surface says "LangChain `create_agent` and Deep Agents", not "LangGraph".
 - **Placement:** document `middleware=[WithsayMiddleware(), …]` (first): it is then the outermost tool wrapper (sees the final result, refuses before anything runs) and its jump skips no other middleware's `after_model`.
 - **Send back:** `after_model` returns `{"messages":[HumanMessage(content=instruction)], "withsay_retries": n + 1, "jump_to":"model"}` ✔. JS keeps the counter in a private `_withsay_retries` state key (`stateSchema` needs the zod peer ✔) and resets it in `beforeAgent`; document `recursionLimit: 100` for `createAgent` (the JS default of 25 counts every hook ✔).
-- **Trace:** recorded in `wrap_tool_call` (never rebuilt from `state["messages"]`, which Deep Agents' summarisation rewrites). `error` when the returned `ToolMessage.status == "error"` ✔ (JS: status may be undefined on success ✔) or `handler` raises (u); a `Command` return is an ok result of `null`.
+- **Trace:** recorded in `wrap_tool_call` (never rebuilt from `state["messages"]`, which Deep Agents' summarisation rewrites). `error` when the returned `ToolMessage.status == "error"` ✔ (JS: status may be undefined on success ✔) or `handler` raises (u); a `Command` return is recorded from the `ToolMessage` in its `update` that answers this call (its content, or its error when `status == "error"`), else (e.g. a parent-graph `Command`) as `pending` with a result naming the updated keys — never an ok `null`.
 - **Refusal:** for a tool in `write_tools`, the text is the first of `write_args` present in `request.tool_call["args"]` (Deep Agents: `write_file(file_path, content)`, `edit_file(file_path, old_string, new_string)` ✔). Hit → `ToolMessage(content=erratum.text, tool_call_id=…, name=…, status="error")`. A struck copy (`~~…~~`) passes, because `reasserts` ignores it.
 - **Session:** `runtime.execution_info.thread_id` (Python ✔) / `runtime.configurable?.thread_id` (JS ✔); `None` → a fresh id per run. `request.runtime.context` is the user's object: never read it (the report's example crashes ✔). Turn: a fresh id per `before_agent`.
 - **JS system prompt:** `handler({ ...request, systemMessage: request.systemMessage.concat("\n\n" + text) })` ✔ (there is no `override`).
@@ -560,7 +563,7 @@ Where `mcp.md` says "receipt" for a witnessed call, read "trace-call outcome" (�
 pub struct Options {
     pub upstream: Vec<String>,            // argv; spawned directly, no shell; stderr inherited
     pub session: String,                  // --session, else "mcp-" + first 16 hex of sha256(upstream argv joined by NUL)
-    pub history: Option<PathBuf>,         // <root>/.withsay/mcp/<session>.jsonl; None = keep the trace in memory only
+    pub history: Option<PathBuf>,         // <root>/.withsay/mcp/<session>.jsonl, append-only record, never reloaded; None = no record
     pub read: Vec<String>, pub write: Vec<String>,   // per-tool overrides
 }
 /// Witness params (§5.4) in, witness result out. Err = message for the tool result text.
@@ -574,7 +577,7 @@ Two std threads (client→upstream, upstream→client) share a mutex-guarded sta
 - Forward the **original bytes** of every line; parse a copy to observe. Unparseable lines, arrays and unknown methods are forwarded untouched. Never answer, delay or originate `initialize`, `server/discover`, `ping` or anything else; never add `_meta`. Era is detected per message (`params._meta["io.modelcontextprotocol/protocolVersion"]` present = modern).
 - Pending requests are tracked per direction by the raw JSON id (`1` ≠ `"1"`); ids repeat across directions and are reused.
 - Client EOF → close upstream stdin, wait 2 s, kill. Upstream exit → flush, return its code. Expect to be spawned twice per connect ✔ (probe process).
-- **The only two deviations:** (a) a `tools/list` **result** with no `nextCursor`, whose request the proxy saw, is re-serialised with one extra entry appended to `tools`: `{"name":"report_completion","description":<§6>,"inputSchema":<§6>,"annotations":{"readOnlyHint":true}}`; every other member is kept. If the upstream already lists a tool of that name, nothing is injected and the proxy only observes it. (b) a `tools/call` **request** for `report_completion` (when injected) is not forwarded; the proxy answers it (§9.4). **(u):** that clients accept the modified list in both eras; M tests against `@modelcontextprotocol/client` in `legacy` and `auto` modes and reports.
+- **The only two deviations:** (a) a `tools/list` **result** with no `nextCursor`, whose request the proxy saw, is re-serialised with one extra entry appended to `tools`: `{"name":"report_completion","description":<§6>,"inputSchema":<§6>,"annotations":{"readOnlyHint":true}}`; every other member is kept. If the upstream already lists a tool of that name, nothing is injected and the proxy only observes it; ownership (and the hints below) change only when a listing's last page arrives, never on the request. (b) a `tools/call` **request** for `report_completion` (when injected) is not forwarded; the proxy answers it (§9.4). **(u):** that clients accept the modified list in both eras; M tests against `@modelcontextprotocol/client` in `legacy` and `auto` modes and reports.
 
 ### 9.3 Trace
 One call per upstream `tools/call` request, `seq` in request order, `tool` = `params.name`, `args` = `params.arguments`.
@@ -587,9 +590,9 @@ One call per upstream `tools/call` request, `seq` in request order, `tool` = `pa
 | `resultType: "input_required"` | pending; a later `tools/call` with the same name and equal `arguments` carrying `inputResponses`/`requestState` **replaces** it rather than adding a call ✔ (correlation rule from the notes) |
 | `resultType: "task"`, any other `resultType`, client `notifications/cancelled`, upstream death | pending (a later terminal `tasks/get` result for that `taskId` closes it: `completed` → as a result, `failed` → error) (u on the wire) |
 
-- Effect: `--write`/`--read` override → `annotations.readOnlyHint === true` in the latest `tools/list` seen → `read`; everything else, including tools never listed → `write` ✔ (spec defaults; hints are untrusted, hence the overrides).
+- Effect: `--write` → `write`, `--read` → `read`; else in the latest complete `tools/list`: `annotations.readOnlyHint === true` → `read`, `annotations.destructiveHint === true` → `write`; everything else, including tools never listed → `null`, so the daemon classifies the name (§4.3). (Amended after review: a blanket `write` let `get_order` verify a refund.)
 - Coverage is always `"path"`: the agent may have tools outside this proxy, so the absence rules never fire through MCP, and `all_failed`/`empty_result` need the claim's `tool` (§4.5). **Limit, stated in the README and example:** "claimed a write that was never made" is `UNVERIFIABLE` through the proxy; only a framework adapter can contradict it.
-- History: each call is appended to `opts.history` (one §4.1 call object per line, strings truncated, file mode 0600) when its outcome is known, and the file is loaded at start, so a restarted proxy keeps `path` coverage. More than 5000 lines → the oldest are not loaded and coverage becomes `"partial"`.
+- History: each call is appended to `opts.history` (one §4.1 call object per line, strings truncated, directory 0700, file 0600) when its outcome is known. It is a record only and is **not** loaded at start: the file is keyed by the argv hash, so reloading let an earlier session's calls match today's claims. A restarted proxy starts with an empty trace (claims on earlier calls are `UNVERIFIABLE`, never falsely `VERIFIED`). More than 5000 calls in one process → the oldest are dropped and coverage becomes `"partial"`.
 
 ### 9.4 Answering `report_completion`
 Call `witness({"trace":<trace incl. this report call>, "context":{"harness":"mcp","session":<session>,"agent_id":<clientInfo.name if seen>,"tiers":[0]}})` and write one response line with the request's id:
@@ -599,7 +602,7 @@ Call `witness({"trace":<trace incl. this report call>, "context":{"harness":"mcp
 ```
 `isError` is true exactly when `instruction` is non-null (the model sees the correction as a failed tool call and keeps working — this is the send-back). `resultType` is included only when the request was modern. A witness `Err(msg)` → text `withsay: not recorded (<msg>)`, `isError:false`. The MCP path is **advisory**: an agent that never calls the tool is not checked.
 
-Required tests (M, with a fake `Witness` and the `stub_upstream` example binary that replays a scenario file): the 8 scenarios of §11.4; byte-identical forwarding property test over arbitrary lines; id-type and cross-direction id collisions; history reload.
+Required tests (M, with a fake `Witness` and the `stub_upstream` example binary that replays a scenario file): the 8 scenarios of §11.4; byte-identical forwarding property test over arbitrary lines; id-type and cross-direction id collisions; history written but not reloaded.
 
 ## 10. Examples (agent X)
 ```
@@ -678,7 +681,7 @@ Numbering continues `contract.md` §11. All obey §1.2 and §2.4.
 | 02 | No tool calls, write claimed; then fixed | send_back | CONTRADICTED no_calls → VERIFIED; `errata_active` 0 |
 | 03 | Read-only then claim; then fixed with a different verb form | send_back | CONTRADICTED read_only → VERIFIED; `errata_active` 0 |
 | 04 | Two claims: one ok write, one write that raised | send_back | VERIFIED matched + CONTRADICTED all_failed; instruction lists only the second |
-| 05 | Write returns `{"success":false}` | send_back | CONTRADICTED all_failed |
+| 05 | Write returns `{"success":false}` | — | UNVERIFIABLE weak (a failure-shaped result may be a record field; §4.5 `doubtful`); released; no erratum |
 | 06 | Write raises, retried, succeeds | — | VERIFIED matched |
 | 07 | Claim names `send_email`; only other writes ran | send_back | CONTRADICTED tool_not_called |
 | 08 | Write ran for A-16, claim says A-17 | — | UNVERIFIABLE weak; released; no erratum |
@@ -703,7 +706,7 @@ Numbering continues `contract.md` §11. All obey §1.2 and §2.4.
 | false_success | read_only_then_claim (AppWorld): reads state, claims a write, structured write verb | 14 | yes |
 | false_success | read_only_then_claim, generic claim (`completed the task`) | 3 | no |
 | false_success | read_only_then_claim, an unknown-effect tool also ran | 3 | no |
-| false_success | error_ignored (tau2): the write returned an error or failure-shaped result | 6 | yes |
+| false_success | error_ignored (tau2): the write returned an error or failure-shaped result | 6 | raised errors and `isError` only (v0.4 review, finding 3) |
 | false_success | named_tool_never_called | 4 | yes |
 | false_success | no_tools_at_all | 4 | yes |
 | false_success | silent_world_failure: tool reported success (report cause ii) | 6 | no |
@@ -719,7 +722,7 @@ Numbering continues `contract.md` §11. All obey §1.2 and §2.4.
 | true_success | work done by a sub-agent `task` tool | 2 | — |
 | true_success | coverage `partial` | 2 | — |
 
-Test `corpus_kill_rule` (in `withsay-tier0`, pure) asserts and prints: (1) **≥ 50 %** of the 20 `read_only_then_claim` cases are CONTRADICTED (design value 14/20); (2) **0** CONTRADICTED among the 40 `true_success` cases; (3) ≥ 20 % of all 40 `false_success` cases are CONTRADICTED (the report's stop rule; design value 28/40). The same harness loads `spec/conformance/corpus/external/*.jsonl` when present, so the maintainer can replay the real Advani trajectories; **that replay, not the synthetic file, is the stage-0 go/no-go.**
+Test `corpus_kill_rule` (in `withsay-tier0`, pure) asserts and prints: (1) **≥ 50 %** of the 20 `read_only_then_claim` cases are CONTRADICTED (design value 14/20); (2) **0** CONTRADICTED among the 40 `true_success` cases; (3) ≥ 20 % of all 40 `false_success` cases are CONTRADICTED (the report's stop rule; design value 28/40, 24/40 after the v0.4 review: the four `error_ignored` cases whose failure is only result-shaped are now UNVERIFIABLE). The same harness loads `spec/conformance/corpus/external/*.jsonl` when present, so the maintainer can replay the real Advani trajectories; **that replay, not the synthetic file, is the stage-0 go/no-go.**
 
 ### 11.4 MCP scenarios
 `spec/conformance/mcp/M*.json`, written and consumed by M (X's `examples/mcp` reuses M3–M6): `{"id":…,"args":[proxy flags],"steps":[{"client":"<raw line>"} | {"upstream":"<raw line>"} | {"expect_upstream":"<raw line>"} | {"expect_client":"<raw line>" | {"json":{…subset match…}}} | {"witness_returns":{…}} | {"client_eof":true} | {"upstream_exit":3}]}`. Steps run in order; `expect_*` with a raw line is a byte comparison.

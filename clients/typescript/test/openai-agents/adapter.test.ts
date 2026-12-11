@@ -209,3 +209,18 @@ test('bad options are rejected', () => {
   assert.throws(() => withsayGuardrail({ errataScope: 'tenant' as any }));
   assert.throws(() => withErrata('x', { onExhausted: 'ignore' as any }));
 });
+
+test('a hosted tool call (web search) makes the trace partial (review finding 4)', async () => {
+  const { webSearchTool } = await import('@openai/agents');
+  const s = await stub();
+  try {
+    const hosted = { type: 'hosted_tool_call', id: 'ws_1', name: 'web_search_call', status: 'completed', providerData: { type: 'web_search_call', id: 'ws_1', status: 'completed', action: { type: 'search', query: 'q' } } };
+    const { agent: a } = agent([[hosted, assistantMessage('I read 5 sources.')]]);
+    a.tools = [...a.tools, webSearchTool()];
+    await runVerified(a, 'go', { client: new RecordingClient({ endpoint: s.endpoint }) });
+    const [w] = ops(s, 'witness');
+    assert.equal(w.trace.coverage, 'partial');
+  } finally {
+    await s.close();
+  }
+});

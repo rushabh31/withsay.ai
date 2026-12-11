@@ -1,5 +1,5 @@
 // Wire protocol of `withsay serve` (frameworks.md §5): discovery, framing, result types, errors.
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { connect, type Socket } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 
@@ -146,9 +146,28 @@ export function discover(explicit?: string, env = process.env, cwd = process.cwd
   }
   for (let dir = resolve(cwd); ; dir = dirname(dir)) {
     const p = join(dir, '.withsay', 'run', 'serve.json');
-    if (existsSync(p)) return p;
+    if (existsSync(p)) return trusted(p);
     if (dirname(dir) === dir) throw new WithsayUnavailable('withsay: no daemon found (run `withsay serve`)');
   }
+}
+
+/**
+ * A serve.json found by walking up (possibly planted in an untrusted checkout) is used only when its endpoint is a
+ * unix socket or loopback TCP and, on POSIX, the file is ours and not group/world-writable. Else: no daemon.
+ */
+function trusted(file: string): string {
+  let ok = false;
+  try {
+    const info = readServeInfo(file);
+    const host = /^\[?(.*?)\]?:\d+$/.exec(String(info.addr ?? ''))?.[1] ?? '';
+    const local = info.transport === 'unix' || (info.transport === 'tcp' && /^(127\.\d+\.\d+\.\d+|::1)$/.test(host));
+    const st = statSync(file);
+    ok = local && (process.getuid === undefined || (st.uid === process.getuid() && (st.mode & 0o022) === 0));
+  } catch {
+    // unreadable or not an object: not trusted (below)
+  }
+  if (!ok) throw new WithsayUnavailable(`withsay: ignoring ${file}: not a local endpoint in a file only this user can write`);
+  return file;
 }
 
 export function readServeInfo(file: string): ServeInfo {
@@ -227,13 +246,19 @@ export class Connection {
   /** Sends one request; resolves with `result` or rejects with `WithsayError`. */
   request(id: string, op: string, params: unknown, timeoutMs: number): Promise<unknown> {
     if (this.#closed) return Promise.reject(this.#closed);
+    let line: string;
+    try {
+      line = JSON.stringify({ v: PROTOCOL, id, op, token: this.#token, params }) + '\n';
+    } catch (e) {
+      // e.g. a BigInt: a WithsayError, so adapters fail open instead of rethrowing it
+      return Promise.reject(new WithsayError('bad_request', `withsay: cannot encode the request: ${(e as Error).message}`));
+    }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         // The reply may still arrive and be recorded; never resend, drop the connection instead.
         this.#fail(new WithsayUnavailable(`withsay: no reply to ${op} within ${timeoutMs} ms`));
       }, timeoutMs);
       this.#pending.set(id, { resolve, reject, timer });
-      const line = JSON.stringify({ v: PROTOCOL, id, op, token: this.#token, params }) + '\n';
       this.#socket.write(line);
     });
   }

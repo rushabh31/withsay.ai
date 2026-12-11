@@ -51,10 +51,42 @@ test('markPartial; over 5000 calls keeps the newest and is partial', () => {
   assert.equal(p.snapshot().coverage, 'partial');
 });
 
-test('an end without a start records the call', () => {
+test('an end without a start invents nothing and marks the trace partial (review finding 12)', () => {
   const r = new TraceRecorder();
-  r.end('x', { result: 'done', tool: 'Write' });
-  assert.deepEqual(r.snapshot().calls.map((c) => [c.tool, c.pending, c.result]), [['Write', false, 'done']]);
+  r.end('x', { result: 'done' });
+  assert.deepEqual(r.snapshot(), { coverage: 'partial', calls: [] });
+});
+
+test('a repeated call id keeps both calls and marks the trace partial (review finding 6)', () => {
+  const r = new TraceRecorder();
+  r.start('call_0', 'get_order', { order_id: 'A-17' });
+  r.end('call_0', { result: { status: 'paid' } });
+  r.start('call_0', 'refund_order', { order_id: 'A-17' });
+  r.end('call_0', { result: { refunded: true } });
+  const t = r.snapshot();
+  assert.equal(t.coverage, 'partial');
+  assert.deepEqual(t.calls.map((c) => [c.id, c.tool, c.result]), [
+    ['call_0', 'get_order', { status: 'paid' }],
+    ['call_0#2', 'refund_order', { refunded: true }],
+  ]);
+  const i = new TraceRecorder(); // interleaved: outcomes go to the oldest call still pending
+  i.start('', 'a', {});
+  i.start('', 'b', {});
+  i.end('', { result: 1 });
+  i.end('', { result: 2 });
+  assert.deepEqual(i.snapshot().calls.map((c) => [c.tool, c.result]), [['a', 1], ['b', 2]]);
+});
+
+test('a BigInt or a lone surrogate in a call never breaks the snapshot (review finding 11)', () => {
+  const r = new TraceRecorder();
+  r.start('a', 't', { n: 10n, s: 'x\ud83d', 'k\ud83d': 1 }, { agent: 'sub\udc00' });
+  r.end('a', { result: ['\udc00y', 'ok \ud83d\ude00'], error: 'e\ud83d' });
+  const t = r.snapshot();
+  assert.deepEqual(t.calls[0]!.args, { n: '10', s: 'x\ufffd', 'k\ufffd': 1 });
+  assert.equal(t.calls[0]!.agent, 'sub\ufffd');
+  assert.deepEqual(t.calls[0]!.result, ['\ufffdy', 'ok \ud83d\ude00']);
+  assert.equal(t.calls[0]!.error, 'e\ufffd');
+  assert.doesNotMatch(JSON.stringify(t), /\\ud8/);
 });
 
 test('the trace stays under the byte budget by dropping the oldest calls', () => {

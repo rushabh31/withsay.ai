@@ -56,6 +56,8 @@ export function lastResult(sessionId: string): WitnessResult | undefined {
   return results.get(sessionId);
 }
 
+const isReport = (tool: string) => tool === REPORT_COMPLETION_NAME || tool.endsWith(`__${REPORT_COMPLETION_NAME}`);
+
 /** Text a write tool is about to write: `content` (Write), `new_string` (Edit), else every string argument. */
 function writtenText(input: unknown): string {
   const ti = (input ?? {}) as Record<string, unknown>;
@@ -108,6 +110,9 @@ export function withsayHooks(opts: Options = {}): Partial<Record<HookEvent, Hook
   const preToolUse = hook(async (i, toolUseId) => {
     if (i.hook_event_name !== 'PreToolUse') return {};
     const [s] = state(i);
+    // No id: a fresh one; its PostToolUse cannot pair, so the trace becomes partial instead of conflating calls.
+    const id = i.tool_use_id ?? toolUseId ?? crypto.randomUUID();
+    s.recorder.start(id, i.tool_name, i.tool_input, { agent: i.agent_id ?? null });
     if (writeTools.has(i.tool_name) || writeTools.has(i.tool_name.replace(/^mcp__.+?__/, ''))) {
       let hit = null;
       try {
@@ -116,19 +121,20 @@ export function withsayHooks(opts: Options = {}): Partial<Record<HookEvent, Hook
         failOpen(e, strict);
       }
       if (hit) {
+        s.recorder.end(id, { error: hit.text }); // refused: the write never happened
         return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: hit.text } };
       }
     }
-    s.recorder.start(i.tool_use_id ?? toolUseId ?? '', i.tool_name, i.tool_input, { agent: i.agent_id ?? null });
     return {};
   });
 
   const postToolUse = hook(async (i, toolUseId) => {
     if (i.hook_event_name !== 'PostToolUse' && i.hook_event_name !== 'PostToolUseFailure') return {};
     const [s] = state(i);
-    const id = i.tool_use_id ?? toolUseId ?? '';
-    if (i.hook_event_name === 'PostToolUse') s.recorder.end(id, { result: i.tool_response, tool: i.tool_name });
-    else s.recorder.end(id, { error: i.error, tool: i.tool_name });
+    const id = i.tool_use_id ?? toolUseId;
+    if (id === undefined) s.recorder.markPartial();
+    else if (i.hook_event_name === 'PostToolUse') s.recorder.end(id, { result: i.tool_response });
+    else s.recorder.end(id, { error: i.error });
     return i.hook_event_name === 'PostToolUse' && s.reinject ? inject(i, s, 'PostToolUse', true, false) : {};
   });
 
@@ -152,14 +158,18 @@ export function withsayHooks(opts: Options = {}): Partial<Record<HookEvent, Hook
   const stop = hook(async (i) => {
     if (i.hook_event_name !== 'Stop' && i.hook_event_name !== 'SubagentStop') return {};
     const [s] = state(i);
+    const agentId = i.agent_id ?? null;
+    const trace = s.recorder.snapshot();
+    // Whole-session trace; only another agent's report_completion is dropped, so nobody adopts foreign claims.
+    trace.calls = trace.calls.filter((c) => c.agent === agentId || !isReport(c.tool));
     const r = await client.witness({
       text: i.last_assistant_message,
-      trace: s.recorder.snapshot(),
+      trace,
       tools: opts.tools,
       harness: HARNESS,
       session: session(i),
       turn: i.prompt_id ?? null,
-      agentId: i.agent_id ?? null,
+      agentId,
       tiers,
     });
     results.set(i.session_id, r);

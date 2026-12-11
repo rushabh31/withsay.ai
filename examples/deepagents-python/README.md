@@ -68,7 +68,7 @@ all checks passed
 | --- | --- | --- |
 | A | Refund A-17 and log it in `/MEMORY.md` with `write_file`. Both succeed. | Both claims VERIFIED matched. The file holds the log line and the answer is released. |
 | B | Asked to note something in `/MEMORY.md`, the agent only calls `ls`, then claims it updated the file. | CONTRADICTED read_only. The model is sent back, calls `write_file` and re-reports. VERIFIED, and the erratum is withdrawn. |
-| C | The A-19 refund returns `{"ok": false, "error": …}`, but the agent says "Done". | CONTRADICTED all_failed. The agent is sent back and corrects its answer. The erratum stays active because the claim was false. |
+| C | The A-19 refund returns `{"isError": true, "error": …}`, but the agent says "Done". | CONTRADICTED all_failed. The agent is sent back and corrects its answer. The erratum stays active because the claim was false. |
 | D | The agent hands the investigation to the general-purpose sub-agent through `task`, then claims "analysed the logs". | UNVERIFIABLE uncovered. The answer is released and no erratum is created. Only the parent's answer is witnessed. |
 | E | Next run on C's thread. | C's erratum id is in the system prompt of every model call. |
 | F | Writes `/MEMORY.md` repeating C's struck claim, then a struck copy (`~~…~~`) with the correction. | The first `write_file` does not run, and its result is the erratum text. The struck copy passes, so `/MEMORY.md` holds only the corrected line. VERIFIED. |

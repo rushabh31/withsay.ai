@@ -206,11 +206,20 @@ class WithsayMiddleware(AgentMiddleware[WithsayState, Any, Any]):
 
     @staticmethod
     def _end(rec: TraceRecorder, call_id: str, out: ToolMessage | Command[Any]) -> ToolMessage | Command[Any]:
-        if isinstance(out, ToolMessage):
-            failed = out.status == "error"
-            rec.end(call_id, result=None if failed else out.content, error=out.text if failed else None)
-        else:
-            rec.end(call_id)  # a Command: the call succeeded, its result is a state update
+        if isinstance(out, Command):
+            # Deep Agents' task/write_file answer through a ToolMessage inside the update: record that.
+            update = out.update
+            pairs = update.items() if isinstance(update, dict) else update if isinstance(update, (list, tuple)) else ()
+            msgs = [m for p in pairs if isinstance(p, tuple) and len(p) == 2 and p[0] == "messages"
+                    for m in (p[1] if isinstance(p[1], list) else [p[1]])]  # fmt: skip
+            msg = next((m for m in msgs if isinstance(m, ToolMessage) and m.tool_call_id == call_id), None)
+            if msg is None:  # e.g. a parent-graph Command: what it did is unknown here, never "nothing"
+                rec.end(call_id, result={"command": [p[0] for p in pairs if isinstance(p, tuple)]}, pending=True)
+                return out
+            WithsayMiddleware._end(rec, call_id, msg)
+            return out
+        failed = out.status == "error"
+        rec.end(call_id, result=None if failed else out.content, error=out.text if failed else None)
         return out
 
     def wrap_tool_call(

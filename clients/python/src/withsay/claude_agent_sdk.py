@@ -129,7 +129,8 @@ class _Hooks:
         self.recorders: dict[str, TraceRecorder] = {}
         self.injected: dict[str, str] = {}  # last errata text injected, per session
         self.compacted: set[str] = set()  # sessions with a PreCompact since the last injection
-        self.retries: dict[tuple[str, str | None, str | None], int] = {}
+        self.retries: dict[tuple[str, str, str | None], int] = {}
+        self.prompts: dict[str, int] = {}  # prompts seen per session: the turn key when prompt_id is absent
 
     async def _call(self, method: str, *args: Any, **kwargs: Any) -> Any:
         fn = getattr(self.client, method)
@@ -166,6 +167,7 @@ class _Hooks:
         sid = self._sid(cast(dict[str, Any], input))
         first = sid not in self.recorders
         self._recorder(sid)
+        self.prompts[sid] = self.prompts.get(sid, 0) + 1
         force = sid in self.compacted
         self.compacted.discard(sid)
         return await self._errata(sid, "UserPromptSubmit", snapshot=first, force=force)
@@ -229,7 +231,7 @@ class _Hooks:
             fail_open(e, strict=self.strict)
             return {}
         _last[sid] = result
-        key = (sid, turn, agent)
+        key = (sid, turn or f"#{self.prompts.get(sid, 0)}", agent)
         if result.instruction is None or self.retries.get(key, 0) >= self.max_retries:
             return {}  # released; a contradiction left standing stays an active erratum
         self.retries[key] = self.retries.get(key, 0) + 1

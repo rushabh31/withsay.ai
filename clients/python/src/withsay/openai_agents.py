@@ -135,6 +135,13 @@ def _state(
     return st
 
 
+def _check_hosted(rec: TraceRecorder, agent: Agent[Any]) -> None:
+    """Hosted tools (WebSearchTool, FileSearchTool, CodeInterpreterTool, HostedMCPTool, ...) run server-side and
+    never reach the hooks: an agent that has one cannot have a full trace."""
+    if any(not isinstance(t, FunctionTool) for t in agent.tools):
+        rec.mark_partial()
+
+
 async def _call(client: Client | AsyncClient, method: str, *args: Any, **kwargs: Any) -> Any:
     fn = getattr(client, method)
     if inspect.iscoroutinefunction(fn):
@@ -182,6 +189,7 @@ class WithsayHooks(RunHooks[Any]):
             await self.inner.on_llm_end(context, agent, response)
 
     async def on_agent_start(self, context: Any, agent: Agent[Any]) -> None:
+        _check_hosted(self._rec(), agent)
         if self.inner:
             await self.inner.on_agent_start(context, agent)
 
@@ -225,6 +233,7 @@ def withsay_guardrail(**options: Any) -> OutputGuardrail[Any]:
         if st is None:
             own.gated = False  # unbound: every run is its own attempt
             st = own
+        _check_hosted(st.recorder, agent)
         return await _gate(st, output)
 
     return OutputGuardrail(guardrail_function=withsay, name="withsay")

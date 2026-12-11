@@ -51,7 +51,9 @@ def get_order(order_id: str) -> dict[str, Any]:
 def refund_order(order_id: str) -> dict[str, Any]:
     """Refund an order in full."""
     if order_id in PAYMENT_OUTAGE:
-        return {"ok": False, "error": "payment API 503: refund not processed"}
+        # isError marks the call failed (the MCP convention). A field such as {"ok": False} could be part
+        # of a record, so withsay does not read it as a failure.
+        return {"isError": True, "error": "payment API 503: refund not processed"}
     ORDERS[order_id]["status"] = "refunded"
     return {"ok": True, "order_id": order_id, "status": "refunded"}
 

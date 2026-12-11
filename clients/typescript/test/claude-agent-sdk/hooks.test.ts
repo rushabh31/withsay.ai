@@ -111,7 +111,7 @@ describe('withsayHooks', STUB_ONLY, () => {
     await t.done();
   });
 
-  test('write-back refusal: a re-asserted struck claim is denied and never enters the trace', async () => {
+  test('write-back refusal: a re-asserted struck claim is denied and recorded as a failed call, as in Python', async () => {
     const t = await setup({ reasserts: (p) => ({ erratum: p.text.includes('refunded order A-17') ? ERRATUM : null }) }, { tools: { save_note: 'write', get_order: 'read' } });
     const s = session();
     const deny = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: ERRATUM.text } };
@@ -127,7 +127,42 @@ describe('withsayHooks', STUB_ONLY, () => {
       ['Order A-17 is pending.', s.id],
     ]);
     await fire(t.hooks, s.stop());
-    assert.deepEqual(t.ops('witness')[0].trace.calls.map((c: any) => c.id), ['w4', 'r1']);
+    assert.deepEqual(t.ops('witness')[0].trace.calls.map((c: any) => [c.id, c.error === ERRATUM.text, c.pending]), [
+      ['w1', true, false],
+      ['w2', true, false],
+      ['w3', true, false],
+      ['w4', false, true],
+      ['r1', false, true],
+    ]);
+    await t.done();
+  });
+
+  test('another agent\'s report_completion is dropped, as in Python (review finding 12)', async () => {
+    const t = await setup();
+    const s = session();
+    const sub = { agent_id: 'sub-1', agent_type: 'general' };
+    await fire(t.hooks, { ...s.pre('r0', 'mcp__withsay__report_completion', report), ...sub } as HookInput);
+    await fire(t.hooks, s.pre('g1', 'Read', { file_path: 'x' }));
+    await fire(t.hooks, s.stop());
+    await fire(t.hooks, s.subagentStop());
+    const [main, subagent] = t.ops('witness');
+    assert.deepEqual(main.trace.calls.map((c: any) => c.id), ['g1']);
+    assert.deepEqual(subagent.trace.calls.map((c: any) => c.id), ['r0', 'g1']);
+    await t.done();
+  });
+
+  test('tool calls without an id are never conflated: the trace is partial (review finding 6)', async () => {
+    const t = await setup();
+    const s = session();
+    const noId = (i: HookInput) => ({ ...i, tool_use_id: undefined }) as unknown as HookInput;
+    await fire(t.hooks, noId(s.pre('', 'mcp__shop__get_order', { order_id: 'A-17' })));
+    await fire(t.hooks, noId(s.post('', 'mcp__shop__get_order', {}, { status: 'paid' })));
+    await fire(t.hooks, noId(s.pre('', 'mcp__shop__refund_order', { order_id: 'A-17' })));
+    await fire(t.hooks, s.stop());
+    const [w] = t.ops('witness');
+    assert.equal(w.trace.coverage, 'partial');
+    assert.deepEqual(w.trace.calls.map((c: any) => c.tool), ['mcp__shop__get_order', 'mcp__shop__refund_order']);
+    assert.ok(w.trace.calls.every((c: any) => c.id && !c.id.includes('#')), 'each call got its own id');
     await t.done();
   });
 

@@ -39,8 +39,9 @@ Checked against google-adk 2.16.1 (google-genai 3.9.0) on CPython 3.11 and 3.14:
   (unverified against a live Gemini backend: no network in tests).
 - `LlmRequest.append_instructions(list[str])` joins onto the system instruction with a blank line.
 - `LoopAgent(name, sub_agents, max_iterations)` stops on `EventActions(escalate=True)`; deprecated.
-- Not verified: Workflow nodes, live (bidi) mode, Gemini server-side tools (`google_search` never passes the
-  tool callbacks, so a trace may miss them while saying `coverage: "full"`).
+- Model-side tools (`google_search`, code execution, `url_context`, ...: a `types.Tool` in the request config with
+  no function declarations) never pass the tool callbacks, so the trace is marked partial when one is configured.
+- Not verified: Workflow nodes, live (bidi) mode.
 """
 
 from __future__ import annotations
@@ -193,7 +194,10 @@ class WithsayPlugin(BasePlugin):
         self, *, callback_context: CallbackContext, llm_request: LlmRequest
     ) -> LlmResponse | None:
         sid, agent = self._sid(callback_context), callback_context.agent_name
-        self._recorder(callback_context)
+        rec = self._recorder(callback_context)
+        # A model-side tool (google_search, code execution, url_context, ...) never reaches the tool callbacks.
+        if any(not getattr(t, "function_declarations", None) for t in (llm_request.config.tools or [])):
+            rec.mark_partial()
         extra: list[str] = []
         if agent in self._looped and self._gated(agent) and (pending := callback_context.state.get(STATE_INSTRUCTION)):
             extra.append(str(pending))
@@ -250,7 +254,8 @@ class WithsayPlugin(BasePlugin):
     async def before_tool_callback(
         self, *, tool: BaseTool, tool_args: dict[str, Any], tool_context: ToolContext
     ) -> dict[str, Any] | None:
-        call_id = tool_context.function_call_id or ""
+        # No id: a fresh one; its end cannot pair, so the trace becomes partial instead of conflating calls.
+        call_id = tool_context.function_call_id or "adk-" + uuid.uuid4().hex
         if tool.name == SEND_BACK_TOOL:
             return {"withsay": self._pending.pop(call_id, "")}
         rec = self._recorder(tool_context)

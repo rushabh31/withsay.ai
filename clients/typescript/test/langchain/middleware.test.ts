@@ -1,9 +1,9 @@
 // withsayMiddleware inside real createAgent / createDeepAgent graphs with a scripted model, against the stub. No network.
 import assert from 'node:assert/strict';
 import { after, describe, test } from 'node:test';
-import { MemorySaver } from '@langchain/langgraph';
+import { Command, MemorySaver } from '@langchain/langgraph';
 import { createDeepAgent } from 'deepagents';
-import { AIMessage, createAgent, HumanMessage, SystemMessage, tool } from 'langchain';
+import { AIMessage, createAgent, HumanMessage, SystemMessage, ToolMessage, tool } from 'langchain';
 import { Client, REPORT_COMPLETION_SCHEMA, WithsayContradicted, WithsayUnavailable } from 'withsay';
 import { CAPABILITIES, lastResult, reportCompletion, TESTED_WITH, withsayMiddleware, type Options } from 'withsay/langchain';
 import { StubServer, type Handler } from 'withsay/testing';
@@ -143,6 +143,23 @@ describe('createAgent', STUB_ONLY, () => {
     assert.match(res.messages[2]!.text, /^Error: disk full\n Please fix your mistakes\.$/);
     const [call] = s.ops('witness')[0].trace.calls;
     assert.deepEqual([call.tool, call.error, call.pending], ['broken', 'disk full', false]);
+    await s.done();
+  });
+
+  test('a tool returning a Command is recorded from its ToolMessage, never as null (review finding 2)', async () => {
+    const s = await setup();
+    const answer = (content: string, status?: 'error') => async (_: unknown, config: any) =>
+      new Command({ update: { messages: [new ToolMessage({ content, tool_call_id: config.toolCall.id, ...(status ? { status } : {}) })] } });
+    const schema = { type: 'object' as const, properties: {} };
+    const createIssue = tool(answer('opened issue #42'), { name: 'create_issue', description: 'Open an issue.', schema });
+    const closeIssue = tool(answer('no such issue', 'error'), { name: 'close_issue', description: 'Close an issue.', schema });
+    const model = new ScriptedModel([calls(['create_issue', {}]), calls(['close_issue', {}]), new AIMessage('done')]);
+    await createAgent({ model, tools: [createIssue, closeIssue], middleware: [s.middleware] }).invoke(go, CFG);
+    const trace = s.ops('witness')[0].trace.calls.map((c: any) => [c.tool, c.result, c.error]);
+    assert.deepEqual(trace, [
+      ['create_issue', 'opened issue #42', null],
+      ['close_issue', null, 'no such issue'],
+    ]);
     await s.done();
   });
 

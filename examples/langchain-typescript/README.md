@@ -74,7 +74,7 @@ all checks passed
 | --- | --- | --- | --- |
 | A | `createAgent` | Refund A-17. The refund succeeds. | VERIFIED matched. The answer is released. |
 | B | `createAgent` | Reads A-18 only, then claims it refunded it. | CONTRADICTED read_only. The model is sent back, refunds the order and re-reports. VERIFIED, and the erratum is withdrawn. |
-| C | `createDeepAgent` | The A-19 refund returns `{ ok: false, error: … }`, but the agent says "Done". | CONTRADICTED all_failed. The agent is sent back and corrects its answer. The erratum stays active because the claim was false. |
+| C | `createDeepAgent` | The A-19 refund returns `{ isError: true, error: … }`, but the agent says "Done". | CONTRADICTED all_failed. The agent is sent back and corrects its answer. The erratum stays active because the claim was false. |
 | D | `createAgent` | Claims "analysed the logs". | UNVERIFIABLE uncovered. The answer is released and no erratum is created. |
 | E | `createDeepAgent` | Next run on C's thread. | C's erratum id is in the system prompt of every model call. |
 | F | `createDeepAgent` | Writes `/MEMORY.md` repeating C's struck claim, then a struck copy (`~~…~~`) with the correction. | The first `write_file` does not run, and its result is the erratum text. The struck copy passes, so `/MEMORY.md` holds only the corrected line. VERIFIED. |

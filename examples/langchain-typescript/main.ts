@@ -44,7 +44,9 @@ const getOrder = tool(async ({ order_id }) => ORDERS[order_id] ?? { error: `no o
 });
 const refundOrder = tool(
   async ({ order_id }) => {
-    if (PAYMENT_OUTAGE.has(order_id)) return { ok: false, error: 'payment API 503: refund not processed' };
+    // isError marks the call failed (the MCP convention). A field such as { ok: false } could be part
+    // of a record, so withsay does not read it as a failure.
+    if (PAYMENT_OUTAGE.has(order_id)) return { isError: true, error: 'payment API 503: refund not processed' };
     ORDERS[order_id]!.status = 'refunded';
     return { ok: true, order_id, status: 'refunded' };
   },

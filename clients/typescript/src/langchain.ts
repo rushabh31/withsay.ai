@@ -161,11 +161,16 @@ export function withsayMiddleware(opts: Options = {}): AgentMiddleware {
         if (keep || !(e instanceof Error)) throw e;
         return new lc.ToolMessage({ content: `${e}\n Please fix your mistakes.`, tool_call_id: id ?? '', name, status: 'error' });
       }
-      if (lc.ToolMessage.isInstance(out)) {
+      // A Command (Deep Agents' task, write_file) answers through a ToolMessage inside its update: record that.
+      const update = (out as { update?: unknown } | undefined)?.update;
+      const pairs: unknown[] = Array.isArray(update) ? update : update && typeof update === 'object' ? Object.entries(update) : [];
+      const msgs = pairs.flatMap((p) => (Array.isArray(p) && p[0] === 'messages' ? [p[1]].flat() : []));
+      const msg = lc.ToolMessage.isInstance(out) ? out : msgs.find((m) => lc.ToolMessage.isInstance(m) && m.tool_call_id === callId);
+      if (lc.ToolMessage.isInstance(msg)) {
         // `status` is undefined on success in JS.
-        if (out.status === 'error') rec.end(callId, { error: out.text });
-        else rec.end(callId, { result: out.content });
-      } else rec.end(callId); // a Command: succeeded, its result is a state update
+        if (msg.status === 'error') rec.end(callId, { error: msg.text });
+        else rec.end(callId, { result: msg.content });
+      } else rec.end(callId, { result: { command: pairs.map((p) => (Array.isArray(p) ? p[0] : null)) }, pending: true }); // e.g. a parent-graph Command: unknown here, never "nothing"
       return out as ToolMessageT;
     },
 

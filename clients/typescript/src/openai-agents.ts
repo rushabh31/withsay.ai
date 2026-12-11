@@ -127,7 +127,7 @@ function record(rec: TraceRecorder, items: readonly unknown[]): void {
     } else if (i.type === 'function_call_result') {
       const text = typeof i.output === 'string' ? i.output : i.output?.type === 'text' ? i.output.text : undefined;
       const failed = typeof text === 'string' && (text.startsWith('ERROR:') || text === SDK_TOOL_ERROR);
-      rec.end(i.callId, failed ? { error: text, tool: i.name } : { result: text ?? i.output, tool: i.name });
+      rec.end(i.callId, failed ? { error: text } : { result: text ?? i.output });
     } else if (typeof i.type === 'string' && i.type.endsWith('_call')) {
       rec.markPartial(); // hosted, computer and shell calls are not traced
     }

@@ -1,6 +1,6 @@
 // Test 27 (frameworks.md §11.1): framing, reconnect, every error code, WithsayUnavailable, schema copy, import graph.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
@@ -252,7 +252,7 @@ describe('unavailable and discovery', () => {
   test('explicit → $WITHSAY_SERVE → walk up from cwd', () => {
     const run = join(dir, 'proj', '.withsay', 'run');
     mkdirSync(run, { recursive: true });
-    writeFileSync(join(run, 'serve.json'), '{}');
+    writeFileSync(join(run, 'serve.json'), JSON.stringify({ v: 1, transport: 'unix', path: join(run, 'serve.sock') }));
     const nested = join(dir, 'proj', 'a', 'b');
     mkdirSync(nested, { recursive: true });
     const other = join(dir, 'other.json');
@@ -261,6 +261,42 @@ describe('unavailable and discovery', () => {
     assert.equal(discover(undefined, { WITHSAY_SERVE: other }, nested), other);
     assert.equal(discover(undefined, {}, nested), join(run, 'serve.json'));
     assert.throws(() => discover(undefined, {}, dir), WithsayUnavailable);
+  });
+  test('a discovered serve.json is trusted only for a local endpoint in a file only this user can write (review finding 9)', () => {
+    const proj = join(dir, 'untrusted');
+    const run = join(proj, '.withsay', 'run');
+    mkdirSync(run, { recursive: true });
+    const f = join(run, 'serve.json');
+    const write = (info: object, mode = 0o600) => (writeFileSync(f, JSON.stringify(info)), chmodSync(f, mode));
+    const tcp = (addr: string) => ({ v: 1, transport: 'tcp', addr, token: 't' });
+    for (const addr of ['127.0.0.1:7000', '[::1]:7000']) {
+      write(tcp(addr));
+      assert.equal(discover(undefined, {}, proj), f, addr);
+    }
+    for (const addr of ['10.0.0.5:7000', 'evil.example:7000', '0.0.0.0:7000', 'localhost.evil.example:7000']) {
+      write(tcp(addr));
+      assert.throws(() => discover(undefined, {}, proj), WithsayUnavailable, addr);
+    }
+    for (const junk of ['null', '{', '[]']) {
+      writeFileSync(f, junk);
+      assert.throws(() => discover(undefined, {}, proj), WithsayUnavailable, junk);
+    }
+    write({ v: 1, transport: 'unix', path: join(run, 's.sock') }, 0o666);
+    if (process.platform !== 'win32') assert.throws(() => discover(undefined, {}, proj), WithsayUnavailable, 'world-writable');
+    write(tcp('10.0.0.5:7000'));
+    assert.equal(discover(f, {}, proj), f, 'an explicit endpoint is the caller\'s choice');
+    assert.equal(discover(undefined, { WITHSAY_SERVE: f }, proj), f);
+  });
+  test('an unencodable request is a WithsayError, not a thrown TypeError (review finding 11)', async () => {
+    const srv = await StubServer.start();
+    const c = new Client({ endpoint: srv.endpoint });
+    try {
+      await assert.rejects(c.witness({ claims: [{ verb: 'read', object: 'rows', count: 1n as unknown as number }] }), code('bad_request'));
+      assert.equal((await c.health()).protocol, 1, 'the connection survives');
+    } finally {
+      await c.close();
+      await srv.close();
+    }
   });
 });
 

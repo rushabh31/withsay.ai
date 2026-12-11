@@ -115,6 +115,39 @@ def test_discovery_order(stub: StubServer, tmp_path: Path, monkeypatch: pytest.M
     assert Client(stub.endpoint).health()["protocol"] == 1  # explicit argument outranks both
 
 
+def test_discovered_serve_json_needs_local_endpoint_and_owner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review finding 9: a serve.json planted in a checkout must not send traces to a remote host."""
+    from withsay._proto import discover
+
+    monkeypatch.delenv("WITHSAY_SERVE", raising=False)
+    run = tmp_path / ".withsay" / "run"
+    run.mkdir(parents=True)
+    f = run / "serve.json"
+    monkeypatch.chdir(tmp_path)
+
+    def write(info: dict[str, Any], mode: int = 0o600) -> None:
+        f.write_text(json.dumps(info))
+        f.chmod(mode)
+
+    def tcp(addr: str) -> dict[str, Any]:
+        return {"v": 1, "transport": "tcp", "addr": addr, "token": "t"}
+
+    for addr in ("127.0.0.1:7000", "[::1]:7000"):
+        write(tcp(addr))
+        assert discover().address == addr
+    for addr in ("10.0.0.5:7000", "evil.example:7000", "0.0.0.0:7000"):
+        write(tcp(addr))
+        with pytest.raises(WithsayUnavailable):
+            discover()
+    write({"v": 1, "transport": "unix", "path": str(run / "s.sock")}, 0o666)
+    with pytest.raises(WithsayUnavailable):  # world-writable
+        discover()
+    write(tcp("10.0.0.5:7000"))
+    assert discover(f).address == "10.0.0.5:7000"  # an explicit endpoint is the caller's choice
+    monkeypatch.setenv("WITHSAY_SERVE", str(f))
+    assert discover().address == "10.0.0.5:7000"
+
+
 def test_unavailable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("WITHSAY_SERVE", raising=False)
     monkeypatch.chdir(tmp_path)
@@ -273,3 +306,14 @@ def test_fail_open(caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyP
         fail_open(err)
         fail_open(WithsayError("internal", "x"))
     assert len(caplog.records) == 1 and "down" in caplog.records[0].getMessage()
+
+
+def test_unencodable_request_is_a_withsay_error() -> None:
+    """Review finding 11: an encode failure must reach adapters as WithsayError (fail-open), never a raw exception."""
+    from withsay._proto import encode
+
+    line = encode("r1", "witness", {"text": "done \ud83d"}, None)
+    assert json.loads(line)["params"]["text"] == "done ?"
+    with pytest.raises(WithsayError) as e:
+        encode("r1", "witness", {"claims": [object()]}, None)
+    assert e.value.code == "bad_request"

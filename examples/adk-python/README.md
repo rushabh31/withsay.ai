@@ -60,7 +60,7 @@ all checks passed
 | --- | --- | --- |
 | A | Refund A-17. The refund succeeds. | VERIFIED matched. The answer is released. |
 | B | Reads A-18 only, then claims it refunded it. | CONTRADICTED read_only. The blocked answer never reaches the caller. The model is sent back, refunds the order and re-reports. VERIFIED, and the erratum is withdrawn. |
-| C | The A-19 refund returns `{"ok": false, "error": …}`, but the agent says "Done". | CONTRADICTED all_failed. The agent is sent back and corrects its answer. The erratum stays active because the claim was false. |
+| C | The A-19 refund returns `{"isError": true, "error": …}`, but the agent says "Done". | CONTRADICTED all_failed. The agent is sent back and corrects its answer. The erratum stays active because the claim was false. |
 | D | Claims "analysed the logs". | UNVERIFIABLE uncovered. The answer is released and no erratum is created. |
 | E | Next run in C's session. | C's erratum id appears in the model's system prompt. |
 | F | Tries to save a note that repeats C's struck claim. | `save_note` is not executed. The model gets the erratum text as the tool's error result, then saves a correct note (VERIFIED). |

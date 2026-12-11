@@ -263,3 +263,25 @@ async def test_standalone_trace_is_partial_when_unlabelled_or_resumed() -> None:
             a.output_guardrails = [withsay_guardrail(client=client, **opts)]
             await Runner.run(a, "go", run_config=OFFLINE)
         assert [w["trace"]["coverage"] for w in stub.ops("witness")] == ["partial", "partial"]
+
+
+@pytest.mark.parametrize("standalone", [False, True])
+async def test_hosted_tools_make_the_trace_partial(standalone: bool) -> None:
+    """Review finding 4: hosted tools (WebSearchTool, FileSearchTool, ...) run server-side, never reach the hooks."""
+    from agents import CodeInterpreterTool, FileSearchTool, WebSearchTool
+
+    with StubServer() as stub:
+        client = RecordingClient(stub.endpoint)
+        interpreter = CodeInterpreterTool(tool_config={"type": "code_interpreter", "container": {"type": "auto"}})
+        for hosted in (WebSearchTool(), FileSearchTool(vector_store_ids=["vs"]), interpreter):
+            a, _ = agent([assistant_message("I read 5 sources.")])
+            a.tools = [*a.tools, hosted]
+            if standalone:  # guardrail only, no WithsayHooks
+                label = sid()
+                a.output_guardrails = [withsay_guardrail(client=client, session=label)]
+                await Runner.run(a, "go", run_config=OFFLINE)
+            else:
+                await run_verified(a, "go", client=client, run_config=OFFLINE)
+        plain, _ = agent([assistant_message("ok")])
+        await run_verified(plain, "go", client=client, run_config=OFFLINE)
+        assert [w["trace"]["coverage"] for w in stub.ops("witness")] == ["partial", "partial", "partial", "full"]
