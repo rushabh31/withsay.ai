@@ -102,8 +102,10 @@ fn row5_stop_hook_blocks_once_and_never_fails() {
     let input = stop_json("s1", &repo, "Pushed to origin/main.");
     let t = Instant::now();
     let out = e.run(&repo, &["hook", "claude-code", "stop"], Some(&input));
+    // Process start-up is several times slower on Windows runners; the 500 ms budget is for Unix.
+    let budget = if cfg!(windows) { 3000 } else { 500 };
     assert!(
-        t.elapsed().as_millis() < 500,
+        t.elapsed().as_millis() < budget,
         "stop hook took {:?}",
         t.elapsed()
     );
