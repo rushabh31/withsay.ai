@@ -113,9 +113,10 @@ pub fn run(cli: Cli) -> i32 {
             session,
             read,
             write,
+            sources,
             otel,
             upstream,
-        } => crate::engine::mcp(&ctx, session, read, write, &otel, upstream),
+        } => crate::engine::mcp(&ctx, session, read, write, &sources, &otel, upstream),
         Cmd::Watch { .. } | Cmd::Export { .. } => Err(usage("not available in this version")),
     };
     match res {

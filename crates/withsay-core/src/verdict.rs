@@ -163,9 +163,9 @@ pub enum Observed {
         /// "percent", "money", "year", "month", "number" or "quote".
         kind: String,
         claimed: String,
-        /// The conflicting value (rule `conflict` only).
+        /// The conflicting value (rule `conflict`), or the table's row count (`rows_found`, `rows_conflict`).
         found: Option<String>,
-        /// Index of the source that decided the claim (`found` / `conflict`).
+        /// Index of the source that decided the claim (`found`, `conflict`, `rows_*`, `misquote`).
         source: Option<u32>,
         sources: u32,
         /// Up to 16 `[source, sentence]` pairs of evidence clauses.
@@ -219,7 +219,7 @@ impl TraceRule {
     }
 }
 
-/// The source-grounding rule that decided a `fact.value` claim (frameworks.md §16.4).
+/// The source-grounding rule that decided a `fact.value` claim (frameworks.md §16.4, §17.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GroundRule {
@@ -228,25 +228,31 @@ pub enum GroundRule {
     Absent,
     Conflict,
     Ambiguous,
+    RowsFound,
+    RowsConflict,
+    Misquote,
 }
 
 impl GroundRule {
     pub fn verdict(&self) -> Verdict {
+        use GroundRule::*;
         match self {
-            GroundRule::Found => Verdict::Verified,
-            GroundRule::Conflict => Verdict::Contradicted,
-            GroundRule::Hedged | GroundRule::Absent | GroundRule::Ambiguous => {
-                Verdict::Unverifiable
-            }
+            Found | RowsFound => Verdict::Verified,
+            Conflict | RowsConflict | Misquote => Verdict::Contradicted,
+            Hedged | Absent | Ambiguous => Verdict::Unverifiable,
         }
     }
     pub fn as_str(&self) -> &'static str {
+        use GroundRule::*;
         match self {
-            GroundRule::Hedged => "hedged",
-            GroundRule::Found => "found",
-            GroundRule::Absent => "absent",
-            GroundRule::Conflict => "conflict",
-            GroundRule::Ambiguous => "ambiguous",
+            Hedged => "hedged",
+            Found => "found",
+            Absent => "absent",
+            Conflict => "conflict",
+            Ambiguous => "ambiguous",
+            RowsFound => "rows_found",
+            RowsConflict => "rows_conflict",
+            Misquote => "misquote",
         }
     }
 }
@@ -478,6 +484,7 @@ pub fn reason(claim: &Claim, obs: &Observation, verdict: Verdict) -> String {
                 claimed,
                 found,
                 source,
+                evidence,
                 ..
             },
             _,
@@ -497,6 +504,20 @@ pub fn reason(claim: &Claim, obs: &Observation, verdict: Verdict) -> String {
                     "the supplied sources give more than one value here".into()
                 }
                 GroundRule::Hedged => "hedged or negated, so not checked".into(),
+                GroundRule::RowsFound => {
+                    format!("the table in the supplied source {name} has {claimed} rows")
+                }
+                GroundRule::RowsConflict => format!(
+                    "the table in the supplied source {name} has {} rows, not {claimed}",
+                    found.as_deref().unwrap_or("another number of")
+                ),
+                // G12: the sentence index only, never the source's wording.
+                GroundRule::Misquote => match evidence.first() {
+                    Some([_, n]) => {
+                        format!("the supplied source {name} words this differently (sentence {n})")
+                    }
+                    None => format!("the supplied source {name} words this differently"),
+                },
             }
         }
         _ if !fits(claim.claim_type, &obs.observed) => {
@@ -1236,6 +1257,54 @@ mod tests {
         assert_eq!(v["ref"], "refs/heads/main");
         assert_eq!(v["remotes"][0]["relation"], "equal");
         assert!(v.get("GitPush").is_none());
+    }
+
+    #[test]
+    fn ground_rows_and_misquote() {
+        let g = |rule, found: Option<&str>| {
+            let mut o = obs(Observed::Ground {
+                rule,
+                kind: "number".into(),
+                claimed: "5".into(),
+                found: found.map(Into::into),
+                source: Some(0),
+                sources: 1,
+                evidence: vec![[0, 3]],
+            });
+            o.inputs = serde_json::json!({"sources": [{"name": "q3.md"}]});
+            o
+        };
+        let c = claim(ClaimType::FactValue, ClaimObject::default());
+        for (rule, found, want, why) in [
+            (
+                GroundRule::RowsFound,
+                Some("5"),
+                V,
+                "the table in the supplied source q3.md has 5 rows",
+            ),
+            (
+                GroundRule::RowsConflict,
+                Some("7"),
+                C,
+                "the table in the supplied source q3.md has 7 rows, not 5",
+            ),
+            (
+                GroundRule::Misquote,
+                None,
+                C,
+                "the supplied source q3.md words this differently (sentence 3)",
+            ),
+        ] {
+            let o = g(rule, found);
+            assert_eq!(decide(&c, &o), want);
+            assert_eq!(reason(&c, &o, want), why);
+            let v = serde_json::to_value(&o.observed).unwrap();
+            assert_eq!(v["rule"], rule.as_str());
+            assert_eq!(
+                serde_json::from_value::<GroundRule>(v["rule"].clone()).unwrap(),
+                rule
+            );
+        }
     }
 
     #[test]

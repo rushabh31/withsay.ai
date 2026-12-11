@@ -17,6 +17,17 @@ const EXTRACTED_BY: &str = "ground@0.7.0";
 pub struct Doc<'a> {
     pub name: &'a str,
     pub text: &'a str,
+    pub origin: Origin,
+}
+
+/// Where a document came from (§17 G14).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// Supplied by the app: complete by declaration (G5).
+    App,
+    /// A string result of a trace call. `conflicts` = the trace's effective coverage is `full` and no call is
+    /// truncated, so its clauses may be conflict evidence; `cut` = this call's result was truncated.
+    Trace { conflicts: bool, cut: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,6 +238,11 @@ pub struct Index {
     all: Vec<Val>,
     /// Normalised full text per source, for quotes.
     flat: Vec<String>,
+    /// Normalised sentences per source, for G11.
+    sents: Vec<Vec<String>>,
+    /// Per source: may it be conflict evidence (G14)?
+    conflicts: Vec<bool>,
+    tables: Vec<Table>,
     n: u32,
 }
 
@@ -234,32 +250,68 @@ pub fn index(docs: &[Doc]) -> Index {
     let mut found = Vec::new();
     let mut all = Vec::new();
     let mut flat = Vec::new();
+    let mut sents = Vec::new();
+    let mut tables = Vec::new();
     for (si, d) in docs.iter().enumerate() {
         flat.push(format!(" {} ", quote_norm(d.text)));
-        for (ti, s) in sentences(d.text).into_iter().enumerate() {
-            let (rest, quotes) = take_quotes(&s);
-            all.extend(quotes.into_iter().map(|q| q.0));
-            for c in clauses(&rest) {
-                all.extend(c.vals.iter().cloned());
-                found.push((si as u32, ti as u32, c));
+        let mut norm = Vec::new();
+        // `sentences` splits each line on its own, so line by line gives the same sentence indices.
+        let mut first_sent = Vec::new();
+        for line in d.text.lines() {
+            first_sent.push(norm.len() as u32);
+            for s in sentences(line) {
+                let ti = norm.len() as u32;
+                norm.push(quote_norm(&s));
+                let (rest, quotes) = take_quotes(&s);
+                all.extend(quotes.into_iter().map(|q| q.0));
+                for c in clauses(&rest) {
+                    all.extend(c.vals.iter().cloned());
+                    found.push((si as u32, ti, c));
+                }
             }
         }
+        // A cut trace result may end inside a table, so its row count says nothing.
+        if !matches!(d.origin, Origin::Trace { cut: true, .. }) {
+            tables.extend(find_tables(d.text, si as u32, &first_sent));
+        }
+        sents.push(norm);
     }
     Index {
         clauses: found,
         all,
         flat,
+        sents,
+        conflicts: docs
+            .iter()
+            .map(|d| {
+                matches!(
+                    d.origin,
+                    Origin::App
+                        | Origin::Trace {
+                            conflicts: true,
+                            ..
+                        }
+                )
+            })
+            .collect(),
+        tables,
         n: docs.len() as u32,
     }
 }
 
 /// `inputs` of a grounding observation: each source's name, hash and size, never its text (G6).
 pub fn inputs(docs: &[Doc], privacy: &Privacy) -> Value {
-    json!({"sources": docs.iter().map(|d| json!({
-        "name": redact_excerpt(d.name, privacy),
-        "sha256": sha256_hex(d.text.as_bytes()),
-        "bytes": d.text.len(),
-    })).collect::<Vec<_>>()})
+    json!({"sources": docs.iter().map(|d| {
+        let mut s = json!({
+            "name": redact_excerpt(d.name, privacy),
+            "sha256": sha256_hex(d.text.as_bytes()),
+            "bytes": d.text.len(),
+        });
+        if matches!(d.origin, Origin::Trace { .. }) {
+            s["from"] = "trace".into();
+        }
+        s
+    }).collect::<Vec<_>>()})
 }
 
 /// §16.4: the first row that applies.
@@ -297,7 +349,10 @@ fn decide(c: &GroundClaim, ix: &Index) -> Decided {
         let needle = format!(" {} ", c.val.quote);
         return match ix.flat.iter().position(|f| f.contains(&needle)) {
             Some(i) => (Found, None, Some(i as u32), vec![]),
-            None => (Absent, None, None, vec![]),
+            None => match misquote(c, ix) {
+                Some((si, ti)) => (Misquote, None, Some(si), vec![[si, ti]]),
+                None => (Absent, None, None, vec![]),
+            },
         };
     }
     let evidence: Vec<&Located> = ix
@@ -364,12 +419,15 @@ fn decide(c: &GroundClaim, ix: &Index) -> Decided {
     }) {
         return (Found, None, Some(e.0), pairs(&with));
     }
-    // Row 5.
+    // Row 5, unless G10 counts a table's rows.
     if with.is_empty() {
-        return (Absent, None, None, vec![]);
+        return rows(c, ix).unwrap_or((Absent, None, None, vec![]));
     }
-    // Row 6.
-    let v0 = with[0].1[0];
+    // Row 6. A clause from a partial trace may block a conflict but never supplies one (G14).
+    let Some(&(first, ref v)) = with.iter().find(|(e, _)| ix.conflicts[e.0 as usize]) else {
+        return (Ambiguous, None, None, pairs(&with));
+    };
+    let v0 = v[0];
     // Only clauses about exactly the claim's subject count: a quantity's scope may follow it ("revenue grew 5% in
     // Europe"), apart from the reporting period ("for the quarter"); a date's may not precede it ("sales in Europe
     // peaked in March", "peaked in March in Europe"), but an event's circumstances may follow ("reopened in May after
@@ -389,12 +447,7 @@ fn decide(c: &GroundClaim, ix: &Index) -> Decided {
             .all(|(_, v)| v.len() == 1 && !v[0].approx && v[0].same(v0))
         && !ix.all.iter().any(|v| v.same(&c.val));
     if conflict {
-        return (
-            Conflict,
-            Some(v0.canonical()),
-            Some(with[0].0.0),
-            pairs(&with),
-        );
+        return (Conflict, Some(v0.canonical()), Some(first.0), pairs(&with));
     }
     // Row 7.
     (Ambiguous, None, None, pairs(&with))
@@ -420,6 +473,276 @@ pub fn to_claim(c: &GroundClaim, source: &Source, privacy: &Privacy) -> Claim {
         extracted_by: EXTRACTED_BY.into(),
         state: ClaimState::Unwitnessed,
     }
+}
+
+// ------------------------------------------------------------------ tables and misquotes (§17)
+
+/// A Markdown table (G10).
+#[derive(Debug, Clone)]
+struct Table {
+    src: u32,
+    /// Sentence index of its header line.
+    sent: u32,
+    /// The caption's content stems and values; empty stems never match.
+    stems: BTreeSet<String>,
+    vals: Vec<Val>,
+    /// Some caption word is not verb-shaped ("Hired" alone names no thing to count).
+    noun: bool,
+    /// None = the rows cannot be counted safely (hedged caption, ragged rows, an aggregate row it does not know).
+    rows: Option<u32>,
+}
+
+/// Claim words beyond the caption that only say where the count is stated ("the table lists 5 incidents").
+const NEUTRAL: &[&str] = &[
+    "table",
+    "list",
+    "listed",
+    "row",
+    "show",
+    "showed",
+    "shown",
+    "contain",
+    "contained",
+    "include",
+    "included",
+    "record",
+    "recorded",
+    "log",
+    "logged",
+    "count",
+    "counted",
+    "track",
+    "tracked",
+    "report",
+    "reported",
+    "document",
+    "documented",
+    "appear",
+    "appeared",
+];
+const AGGREGATE: &[&str] = &[
+    "total",
+    "totals",
+    "subtotal",
+    "subtotals",
+    "sum",
+    "all",
+    "overall",
+    "grand",
+    "average",
+    "avg",
+    "mean",
+    "median",
+    "combined",
+];
+
+fn cells(line: &str) -> Vec<String> {
+    let t = line.trim();
+    t[1..t.len() - 1]
+        .split('|')
+        .map(|c| c.trim().to_string())
+        .collect()
+}
+
+/// G10: every Markdown table in `text`. `first_sent[l]` = index of line `l`'s first sentence.
+fn find_tables(text: &str, src: u32, first_sent: &[u32]) -> Vec<Table> {
+    let lines: Vec<&str> = text.lines().collect();
+    let piped = |l: &str| {
+        let t = l.trim();
+        t.len() >= 2 && t.starts_with('|') && t.ends_with('|')
+    };
+    let sep = |l: &str| {
+        cells(l).iter().all(|c| {
+            let d = c.trim_matches(':');
+            !d.is_empty() && d.chars().all(|ch| ch == '-')
+        })
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let end = (i..lines.len())
+            .find(|&k| !piped(lines[k]))
+            .unwrap_or(lines.len());
+        if end - i < 2 || !sep(lines[i + 1]) {
+            i = end.max(i + 1);
+            continue;
+        }
+        let header = cells(lines[i]);
+        // The nearest non-empty line within the two above, else the first header cell.
+        let above = (i.saturating_sub(2)..i)
+            .rev()
+            .map(|k| lines[k].trim())
+            .find(|l| !l.is_empty());
+        let caption = match above {
+            Some(l) if !piped(l) => l.trim_start_matches('#').to_string(),
+            _ => header[0].clone(),
+        };
+        let cap = clause(&caption, true);
+        let body = &lines[i + 2..end];
+        let mut n = 0u32;
+        let mut ok =
+            cap.as_ref().is_some_and(|c| !c.hedged) && cells(lines[i + 1]).len() == header.len();
+        for l in body {
+            let cs = cells(l);
+            if cs.iter().all(String::is_empty) {
+                continue;
+            }
+            let first = quote_norm(&cs[0]);
+            if matches!(first.as_str(), "total" | "sum" | "subtotal" | "all") {
+                continue;
+            }
+            // A ragged row, a continuation row, a second separator or an aggregate row the rule does not know.
+            ok &= cs.len() == header.len()
+                && !cs[0].is_empty()
+                && !sep(l)
+                && !cs
+                    .iter()
+                    .any(|c| quote_norm(c).split(' ').any(|w| AGGREGATE.contains(&w)));
+            n += 1;
+        }
+        let noun = quote_norm(&caption)
+            .split(' ')
+            .any(|w| w.len() >= 2 && !w.ends_with("ed") && !w.ends_with("ing"));
+        let (stems, vals) = cap.map(|c| (c.anchor, c.vals)).unwrap_or_default();
+        out.push(Table {
+            src,
+            sent: first_sent[i],
+            stems,
+            vals,
+            noun,
+            rows: ok.then_some(n),
+        });
+        i = end;
+    }
+    out
+}
+
+/// G10: a whole count checked against the one table its caption names; None = row 5 stands.
+fn rows(c: &GroundClaim, ix: &Index) -> Option<Decided> {
+    let v = &c.val;
+    // Integers only, a level not a change, and never open-ended ("over 5" is not 5, nor contradicted by 5).
+    if c.kind != Kind::Number
+        || v.approx
+        || v.prec != 0.5
+        || c.dir != Dir::None
+        || !matches!(v.role, Role::Level | Role::Unknown)
+    {
+        return None;
+    }
+    let mut named = ix
+        .tables
+        .iter()
+        .filter(|t| !t.stems.is_empty() && t.noun && t.stems.iter().all(|w| c.anchor.contains(w)));
+    let t = named.next()?;
+    if named.next().is_some() {
+        return None;
+    }
+    let n = t.rows?;
+    // Every other claim word only says where it is stated ("5 critical incidents" is not the incidents table),
+    // and the claim and the caption name the same dates and numbers ("incidents in 2025").
+    let neutral: BTreeSet<String> = NEUTRAL.iter().map(|w| stem(w)).collect();
+    if !c
+        .anchor
+        .iter()
+        .all(|w| t.stems.contains(w) || neutral.contains(w))
+        || !c.co.iter().all(|x| t.vals.iter().any(|y| y.same(x)))
+        || !t.vals.iter().all(|y| c.co.iter().any(|x| x.same(y)))
+    {
+        return None;
+    }
+    let ev = vec![[t.src, t.sent]];
+    if v.num == f64::from(n) {
+        return Some((GroundRule::RowsFound, Some(n.to_string()), Some(t.src), ev));
+    }
+    // As row 6: the claimed number stated anywhere, a table cell included, may be what was meant.
+    (ix.conflicts[t.src as usize] && !ix.all.iter().any(|x| x.same(v))).then(|| {
+        (
+            GroundRule::RowsConflict,
+            Some(n.to_string()),
+            Some(t.src),
+            ev,
+        )
+    })
+}
+
+/// Mismatched positions of two equal-length word windows, stopping past `max`.
+fn subs<'a>(a: &[&'a str], b: &[&'a str], max: usize) -> Vec<(&'a str, &'a str)> {
+    let mut out = Vec::new();
+    for (x, y) in a.iter().zip(b) {
+        if x != y {
+            out.push((*x, *y));
+            if out.len() > max {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn edits(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut prev = row[0];
+        row[0] = i + 1;
+        for j in 0..b.len() {
+            let cur = row[j + 1];
+            row[j + 1] = (prev + usize::from(ca != b[j]))
+                .min(row[j] + 1)
+                .min(cur + 1);
+            prev = cur;
+        }
+    }
+    row[b.len()]
+}
+
+/// G11: (source, sentence) of the one near window a quote of six or more words misquotes, if exactly one.
+fn misquote(c: &GroundClaim, ix: &Index) -> Option<(u32, u32)> {
+    let q: Vec<&str> = c.val.quote.split(' ').collect();
+    // Editorial brackets and ellipses mark a quote as edited, not misworded.
+    if q.len() < 6 || c.excerpt.contains(['[', ']', '…']) || c.excerpt.contains("...") {
+        return None;
+    }
+    // Windows with three or fewer substitutions anywhere, across sentence breaks too: exactly one may exist.
+    let mut near = None;
+    for (si, f) in ix.flat.iter().enumerate() {
+        let w: Vec<&str> = f.split_whitespace().collect();
+        for win in w.windows(q.len()) {
+            if subs(&q, win, 3).len() <= 3 {
+                if near.is_some() {
+                    return None;
+                }
+                near = Some(si);
+            }
+        }
+    }
+    let si = near?;
+    if !ix.conflicts[si] {
+        return None;
+    }
+    let (ti, words, diff) = ix.sents[si].iter().enumerate().find_map(|(ti, s)| {
+        let w: Vec<&str> = s.split(' ').collect();
+        w.windows(q.len()).find_map(|win| {
+            let d = subs(&q, win, 3);
+            (1..=2).contains(&d.len()).then(|| (ti, w.clone(), d))
+        })
+    })?;
+    let number = |w: &str| {
+        w.chars().any(|ch| ch.is_ascii_digit()) || NUMBER_WORDS.iter().any(|(n, _)| *n == w)
+    };
+    // Not a different wording: a contraction ("we're" / "we are"), a number written another way, an inflection
+    // or a spelling variant ("organise" / "organize").
+    let variant = |(a, b): (&str, &str)| {
+        [a, b]
+            .iter()
+            .any(|w| number(w) || matches!(*w, "s" | "t" | "re" | "ll" | "ve" | "d" | "m"))
+            || stem(a) == stem(b)
+            || (a.len() >= 4 && b.len() >= 4 && edits(a, b) <= 2)
+    };
+    if diff.iter().any(|&p| variant(p)) || diff.iter().any(|(a, _)| words.contains(a)) {
+        return None;
+    }
+    Some((si as u32, ti as u32))
 }
 
 // ------------------------------------------------------------------ splitting

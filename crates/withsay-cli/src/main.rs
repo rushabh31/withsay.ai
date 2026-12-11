@@ -141,6 +141,9 @@ pub enum Cmd {
         read: Vec<String>,
         #[arg(long)]
         write: Vec<String>,
+        /// A document to ground the report's sentences against, read once at start (repeatable, at most 16).
+        #[arg(long = "source", value_name = "NAME=PATH")]
+        sources: Vec<String>,
         #[command(flatten)]
         otel: otel::Args,
         #[arg(last = true, required = true, value_name = "CMD")]

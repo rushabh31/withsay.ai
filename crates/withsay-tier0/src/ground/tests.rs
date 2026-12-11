@@ -21,6 +21,7 @@ fn run(text: &str, source: &str) -> Vec<(String, GroundRule)> {
     let docs = [Doc {
         name: "report.txt",
         text: source,
+        origin: Origin::App,
     }];
     let ix = index(&docs);
     let inputs = inputs(&docs, &privacy());
@@ -391,24 +392,43 @@ fn claim_identity_includes_the_value() {
 
 #[test]
 fn receipts_hold_no_source_text() {
+    let text = format!("{REPORT}\n{TABLES}");
     let docs = [Doc {
         name: "r.txt",
-        text: REPORT,
+        text: &text,
+        origin: Origin::App,
     }];
     let ix = index(&docs);
     let inp = inputs(&docs, &privacy());
-    for c in claims("Revenue grew 12% to $4.2M. The CEO said \"we are building for the long term\"")
-    {
+    let mut rules = Vec::new();
+    for c in claims(
+        "Revenue grew 12% to $4.2M. The CEO said \"we are building for the long term\". \
+         The CEO said \"we are building for the short term\". There were 3 open incidents. \
+         The table lists 5 open incidents.",
+    ) {
         let o = observe(&c, &ix, &inp);
-        let s = serde_json::to_string(&o).unwrap();
-        assert!(
-            !s.contains("year over year") && !s.contains("renovation"),
-            "{s}"
-        );
+        let claim = to_claim(&c, &src(), &privacy());
+        let v = withsay_core::decide(&claim, &o);
+        let s = serde_json::to_string(&o).unwrap() + &withsay_core::reason(&claim, &o, v);
+        for text in ["year over year", "renovation", "Login outage", "Auth"] {
+            assert!(!s.contains(text), "{s}");
+        }
         assert_eq!(
             o.inputs["sources"][0]["sha256"],
-            sha256_hex(REPORT.as_bytes())
+            sha256_hex(text.as_bytes())
         );
+        if let Observed::Ground { rule, .. } = o.observed {
+            // A misquote's receipt names the sentence, never the source's wording of it (G12).
+            assert!(rule != GroundRule::Misquote || !s.contains("long"), "{s}");
+            rules.push(rule);
+        }
+    }
+    for r in [
+        GroundRule::Misquote,
+        GroundRule::RowsFound,
+        GroundRule::RowsConflict,
+    ] {
+        assert!(rules.contains(&r), "{rules:?}");
     }
 }
 
@@ -417,6 +437,7 @@ fn reasons_say_found_in_the_supplied_source() {
     let docs = [Doc {
         name: "q3.txt",
         text: REPORT,
+        origin: Origin::App,
     }];
     let ix = index(&docs);
     let inp = inputs(&docs, &privacy());
@@ -444,6 +465,198 @@ fn reasons_say_found_in_the_supplied_source() {
         )
     );
     assert_eq!(say("Headcount reached 120").0, Verdict::Unverifiable);
+}
+
+const TABLES: &str = "Q3 incident review\n\
+\n\
+Open incidents\n\
+| Incident | Team | Severity |\n\
+|---|:---:|---|\n\
+| Login outage | Auth | High |\n\
+| Slow search | Search | Low |\n\
+| Billing retries | Payments | Medium |\n\
+|  |  |  |\n\
+| **Total** |  |  |";
+
+const PARTIAL: Origin = Origin::Trace {
+    conflicts: false,
+    cut: false,
+};
+
+/// (canonical value, rule) for every value in `text`, against several sources.
+fn run_docs(text: &str, docs: &[(&str, Origin)]) -> Vec<(String, GroundRule)> {
+    let docs: Vec<Doc> = docs
+        .iter()
+        .map(|(t, o)| Doc {
+            name: "d",
+            text: t,
+            origin: *o,
+        })
+        .collect();
+    let ix = index(&docs);
+    let inputs = inputs(&docs, &privacy());
+    claims(text)
+        .iter()
+        .map(|c| match observe(c, &ix, &inputs).observed {
+            Observed::Ground { rule, claimed, .. } => (claimed, rule),
+            o => panic!("{o:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn g10_rows() {
+    use GroundRule::*;
+    assert_eq!(one("There were 3 open incidents.", TABLES), RowsFound);
+    assert_eq!(
+        one("The table lists 5 open incidents.", TABLES),
+        RowsConflict
+    );
+    assert_eq!(
+        one("Five open incidents were logged.", TABLES),
+        RowsConflict
+    );
+    // The first header cell is the caption when no line above names the table.
+    let bare = "| Incident | Team |\n|---|---|\n| Login outage | Auth |\n| Slow search | Search |";
+    assert_eq!(one("The review lists 2 incidents.", bare), Absent); // "review" is not neutral
+    assert_eq!(one("The table lists 2 incidents.", bare), RowsFound);
+    assert_eq!(one("The table lists 4 incidents.", bare), RowsConflict);
+}
+
+#[test]
+fn g10_refusals() {
+    use GroundRule::*;
+    // Open-ended or approximate: neither found nor contradicted.
+    for t in [
+        "At least 2 open incidents remain.",
+        "More than 3 open incidents remain.",
+        "About 5 open incidents remain.",
+        "3+ open incidents remain.",
+    ] {
+        assert_eq!(one(t, TABLES), Absent, "{t}");
+    }
+    // A claim word the caption lacks narrows what is counted.
+    assert_eq!(one("There were 5 critical open incidents.", TABLES), Absent);
+    assert_eq!(one("Open incidents took 5 hours.", TABLES), Absent);
+    assert_eq!(
+        run("There were 5 open incidents in 2025.", TABLES)[0].1,
+        Absent
+    );
+    // Two tables with the same caption.
+    let two = format!("{TABLES}\n\nOpen incidents\n| Incident |\n|---|\n| A |");
+    assert_eq!(one("There were 3 open incidents.", &two), Absent);
+    // An aggregate row the rule does not know, a ragged row, a hedged caption.
+    let grand = TABLES.replace("**Total**", "Grand total");
+    assert_eq!(one("There were 5 open incidents.", &grand), Absent);
+    let ragged = TABLES.replace("| Slow search | Search | Low |", "| Slow search | Search |");
+    assert_eq!(one("There were 5 open incidents.", &ragged), Absent);
+    let planned = TABLES.replace("Open incidents\n", "Open incidents we expect\n");
+    assert_eq!(one("There were 5 open incidents.", &planned), Absent);
+    // A caption of verbs alone names nothing to count.
+    let verbs = "Hired\n| Name |\n|---|\n| A |\n| B |";
+    assert_eq!(one("We hired 5 people.", verbs), Absent);
+    // The claimed number stated anywhere blocks the contradiction (as row 6).
+    let cell = TABLES.replace("| Low |", "| 5 |");
+    assert_eq!(one("There were 5 open incidents.", &cell), Absent);
+    // A partial trace's table verifies but never contradicts; a cut one says nothing.
+    let cut = Origin::Trace {
+        conflicts: false,
+        cut: true,
+    };
+    let rule = |t: &str, o| run_docs(t, &[(TABLES, o)])[0].1;
+    assert_eq!(rule("There were 3 open incidents.", PARTIAL), RowsFound);
+    assert_eq!(rule("There were 5 open incidents.", PARTIAL), Absent);
+    assert_eq!(rule("There were 3 open incidents.", cut), Absent);
+}
+
+#[test]
+fn g11_misquote() {
+    use GroundRule::*;
+    assert_eq!(
+        one(
+            "The CEO said \"we are building for the short term\"",
+            REPORT
+        ),
+        Misquote
+    );
+    let r = |q: &str, src: &str| one(&format!("She said \"{q}\""), src);
+    let firm = "We are not selling the company this year.";
+    // An inserted or a removed "not" changes the length: never a misquote.
+    assert_eq!(r("we are not building for the long term", REPORT), Absent);
+    assert_eq!(r("we are selling the company this year", firm), Absent);
+    // Two near windows: which one was meant is unknown.
+    let twice = "We are building for the long term. We are building for the next term.";
+    assert_eq!(r("we are building for the short term", twice), Absent);
+    // Contractions, numbers, spelling variants, inflections and edited quotes are not different wordings.
+    assert_eq!(r("we're building for the long term", REPORT), Absent);
+    assert_eq!(r("we aren't selling the company this year", firm), Absent);
+    let hired = "We hired 12 engineers this past quarter.";
+    assert_eq!(
+        r("we hired twelve engineers this past quarter", hired),
+        Absent
+    );
+    let org = "We will organise the team around customers.";
+    assert_eq!(r("we will organize the team around customers", org), Absent);
+    assert_eq!(
+        r("we will organised the team around customers", org),
+        Absent
+    );
+    assert_eq!(r("[we] are building for the short term", REPORT), Absent);
+    assert_eq!(r("we are building … for the short term", REPORT), Absent);
+    // Under six words; the substituted word elsewhere in the sentence.
+    assert_eq!(r("building for the short term", REPORT), Absent);
+    let both = "We are building for the long term, not the short one.";
+    assert_eq!(r("we are building for the short term", both), Absent);
+    // A partial trace never contradicts a quote; its near window still blocks one in an app source.
+    let q = "She said \"we are building for the short term\"";
+    assert_eq!(run_docs(q, &[(REPORT, PARTIAL)])[0].1, Absent);
+    let next = "We are building for the next term.";
+    assert_eq!(
+        run_docs(q, &[(REPORT, Origin::App), (next, PARTIAL)])[0].1,
+        Absent
+    );
+}
+
+#[test]
+fn g14_trace_sources() {
+    use GroundRule::*;
+    let full = Origin::Trace {
+        conflicts: true,
+        cut: false,
+    };
+    let src = "Revenue grew 8%.";
+    // A partial trace verifies but never contradicts.
+    assert_eq!(run_docs("Revenue grew 8%.", &[(src, PARTIAL)])[0].1, Found);
+    assert_eq!(
+        run_docs("Revenue grew 12%.", &[(src, PARTIAL)])[0].1,
+        Ambiguous
+    );
+    assert_eq!(run_docs("Revenue grew 12%.", &[(src, full)])[0].1, Conflict);
+    // Its values still count as stated anywhere, and its disagreement still blocks an app source's conflict.
+    let other = "Revenue grew 9%.";
+    assert_eq!(
+        run_docs("Revenue grew 12%.", &[(src, Origin::App), (other, PARTIAL)])[0].1,
+        Ambiguous
+    );
+    assert_eq!(
+        run_docs("Revenue grew 12%.", &[(src, Origin::App), (src, PARTIAL)])[0].1,
+        Conflict
+    );
+    let docs = [Doc {
+        name: "trace:get_doc#0",
+        text: src,
+        origin: PARTIAL,
+    }];
+    assert_eq!(inputs(&docs, &privacy())["sources"][0]["from"], "trace");
+    let app = Doc {
+        origin: Origin::App,
+        ..docs[0]
+    };
+    assert!(
+        inputs(&[app], &privacy())["sources"][0]
+            .get("from")
+            .is_none()
+    );
 }
 
 fn sentence() -> impl Strategy<Value = String> {
@@ -485,7 +698,7 @@ proptest! {
         src.push('\n');
         src.push_str(&claim);
         for (_, rule) in run(&claim, &src) {
-            prop_assert_ne!(rule, GroundRule::Conflict);
+            prop_assert_ne!(rule.verdict(), Verdict::Contradicted);
         }
     }
 
@@ -497,7 +710,52 @@ proptest! {
         let (s, rest) = claim.split_once(' ').unwrap();
         let qualified = format!("{s} {q}{rest}");
         for (_, rule) in run(&qualified, &src) {
-            prop_assert_ne!(rule, GroundRule::Conflict);
+            prop_assert_ne!(rule.verdict(), Verdict::Contradicted);
+        }
+    }
+
+    /// §17.3: adding a table row or a sentence that states the claimed count never yields CONTRADICTED.
+    #[test]
+    fn stating_the_count_never_contradicts(rows in prop::collection::vec(prop::sample::select(vec!["Login", "Search", "Billing", "Total", "", "Grand total"]), 0..8),
+                                           n in 2u32..10, q in prop::sample::select(vec!["", "at least ", "over ", "about "])) {
+        let mut table = String::from("Open incidents\n| Incident | Count |\n|---|---|\n");
+        for r in &rows {
+            table.push_str(&format!("| {r} | 1 |\n"));
+        }
+        let claim = format!("There were {q}{n} open incidents.");
+        let row = format!("{table}| Other | {n} |\n");
+        let sentence = format!("{table}\nThere were {n} open incidents.");
+        for src in [row, sentence] {
+            for (_, rule) in run(&claim, &src) {
+                prop_assert_ne!(rule.verdict(), Verdict::Contradicted, "{}", src);
+            }
+        }
+        if !q.is_empty() {
+            for (_, rule) in run(&claim, &table) {
+                prop_assert_eq!(rule.verdict(), Verdict::Unverifiable);
+            }
+        }
+    }
+
+    /// §17.3: a quote stated verbatim in the source, or one with a word inserted or removed, is never CONTRADICTED.
+    #[test]
+    fn stating_the_quote_never_contradicts(words in prop::collection::vec(prop::sample::select(vec!["we", "are", "not", "building", "for", "the", "long", "short", "term", "growth"]), 6..10),
+                                           noise in prop::collection::vec(sentence(), 0..4), at in 0usize..10) {
+        let quote = words.join(" ");
+        let claim = format!("She said \"{quote}\"");
+        let mut edited = words.clone();
+        if at < edited.len() { edited.remove(at); } else { edited.insert(at % 6, "not"); }
+        for extra in [quote.clone(), edited.join(" ")] {
+            let mut src = noise.join("\n");
+            src.push('\n');
+            src.push_str(&extra);
+            for (_, rule) in run(&claim, &src) {
+                if extra == quote {
+                    prop_assert_eq!(rule, GroundRule::Found);
+                } else {
+                    prop_assert_ne!(rule, GroundRule::Misquote, "{}", src);
+                }
+            }
         }
     }
 
