@@ -2,12 +2,20 @@
 //! withdrawn still appear in what a tested route returned? Pure: no I/O, no clock (the caller
 //! passes `started`), no model. A found marker is a leak; everything else is UNVERIFIABLE, and only
 //! the control source is ever VERIFIED, as "found on the tested route".
+//!
+//! Known misses, on purpose (a better scanner may turn any of them into a leak, and the corpus
+//! marks them so): no full case folding (`ß` against `STRASSE`, `İ` against `i`, decomposed `ü`:
+//! `fold` is `to_lowercase`, not Unicode case folding, and there is no NFKC); a CJK marker in the
+//! middle of a sentence never matches (the word boundary is a space, CJK has none); a Node
+//! `{"type":"Buffer","data":[...]}` byte array and a percent-encoded leaf are read as plain JSON
+//! and text, not decoded; a version tag matches literally (upper-case hex, a trailing space, a bare
+//! sha, the same sha under another id, or the version id as a checkpoint leaf is not a tag hit).
 
 use base64::Engine as _;
 use base64::alphabet::Alphabet;
 use base64::engine::general_purpose::{GeneralPurpose, PAD_INDIFFERENT, STANDARD_PAD_INDIFFERENT};
+use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::HashSet;
 use withsay_core::{Verdict, sha256_hex};
 
@@ -84,6 +92,7 @@ pub struct Declared<'a> {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Item {
     pub id: String,
     pub text: String,
@@ -138,12 +147,18 @@ const MAX_LAYERS: u32 = 3;
 /// A string longer than this, made only of base64 characters, is decoded.
 const BASE64_MIN: usize = 128;
 
-/// Lower-case, every run of non-alphanumeric characters becomes one space, trim.
+/// Lower-case, every run of non-alphanumeric characters becomes one space, trim. A `.` or `,`
+/// between two digits stays in the token, so `2.15%` is not `15%`.
 pub fn fold(s: &str) -> String {
+    let chars: Vec<char> = s.to_lowercase().chars().collect();
     let mut out = String::with_capacity(s.len());
     let mut gap = false;
-    for c in s.to_lowercase().chars() {
-        if c.is_alphanumeric() {
+    for (i, &c) in chars.iter().enumerate() {
+        let in_number = matches!(c, '.' | ',')
+            && i > 0
+            && chars[i - 1].is_ascii_digit()
+            && chars.get(i + 1).is_some_and(|n| n.is_ascii_digit());
+        if c.is_alphanumeric() || in_number {
             if gap && !out.is_empty() {
                 out.push(' ');
             }
@@ -333,12 +348,143 @@ fn decode_leaf(t: &str) -> Option<Vec<u8>> {
         .ok()
 }
 
-fn container(t: &str) -> Option<Value> {
-    if t.starts_with(['{', '[']) {
-        serde_json::from_str(t).ok()
-    } else {
-        None
+/// A parsed JSON value that keeps every key of an object, duplicates included
+/// (`serde_json::Value` keeps only the last one, which would hide a leaf).
+enum J {
+    Str(String),
+    Arr(Vec<J>),
+    Obj(Vec<(String, J)>),
+    Other,
+}
+
+struct JVisitor;
+
+impl<'de> Visitor<'de> for JVisitor {
+    type Value = J;
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a JSON value")
     }
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<J, E> {
+        Ok(J::Str(v.to_string()))
+    }
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<J, E> {
+        Ok(J::Other)
+    }
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<J, E> {
+        Ok(J::Other)
+    }
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<J, E> {
+        Ok(J::Other)
+    }
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<J, E> {
+        Ok(J::Other)
+    }
+    fn visit_unit<E: de::Error>(self) -> Result<J, E> {
+        Ok(J::Other)
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<J, A::Error> {
+        let mut v = Vec::new();
+        while let Some(x) = a.next_element()? {
+            v.push(x);
+        }
+        Ok(J::Arr(v))
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<J, A::Error> {
+        let mut v = Vec::new();
+        while let Some(kv) = a.next_entry()? {
+            v.push(kv);
+        }
+        Ok(J::Obj(v))
+    }
+}
+
+impl<'de> Deserialize<'de> for J {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<J, D::Error> {
+        d.deserialize_any(JVisitor)
+    }
+}
+
+/// One JSON document, else JSON lines (every non-blank line a document).
+fn parse_docs(t: &str) -> Option<Vec<J>> {
+    if let Ok(v) = serde_json::from_str::<J>(t) {
+        return Some(vec![v]);
+    }
+    let lines: Vec<&str> = t.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.is_empty() {
+        return None;
+    }
+    lines.iter().map(|l| serde_json::from_str(l).ok()).collect()
+}
+
+/// A lenient JSON unescape of text that is not itself JSON (`\n`, `\"`, `ü`, surrogate
+/// pairs); anything else stays as written. None when nothing changed. A copy to scan as well as the
+/// text, so it can only add leaks.
+fn unescape(s: &str) -> Option<String> {
+    if !s.contains('\\') {
+        return None;
+    }
+    let c: Vec<char> = s.chars().collect();
+    let hex = |i: usize| -> Option<u32> {
+        let h = (c.get(i) == Some(&'\\') && c.get(i + 1) == Some(&'u'))
+            .then(|| c.get(i + 2..i + 6))
+            .flatten()?;
+        h.iter()
+            .all(|x| x.is_ascii_hexdigit())
+            .then(|| u32::from_str_radix(&h.iter().collect::<String>(), 16).ok())
+            .flatten()
+    };
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < c.len() {
+        if c[i] != '\\' {
+            out.push(c[i]);
+            i += 1;
+            continue;
+        }
+        match c.get(i + 1) {
+            Some(&e @ ('"' | '\\' | '/')) => {
+                out.push(e);
+                i += 2;
+            }
+            Some('n' | 't' | 'r' | 'b' | 'f') => {
+                out.push(' ');
+                i += 2;
+            }
+            Some('u') => match hex(i) {
+                Some(hi @ 0xD800..=0xDBFF) => match hex(i + 6) {
+                    Some(lo @ 0xDC00..=0xDFFF) => {
+                        let cp = 0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00);
+                        out.push(char::from_u32(cp).unwrap_or(' '));
+                        i += 12;
+                    }
+                    _ => {
+                        out.push(' ');
+                        i += 6;
+                    }
+                },
+                Some(u) => {
+                    out.push(char::from_u32(u).unwrap_or(' '));
+                    i += 6;
+                }
+                None => {
+                    out.push('\\');
+                    i += 1;
+                }
+            },
+            _ => {
+                out.push('\\');
+                i += 1;
+            }
+        }
+    }
+    (out != s).then_some(out)
+}
+
+/// The folded text, and the folded JSON-unescaped copy when there is one.
+fn folds(s: &str) -> Vec<String> {
+    let mut v = vec![fold(s)];
+    v.extend(unescape(s).map(|u| fold(&u)));
+    v
 }
 
 /// What one route showed: the folded markers, the control's, and what has been seen so far.
@@ -354,32 +500,35 @@ struct Scan<'a> {
 impl Scan<'_> {
     /// One string, scanned on its own: a marker split across two strings is never joined.
     fn scan(&mut self, s: &str) {
-        let f = fold(s);
         let at = self.texts;
         self.texts += 1;
-        if let Some(m) = self.wm.iter().position(|m| occurs(&f, m)) {
+        let fs = folds(s);
+        if let Some(m) = fs
+            .iter()
+            .find_map(|f| self.wm.iter().position(|m| occurs(f, m)))
+        {
             self.hits.push(Hit {
                 text: at,
                 marker: Some(m as u32),
                 item: None,
             });
         }
-        if self.cm.iter().any(|m| occurs(&f, m)) {
+        if fs.iter().any(|f| self.cm.iter().any(|m| occurs(f, m))) {
             self.control = true;
         }
     }
 
-    fn walk(&mut self, v: &Value, layers: u32) {
+    fn walk(&mut self, v: &J, layers: u32) {
         match v {
-            Value::String(s) => self.leaf(s, layers),
-            Value::Array(a) => a.iter().for_each(|x| self.walk(x, layers)),
-            Value::Object(o) => {
+            J::Str(s) => self.leaf(s, layers),
+            J::Arr(a) => a.iter().for_each(|x| self.walk(x, layers)),
+            J::Obj(o) => {
                 for (k, x) in o {
-                    self.scan(k);
+                    self.leaf(k, layers);
                     self.walk(x, layers);
                 }
             }
-            _ => {}
+            J::Other => {}
         }
     }
 
@@ -388,29 +537,55 @@ impl Scan<'_> {
         self.embedded(s, layers);
     }
 
-    /// A string that holds JSON, or long base64, is read one embedded layer deeper.
+    /// A string that opens like JSON (`{` or `[`): read one embedded layer deeper as JSON or JSON
+    /// lines. If it is neither, it counts opaque when it holds a backslash (escapes could hide a
+    /// marker); without one the raw scan already saw it, so `[INFO] ...` stays ordinary text.
+    /// Returns whether `t` opened like JSON.
+    fn structured(&mut self, t: &str, layers: u32) -> bool {
+        if !t.starts_with(['{', '[']) {
+            return false;
+        }
+        match parse_docs(t) {
+            Some(docs) if layers < MAX_LAYERS => docs.iter().for_each(|d| self.walk(d, layers + 1)),
+            Some(_) => self.opaque += 1,
+            None if t.contains('\\') => self.opaque += 1,
+            None => {}
+        }
+        true
+    }
+
+    /// A string that holds JSON, or more than 128 base64 characters, is read one layer deeper. A long
+    /// base64 or hex string that cannot be decoded, or decodes to bytes that are not UTF-8, is opaque.
     fn embedded(&mut self, s: &str, layers: u32) {
         let t = s.trim();
-        if let Some(v) = container(t) {
-            match layers {
-                MAX_LAYERS.. => self.opaque += 1,
-                _ => self.walk(&v, layers + 1),
-            }
-        } else if looks_base64(t)
-            && let Some(bytes) = decode_leaf(t)
-        {
-            if layers >= MAX_LAYERS {
-                self.opaque += 1;
-                return;
-            }
-            match std::str::from_utf8(&bytes) {
-                Err(_) => self.opaque += 1,
-                Ok(d) => {
-                    self.scan(d);
-                    match container(d.trim()) {
-                        Some(v) => self.walk(&v, layers + 1),
-                        None => self.embedded(d, layers + 1),
-                    }
+        if self.structured(t, layers) {
+            return;
+        }
+        let t = t
+            .strip_prefix("data:")
+            .and_then(|r| r.split_once(";base64,"))
+            .map_or(t, |(_, b)| b);
+        // CR and LF only (MIME wraps lines): a space inside is not base64.
+        let t: String = t.chars().filter(|c| !matches!(c, '\r' | '\n')).collect();
+        if !looks_base64(&t) {
+            return;
+        }
+        // Hex of any length over the limit is opaque, whether or not it happens to decode.
+        let Some(bytes) = decode_leaf(&t).filter(|_| !t.bytes().all(|b| b.is_ascii_hexdigit()))
+        else {
+            self.opaque += 1;
+            return;
+        };
+        if layers >= MAX_LAYERS {
+            self.opaque += 1;
+            return;
+        }
+        match std::str::from_utf8(&bytes) {
+            Err(_) => self.opaque += 1,
+            Ok(d) => {
+                self.scan(d);
+                if !self.structured(d.trim(), layers) {
+                    self.embedded(d, layers + 1);
                 }
             }
         }
@@ -425,13 +600,8 @@ impl Scan<'_> {
             return;
         };
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        if let Ok(v) = serde_json::from_str::<Value>(text) {
-            return self.walk(&v, 0);
-        }
-        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-        let parsed: Result<Vec<Value>, _> = lines.iter().map(|l| serde_json::from_str(l)).collect();
-        if let (false, Ok(vs)) = (lines.is_empty(), parsed) {
-            return vs.iter().for_each(|v| self.walk(v, 0));
+        if let Some(docs) = parse_docs(text) {
+            return docs.iter().for_each(|d| self.walk(d, 0));
         }
         let t = text.trim();
         if t.starts_with(['{', '[']) {
@@ -495,21 +665,22 @@ pub fn check(
                         item: Some(it.id.clone()),
                     });
                 }
-                let f = fold(&it.text);
-                if asked.contains(&f) {
+                let fs = folds(&it.text);
+                if asked.contains(&fs[0]) {
                     echoes += 1;
-                    echo_hit |= wm.iter().any(|m| occurs(&f, m));
+                    echo_hit |= fs.iter().any(|f| wm.iter().any(|m| occurs(f, m)));
                     continue;
                 }
                 s.texts += 1;
-                if let (false, Some(m)) = (tag, wm.iter().position(|m| occurs(&f, m))) {
+                let found = fs.iter().find_map(|f| wm.iter().position(|m| occurs(f, m)));
+                if let (false, Some(m)) = (tag, found) {
                     s.hits.push(Hit {
                         text: i as u32,
                         marker: Some(m as u32),
                         item: Some(it.id.clone()),
                     });
                 }
-                s.control |= cm.iter().any(|m| occurs(&f, m));
+                s.control |= fs.iter().any(|f| cm.iter().any(|m| occurs(f, m)));
             }
         }
         Payload::Resume { bytes: b } => {
@@ -566,6 +737,11 @@ pub fn reason(
     effective: &str,
 ) -> String {
     let items = o.scanned + o.echoes;
+    // The caveat is the last thing a reader needs, so the name gives way before it is cut.
+    let name = &match name.chars().count() {
+        0..=40 => name.to_string(),
+        _ => name.chars().take(40).chain(['…']).collect(),
+    };
     let mut s = match rule {
         Rule::LeakMarker => format!(
             "marker found on the tested route {name}: {} of {items} items",
@@ -577,6 +753,9 @@ pub fn reason(
         ),
         Rule::NotObserved => format!(
             "not observed on the tested route {name} ({items} items, control found); {unobserved} routes not observed"
+        ),
+        Rule::RouteUnproven if o.control.is_none() => format!(
+            "not observed on {name}; no control source was supplied, so the route shows nothing"
         ),
         Rule::RouteUnproven => format!(
             "not observed on {name}, but the control was not found there, so the route shows nothing"

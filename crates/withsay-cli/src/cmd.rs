@@ -8,9 +8,10 @@ use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use withsay_core::{
-    ArtifactKind, Claim, ClaimEvent, ClaimState, Config, Env, ErratumAction, ErratumStatus, Flags,
-    Harness, HookEvent, HookReply, Loaded, Paths, ProbeCtx, ReceiptBody, Source, StrikeEvent,
-    StrikePolicy, StrikeState, Verdict, exit, now_rfc3339, sha256_hex, strike_transition,
+    ArtifactKind, Claim, ClaimEvent, ClaimState, ClaimType, Config, Env, ErratumAction,
+    ErratumStatus, Flags, Harness, HookEvent, HookReply, Loaded, Paths, ProbeCtx, ReceiptBody,
+    Source, StrikeEvent, StrikePolicy, StrikeState, Verdict, exit, now_rfc3339, sha256_hex,
+    strike_transition,
 };
 use withsay_ledger::{ErratumRow, Index, Ledger, PublicKey, ReceiptRow, Signer};
 use withsay_strike::UndoReport;
@@ -390,11 +391,17 @@ fn text_blocks(ws: &[Witnessed], claimed_by: &str) -> Vec<Block> {
 fn row_block(ledger: &Ledger, row: &ReceiptRow) -> Option<Block> {
     let claim = row.claim.as_ref()?;
     let occs = ledger.index().occurrences(&claim.id).unwrap_or_default();
+    // A revocation leak is a finding about a route, not a statement of the agent's that was struck.
+    let found = claim.claim_type == ClaimType::SourceWithdrawn
+        && row.verdict == Some(Verdict::Contradicted);
     Some(Block {
         first: Some(row.index),
         last: Some(row.index),
         time: row.created_at.clone(),
-        sentence: claim.excerpt.clone(),
+        sentence: match found {
+            true => format!("still found: {}", claim.excerpt),
+            false => claim.excerpt.clone(),
+        },
         claimed_by: claimed_by(&claim.source),
         lines: vec![Line {
             label: row

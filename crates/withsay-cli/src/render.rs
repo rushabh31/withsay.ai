@@ -106,7 +106,11 @@ pub fn receipt_block(b: &Block, color: bool) -> String {
         .saturating_sub(head.chars().count() + time.chars().count())
         .max(1);
     let mut out = format!("{head}{}{time}\n", " ".repeat(pad));
-    let struck = b.lines.iter().any(|l| l.verdict == Verdict::Contradicted);
+    // A revocation leak is a finding, not a sentence that was struck (§19).
+    let struck = b
+        .lines
+        .iter()
+        .any(|l| l.verdict == Verdict::Contradicted && l.label != withsay_tier0::revoke::KIND);
     if struck {
         out += &format!("~~{}~~\n", b.sentence);
     } else {
