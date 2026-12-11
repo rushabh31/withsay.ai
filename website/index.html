@@ -8,9 +8,10 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@300;400;500;700;800&family=Sometype+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<script>try{var t=localStorage.getItem("withsay-theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t)}catch(e){}</script>
 <style>
 /* Plan: the receipt book as a site. Stub and leaf joined by a perforation. Ink is what was said, carbon blue is what the world shows, vermilion is a strike, yellow is "cannot tell". Motion moves things into place; text is never faded or hidden. */
-:root{--paper:#F5F5F0;--sheet:#FCFCF8;--ink:#15171A;--rule:#C9CCC4;--mute:#565B63;--blue:#23408E;--verm:#D7381E;--verm-t:#B42C15;--yel:#EFE3A6;--on-yel:#15171A;--sans:"Libre Franklin","Franklin Gothic Medium","Helvetica Neue",Arial,sans-serif;--mono:"Sometype Mono","SFMono-Regular",Menlo,Consolas,monospace}
+:root{color-scheme:light;--paper:#F5F5F0;--sheet:#FCFCF8;--ink:#15171A;--rule:#C9CCC4;--mute:#565B63;--blue:#23408E;--verm:#D7381E;--verm-t:#B42C15;--yel:#EFE3A6;--on-yel:#15171A;--sans:"Libre Franklin","Franklin Gothic Medium","Helvetica Neue",Arial,sans-serif;--mono:"Sometype Mono","SFMono-Regular",Menlo,Consolas,monospace}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--paper:#101214;--sheet:#171A1D;--ink:#E8E8E2;--rule:#3A3D42;--mute:#A3A8AF;--blue:#8FA9F5;--verm:#FF5A3C;--verm-t:#FF7C64;--yel:#E6CF6A}}
 :root[data-theme="dark"]{color-scheme:dark;--paper:#101214;--sheet:#171A1D;--ink:#E8E8E2;--rule:#3A3D42;--mute:#A3A8AF;--blue:#8FA9F5;--verm:#FF5A3C;--verm-t:#FF7C64;--yel:#E6CF6A}
 *{box-sizing:border-box}
@@ -34,6 +35,7 @@ button:hover,.btn:hover{background:var(--ink);color:var(--paper)}
 button:disabled{color:var(--mute);border-color:var(--rule);background:var(--paper);cursor:not-allowed}
 button:active,.btn:active{transform:translateY(1px)}
 :focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+::selection{background:var(--blue);color:var(--paper)}
 .wm{font:300 1em/1 var(--sans);letter-spacing:-.045em;white-space:nowrap;display:inline-flex;align-items:baseline;text-decoration:none;color:var(--ink)}
 .wm b{font-weight:800;position:relative;letter-spacing:-.055em}
 .wm b::after{content:"";position:absolute;left:-.05em;right:-.06em;top:.53em;height:.09em;min-height:2px;background:var(--verm);transform:rotate(-4deg);transform-origin:left}
@@ -139,12 +141,14 @@ button:active,.btn:active{transform:translateY(1px)}
 .nav nav{display:flex;gap:4px 22px;flex-wrap:wrap}
 .nav nav a{font:500 .76rem var(--mono);letter-spacing:.06em;text-transform:uppercase;text-decoration:none;color:var(--mute);padding:8px 0;border-bottom:2px solid transparent}
 .nav nav a:hover,.nav nav a.on{color:var(--ink);border-bottom-color:var(--ink)}
+.nav .seg button{padding:8px 10px}
 </style>
 <div class="wrap">
   <header class="nav">
     <a class="wm" href="#home" aria-label="withsay.ai, home"><svg class="sym" viewBox="0 0 64 64" aria-hidden="true"><path class="mw" d="M5 15 14 46 23 23 32 46 41 15" fill="none" stroke="currentColor" stroke-width="8" stroke-linejoin="miter" stroke-miterlimit="2" pathLength="1"/><path class="sk" d="M45.5 60 59.5 4" stroke="var(--verm)" stroke-width="6.5" pathLength="1"/></svg>with<b>say</b><i>.ai</i></a>
     <nav aria-label="Site"><a href="#home">Home</a><a href="#demo">Try it</a><a href="#examples">Examples</a><a href="#product">Product</a><a href="#study">Study</a><a href="#pricing">Pricing</a><a href="#receipt">A receipt</a></nav>
     <a class="btn" href="#pricing">Book a claim audit</a>
+    <div class="seg" role="group" aria-label="Theme"><button data-th="auto" aria-pressed="true">Auto</button><button data-th="light" aria-pressed="false">Light</button><button data-th="dark" aria-pressed="false">Dark</button></div>
   </header>
 </div>
 
@@ -216,7 +220,7 @@ button:active,.btn:active{transform:translateY(1px)}
 table{border-collapse:collapse;width:100%;font-size:.92rem;min-width:600px}
 th,td{text-align:left;padding:13px 18px 13px 0;border-top:1px solid var(--rule);vertical-align:top}
 th{font:500 .72rem var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--mute);border-top:2px solid var(--ink)}
-pre{margin:0;background:#15171A;color:#E4E5DF;padding:clamp(16px,2.4vw,24px);overflow-x:auto;font:400 .8rem/1.75 var(--mono)}
+pre{margin:0;background:#15171A;color:#E4E5DF;border:2px solid var(--ink);padding:clamp(16px,2.4vw,24px);overflow-x:auto;font:400 .8rem/1.75 var(--mono)}
 pre .d{color:#8F959D}pre .bl{color:#8FA9F5}pre .vm{color:#FF7C64}pre .yy{color:#E6CF6A}
 .file{border:2px solid var(--ink);background:var(--sheet);font:400 .84rem/1.8 var(--mono)}
 .file .t{padding:9px 14px;border-bottom:1px solid var(--rule);display:flex;justify-content:space-between;gap:12px;color:var(--mute)}
@@ -226,9 +230,9 @@ pre .d{color:#8F959D}pre .bl{color:#8FA9F5}pre .vm{color:#FF7C64}pre .yy{color:#
 .chips span{flex:1 1 140px;padding:16px;text-align:center;font:500 .82rem var(--mono);border-right:1px solid var(--rule);border-bottom:1px solid var(--rule);margin:0 -1px -1px 0;transition:background-color .14s,color .14s}
 .chips span:hover{background:var(--ink);color:var(--paper)}
 .band{background:var(--ink);color:var(--paper)}
-.band{--mute:#A3A8AF;--blue:#8FA9F5}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .band{--mute:#565B63;--blue:#23408E}}
-:root[data-theme="dark"] .band{--mute:#565B63;--blue:#23408E}
+.band{--mute:#A3A8AF;--blue:#8FA9F5;--rule:#3A3D42}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .band{--mute:#565B63;--blue:#23408E;--rule:#C9CCC4}}
+:root[data-theme="dark"] .band{--mute:#565B63;--blue:#23408E;--rule:#C9CCC4}
 .band .btn{background:var(--paper);color:var(--ink);border-color:var(--paper)}
 .band .btn:hover{background:var(--ink);border-color:var(--paper);color:var(--paper)}
 .ph{padding:clamp(34px,6vw,72px) 0 clamp(28px,4vw,48px);display:grid;gap:18px}
@@ -311,7 +315,7 @@ pre .d{color:#8F959D}pre .bl{color:#8FA9F5}pre .vm{color:#FF7C64}pre .yy{color:#
   </section>
 </div>
 <div class="band"><div class="wrap">
-  <section class="leaf" style="--rule:#3A3D42">
+  <section class="leaf">
     <aside class="stub"><span class="no">05</span><span class="big">Start here</span><span class="v" style="color:var(--mute)">$1,500 to $3,000</span></aside>
     <div class="page">
       <h2>How many of your agents' claims were false?</h2>
@@ -611,6 +615,11 @@ VERDICT <span class="vm">CONTRADICTED</span> · run held · receipt r_0142</pre>
 <script>
 (function(){
   document.documentElement.classList.add('js');
+  var th=[].slice.call(document.querySelectorAll('[data-th]')),root=document.documentElement;
+  function theme(v){if(v==='auto')root.removeAttribute('data-theme');else root.setAttribute('data-theme',v);
+    th.forEach(function(x){x.setAttribute('aria-pressed',x.getAttribute('data-th')===v?'true':'false')})}
+  theme(root.getAttribute('data-theme')||'auto');
+  th.forEach(function(b){b.addEventListener('click',function(){var v=b.getAttribute('data-th');theme(v);try{if(v==='auto')localStorage.removeItem('withsay-theme');else localStorage.setItem('withsay-theme',v)}catch(e){}})});
   var views=[].slice.call(document.querySelectorAll('.view')),links=[].slice.call(document.querySelectorAll('.nav nav a'));
   function route(){var h=(location.hash||'#home').slice(1),hit=false;
     views.forEach(function(v){var on=v.id===h;v.classList.toggle('on',on);if(on)hit=true});

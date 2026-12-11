@@ -11,6 +11,8 @@ Open `website/index.html` in a browser, or serve the folder:
 
 Then open http://localhost:8000/. The in-browser hash check needs a secure context (`file://` or `localhost`).
 
+The Auto / Light / Dark control at the right of the header switches the theme and remembers the choice (item 13 below).
+
 ## Changes from the mockup
 
 1. The header "Book a claim audit" button is now secondary, not primary. Rule: "One primary button per view". With it primary, Home and Try it each had two.
@@ -25,5 +27,10 @@ Then open http://localhost:8000/. The in-browser hash check needs a secure conte
 10. "Request an audit" now adds its mockup message after "Proposed prices, not checked against the market." Before, it replaced that sentence. Requirement: keep the in-page disclaimers.
 11. Copy buttons store their label once. Bug: a double click left the button reading "Copied".
 12. Segmented and tab buttons (`.seg`, `.tabs`) invert on hover, in both pages. Bug: their `background:var(--paper)` came after the generic `button:hover` rule, so hovered text was paper on paper (1:1).
+13. The header has the guide's Auto / Light / Dark theme control (`.seg`, group label "Theme", `aria-pressed`). Bug: the dark tokens existed but nothing could select them, so a visitor on a light OS never saw dark. The choice is saved in `localStorage` (`withsay-theme`); a one-line script in `<head>` sets `data-theme` on `<html>` before first paint, so there is no flash. Auto removes the attribute and follows the OS.
+14. `:root` declares `color-scheme:light`. Bug: with Light chosen on a dark OS, scrollbars and native form controls (textarea, range, checkbox) could render dark; the dark tokens already set `color-scheme:dark`.
+15. Terminal `pre` blocks get a `2px solid var(--ink)` border. Rule: terminal blocks are always ink in both themes; on the dark ground (#101214) the ink block (#15171A) had no visible edge. In light the border is the same colour as the block.
+16. Added `::selection{background:var(--blue);color:var(--paper)}`. Rule: Access, 4.5:1. The browser default kept light terminal text on a light highlight inside `pre`.
+17. The ink band's dashed rule moved from an inline `style="--rule:#3A3D42"` into the band's per-theme variables (`#3A3D42` in light, `#C9CCC4` in dark), like its `--mute` and `--blue`. Rule: no hard-coded colours outside the token set; the band takes the other theme's palette.
 
 Noted and not changed, because they are design drift and not rule breaks: the receipt's top edge is solid where the guide shows it dashed, and some sizes and durations are slightly off the type and motion scales. In `brand.html`, mute on paper is stated as 6.6:1 but computes to 6.25:1 (it is 6.65:1 on sheet). It still passes 4.5:1, so the figure was left as it is.
