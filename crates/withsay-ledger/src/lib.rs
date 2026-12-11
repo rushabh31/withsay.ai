@@ -2,6 +2,7 @@
 //! DSSE + in-toto receipts, RFC 6962 Merkle tree, C2SP checkpoints, Ed25519 file keys, and the
 //! rebuildable `index.sqlite`. No network code. The `keychain` feature is reserved (D9).
 
+pub mod anchor;
 mod checkpoint;
 mod dsse;
 mod index;

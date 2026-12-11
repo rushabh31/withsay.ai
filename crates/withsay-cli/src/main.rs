@@ -1,5 +1,6 @@
 //! The `withsay` binary (contract §10).
 
+mod anchor;
 mod cmd;
 mod engine;
 mod install;
@@ -36,7 +37,7 @@ pub struct Global {
     #[arg(long, global = true)]
     pub no_banner: bool,
     /// Print nothing; the exit code carries the result.
-    #[arg(short, global = true)]
+    #[arg(short, long, global = true)]
     pub quiet: bool,
     #[arg(short, global = true)]
     pub verbose: bool,
@@ -66,10 +67,12 @@ pub enum Cmd {
         harness: Vec<String>,
         #[arg(long, value_enum, default_value = "project")]
         scope: Scope,
-        /// Stored in config; no effect before v0.5.
+        /// Anchoring level for the repository config (rekor: user config only).
         #[arg(long, value_enum)]
         anchor: Option<AnchorArg>,
     },
+    /// Anchor the latest checkpoint on the git remote (and in Rekor), per ledger.anchor.
+    Anchor,
     /// Witness the claims in TEXT (`-` = stdin), or show the last recorded session.
     Check {
         text: Option<String>,
@@ -275,5 +278,7 @@ mod tests {
         assert!(Cli::try_parse_from(argv("withsay mcp --write a")).is_err());
         assert!(Cli::try_parse_from(argv("withsay serve --otel-file f --otel-endpoint u")).is_ok());
         assert!(Cli::try_parse_from(argv("withsay mcp --otel-file f -- srv --otel-file")).is_ok());
+        // The Stop hook's detached spawn (§18 A2) depends on this exact form.
+        assert!(Cli::try_parse_from(argv("withsay anchor --quiet")).is_ok_and(|c| c.g.quiet));
     }
 }

@@ -36,7 +36,37 @@ pub enum GitCmd<'a> {
     WorktreeAddDetach { path: &'a Path, sha: &'a str },
     /// git worktree remove --force <path> (test probe only)
     WorktreeRemove { path: &'a Path },
+    /// git hash-object -w <path> (anchor only)
+    HashObject { path: &'a Path },
+    /// git mktree, with `input` on stdin (anchor only)
+    MkTree { input: &'a str },
+    /// git commit-tree <tree> [-p <parent>] -m <message>, as a fixed identity (anchor only)
+    CommitTree {
+        tree: &'a str,
+        parent: Option<&'a str>,
+        message: &'a str,
+    },
+    /// git update-ref <ref> <new> [<old>]; the ref must be under refs/withsay/ (anchor only)
+    UpdateRef {
+        name: &'a str,
+        new: &'a str,
+        old: Option<&'a str>,
+    },
+    /// git cat-file blob <object>
+    CatFileBlob { object: &'a str },
+    /// git push <remote> refs/withsay/checkpoints:refs/withsay/checkpoints (never forced)
+    PushCheckpoints { remote: &'a str },
+    /// git fetch --no-tags <remote> +refs/withsay/checkpoints:refs/withsay/remote-checkpoints
+    FetchCheckpoints { remote: &'a str },
 }
+
+/// Anchor commits carry this identity, never the user's: they are pushed to the remote.
+const ANCHOR_IDENTITY: [(&str, &str); 4] = [
+    ("GIT_AUTHOR_NAME", "withsay"),
+    ("GIT_AUTHOR_EMAIL", "withsay@localhost"),
+    ("GIT_COMMITTER_NAME", "withsay"),
+    ("GIT_COMMITTER_EMAIL", "withsay@localhost"),
+];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GitOutput {
@@ -148,19 +178,67 @@ fn argv<'a>(cmd: &GitCmd<'a>) -> Result<Vec<&'a str>, GitError> {
             ]
         }
         GitCmd::WorktreeRemove { path } => vec!["worktree", "remove", "--force", path_arg(path)?],
+        GitCmd::HashObject { path } => vec!["hash-object", "-w", path_arg(path)?],
+        GitCmd::MkTree { .. } => vec!["mktree"],
+        GitCmd::CommitTree {
+            tree,
+            parent,
+            message,
+        } => {
+            let mut v = vec!["commit-tree", positional(tree)?];
+            if let Some(p) = parent {
+                v.extend(["-p", positional(p)?]);
+            }
+            v.extend(["-m", message]);
+            v
+        }
+        GitCmd::UpdateRef { name, new, old } => {
+            if !name.starts_with("refs/withsay/") {
+                return Err(GitError::Refused(name.into()));
+            }
+            let mut v = vec!["update-ref", name, positional(new)?];
+            if let Some(o) = old {
+                v.push(positional(o)?);
+            }
+            v
+        }
+        GitCmd::CatFileBlob { object } => vec!["cat-file", "blob", positional(object)?],
+        GitCmd::PushCheckpoints { remote } => vec![
+            "push",
+            positional(remote)?,
+            "refs/withsay/checkpoints:refs/withsay/checkpoints",
+        ],
+        GitCmd::FetchCheckpoints { remote } => vec![
+            "fetch",
+            "--no-tags",
+            positional(remote)?,
+            "+refs/withsay/checkpoints:refs/withsay/remote-checkpoints",
+        ],
     })
 }
 
 pub fn run(repo: &Path, cmd: GitCmd<'_>, timeout: Duration) -> Result<GitOutput, GitError> {
     let args = argv(&cmd)?;
-    let mut child = Command::new("git")
+    let input = match cmd {
+        GitCmd::MkTree { input } => Some(input.to_string()),
+        _ => None,
+    };
+    let mut command = Command::new("git");
+    if matches!(cmd, GitCmd::CommitTree { .. }) {
+        command.envs(ANCHOR_IDENTITY);
+    }
+    let mut child = command
         .arg("-C")
         .arg(repo)
         .args(&args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("LC_ALL", "C")
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -178,6 +256,12 @@ pub fn run(repo: &Path, cmd: GitCmd<'_>, timeout: Duration) -> Result<GitOutput,
             buf
         })
     };
+    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = stdin.write_all(text.as_bytes());
+        });
+    }
     let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
     let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
     let deadline = Instant::now() + timeout;
@@ -326,6 +410,44 @@ mod tests {
             },
             "--force",
         );
+        refused(
+            GitCmd::HashObject {
+                path: Path::new("--stdin"),
+            },
+            "--stdin",
+        );
+        refused(
+            GitCmd::CommitTree {
+                tree: "t",
+                parent: Some("--amend"),
+                message: "m",
+            },
+            "--amend",
+        );
+        refused(
+            GitCmd::UpdateRef {
+                name: "refs/heads/main",
+                new: "abc",
+                old: None,
+            },
+            "refs/heads/main",
+        );
+        refused(
+            GitCmd::UpdateRef {
+                name: "refs/withsay/checkpoints",
+                new: "-d",
+                old: None,
+            },
+            "-d",
+        );
+        refused(GitCmd::CatFileBlob { object: "--batch" }, "--batch");
+        refused(GitCmd::PushCheckpoints { remote: "--force" }, "--force");
+        refused(
+            GitCmd::FetchCheckpoints {
+                remote: "--upload-pack=x",
+            },
+            "--upload-pack=x",
+        );
     }
 
     #[test]
@@ -375,5 +497,31 @@ mod tests {
             }),
             "worktree add --detach /t/w abc"
         );
+        assert_eq!(
+            ok(GitCmd::CommitTree {
+                tree: "t",
+                parent: Some("p"),
+                message: "-m"
+            }),
+            "commit-tree t -p p -m -m"
+        );
+        assert_eq!(
+            ok(GitCmd::UpdateRef {
+                name: "refs/withsay/checkpoints",
+                new: "n",
+                old: Some("o")
+            }),
+            "update-ref refs/withsay/checkpoints n o"
+        );
+        // Never forced: no `+` and no --force in the push.
+        assert_eq!(
+            ok(GitCmd::PushCheckpoints { remote: "origin" }),
+            "push origin refs/withsay/checkpoints:refs/withsay/checkpoints"
+        );
+        assert_eq!(
+            ok(GitCmd::FetchCheckpoints { remote: "origin" }),
+            "fetch --no-tags origin +refs/withsay/checkpoints:refs/withsay/remote-checkpoints"
+        );
+        assert_eq!(ok(GitCmd::MkTree { input: "x" }), "mktree");
     }
 }

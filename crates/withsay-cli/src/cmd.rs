@@ -39,7 +39,7 @@ impl Ctx {
     fn color(&self) -> bool {
         !self.g.no_color && self.env.get("NO_COLOR").is_none() && std::io::stdout().is_terminal()
     }
-    fn say(&self, s: &str) {
+    pub(crate) fn say(&self, s: &str) {
         if !self.g.quiet {
             println!("{s}");
         }
@@ -63,6 +63,7 @@ pub fn run(cli: Cli) -> i32 {
             scope,
             anchor,
         } => init(&ctx, &harness, scope, anchor),
+        Cmd::Anchor => crate::anchor::run(&ctx),
         Cmd::Check {
             text,
             probe,
@@ -173,7 +174,7 @@ const REPO_CONFIG: &str = r#"# withsay repository settings. A repository value c
 # paths = ["CLAUDE.md", "AGENTS.md"]
 
 # [ledger]
-# anchor = "git-remote"              # none | git-remote | rekor
+# anchor = "none"                    # none | git-remote (rekor: user config only)
 
 # [privacy]
 # store_excerpts = true
@@ -205,15 +206,21 @@ fn init(ctx: &Ctx, harnesses: &[String], scope: Scope, anchor: Option<AnchorArg>
     if !cfg.exists() {
         let mut text = REPO_CONFIG.to_string();
         if let Some(a) = anchor {
+            // A repository may raise anchoring only to git-remote (§18 A1); rekor is user-only.
             let v = match a {
                 AnchorArg::None => "none",
-                AnchorArg::GitRemote => "git-remote",
-                AnchorArg::Rekor => "rekor",
+                AnchorArg::GitRemote | AnchorArg::Rekor => "git-remote",
             };
             text = text.replace(
-                "# [ledger]\n# anchor = \"git-remote\"",
+                "# [ledger]\n# anchor = \"none\"",
                 &format!("[ledger]\nanchor = \"{v}\""),
             );
+            if a == AnchorArg::Rekor {
+                ctx.say(&format!(
+                    "rekor is read from the user config only: set ledger.anchor = \"rekor\" and ledger.rekor_url in {}",
+                    paths.user_config().display()
+                ));
+            }
         }
         std::fs::write(&cfg, text).map_err(internal)?;
     }
@@ -566,9 +573,10 @@ fn reprobe(
 // ---------------------------------------------------------------- verify
 
 fn verify(ctx: &Ctx, ledger: Option<PathBuf>, keys: &[String], against: Option<String>) -> Out {
-    if against.is_some() {
-        return Err(usage("--against is not available in this version"));
-    }
+    let against = against
+        .as_deref()
+        .map(crate::anchor::Against::parse)
+        .transpose()?;
     let paths = ctx.paths()?;
     let dir = match ledger {
         Some(d) => d,
@@ -576,6 +584,9 @@ fn verify(ctx: &Ctx, ledger: Option<PathBuf>, keys: &[String], against: Option<S
             .withsay_dir()
             .ok_or_else(|| usage("not inside a git repository"))?,
     };
+    if against.is_some() && !dir.join("log").join("origin").exists() {
+        return Err(usage("no ledger here: run withsay init first"));
+    }
     let mut trusted = Vec::new();
     for k in keys {
         let key = PublicKey::parse_line(k.trim()).or_else(|_| PublicKey::load(Path::new(k)));
@@ -595,7 +606,11 @@ fn verify(ctx: &Ctx, ledger: Option<PathBuf>, keys: &[String], against: Option<S
             Err(_) => return Err(Fail(exit::VERIFY_FAILED, "no trusted key".into())),
         }
     }
-    let report = withsay_ledger::verify(&dir, &trusted);
+    let mut report = withsay_ledger::verify(&dir, &trusted);
+    let anchored = match against {
+        Some(a) => Some(crate::anchor::check(ctx, &paths, &dir, a, &mut report)?),
+        None => None,
+    };
     let code = if report.ok() {
         exit::OK
     } else {
@@ -607,11 +622,12 @@ fn verify(ctx: &Ctx, ledger: Option<PathBuf>, keys: &[String], against: Option<S
             .iter()
             .map(|f| json!({"step": f.step, "at": f.at, "message": f.message}))
             .collect();
-        ctx.say(
-            &json!({"ok": report.ok(), "entries": report.entries, "checkpoints": report.checkpoints,
-                    "unchecked_tail": report.unchecked_tail, "failures": failures})
-            .to_string(),
-        );
+        let mut out = json!({"ok": report.ok(), "entries": report.entries, "checkpoints": report.checkpoints,
+                    "unchecked_tail": report.unchecked_tail, "failures": failures});
+        if let Some((_, a)) = anchored {
+            out["anchor"] = a;
+        }
+        ctx.say(&out.to_string());
         return Ok(code);
     }
     for f in &report.failures {
@@ -627,6 +643,11 @@ fn verify(ctx: &Ctx, ledger: Option<PathBuf>, keys: &[String], against: Option<S
         let origin = std::fs::read_to_string(dir.join("log").join("origin")).unwrap_or_default();
         for k in &trusted {
             ctx.say(&format!("vkey {}", withsay_ledger::vkey(origin.trim(), k)));
+        }
+    }
+    if !report.failures.iter().any(|f| f.step == 6) {
+        for line in anchored.map(|a| a.0).unwrap_or_default() {
+            ctx.say(&line);
         }
     }
     if report.ok() {
@@ -750,6 +771,8 @@ fn handle(ctx: &Ctx, event: &HookEvent, slow: bool) -> Result<Handled, Fail> {
                 None,
             )
             .map_err(|e| internal(format!("{e:?}")))?;
+            let appended = ws.iter().any(|w| w.appended.is_some());
+            crate::anchor::spawn_after_stop(ctx, cwd, loaded.config.ledger.anchor, appended);
             let block_on = &loaded.config.policy.block_stop_on;
             let blocked: Vec<Blocked> = ws
                 .iter()

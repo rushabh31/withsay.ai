@@ -20,6 +20,8 @@ pub struct VerifyReport {
     pub entries: u64,
     pub checkpoints: u64,
     pub unchecked_tail: u64,
+    /// The trusted keys after every key_rotation entry (used by the anchor checks).
+    pub keys: Vec<PublicKey>,
     pub failures: Vec<VerifyFailure>,
 }
 
@@ -28,7 +30,7 @@ impl VerifyReport {
         self.failures.is_empty()
     }
 
-    fn fail(&mut self, step: u8, at: impl Into<String>, message: impl Into<String>) {
+    pub fn fail(&mut self, step: u8, at: impl Into<String>, message: impl Into<String>) {
         self.failures.push(VerifyFailure {
             step,
             at: at.into(),
@@ -255,5 +257,6 @@ pub fn verify(withsay_dir: &Path, trusted: &[PublicKey]) -> VerifyReport {
             }
         }
     }
+    rep.keys = keys;
     rep
 }

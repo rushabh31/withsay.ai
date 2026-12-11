@@ -166,10 +166,15 @@ pub struct TraceCfg {
     pub embeddings: bool,
 }
 
-/// Parsed, unused in scope.
+/// Anchoring (frameworks.md §18, A1). Only `anchor` may come from the repository, and only up to
+/// `git-remote`; the other keys are read from the system, user and environment layers.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LedgerCfg {
     pub anchor: Anchor,
+    pub anchor_remote: String,
+    pub rekor_url: Option<String>,
+    /// Rekor's log key for its checkpoint signature: base64, or a path to a file holding it.
+    pub rekor_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -203,7 +208,10 @@ impl Default for Config {
                 embeddings: false,
             },
             ledger: LedgerCfg {
-                anchor: Anchor::GitRemote,
+                anchor: Anchor::None,
+                anchor_remote: "origin".into(),
+                rekor_url: None,
+                rekor_key: None,
             },
             privacy: Privacy {
                 store_excerpts: true,
@@ -241,7 +249,7 @@ pub enum ConfigError {
     Invalid { key: String, message: String },
 }
 
-const KEYS: [&str; 16] = [
+const KEYS: [&str; 19] = [
     "policy.strike",
     "policy.block_stop_on",
     "probes.test.command",
@@ -255,6 +263,9 @@ const KEYS: [&str; 16] = [
     "trace.paths",
     "trace.embeddings",
     "ledger.anchor",
+    "ledger.anchor_remote",
+    "ledger.rekor_url",
+    "ledger.rekor_key",
     "privacy.store_excerpts",
     "privacy.excerpt_max",
     "privacy.redact",
@@ -400,6 +411,9 @@ fn set(c: &mut Config, key: &str, v: toml::Value) -> Result<bool, String> {
         "trace.paths" => c.trace.paths = de(v)?,
         "trace.embeddings" => c.trace.embeddings = de(v)?,
         "ledger.anchor" => c.ledger.anchor = de(v)?,
+        "ledger.anchor_remote" => c.ledger.anchor_remote = de(v)?,
+        "ledger.rekor_url" => c.ledger.rekor_url = Some(de(v)?),
+        "ledger.rekor_key" => c.ledger.rekor_key = Some(de(v)?),
         "privacy.store_excerpts" => c.privacy.store_excerpts = de(v)?,
         "privacy.excerpt_max" => c.privacy.excerpt_max = de(v)?,
         "privacy.redact" => c.privacy.redact = de(v)?,
@@ -461,9 +475,14 @@ fn tighten(c: &mut Config, base_command_set: bool, key: &str, v: toml::Value) ->
             }
             *h == r.probes.deploy.health_url
         }
+        // A1: a repository may ask for git-remote, never for a third-party log.
         "ledger.anchor" => {
-            c.ledger.anchor = c.ledger.anchor.max(r.ledger.anchor);
+            c.ledger.anchor = c.ledger.anchor.max(r.ledger.anchor.min(Anchor::GitRemote));
             c.ledger.anchor == r.ledger.anchor
+        }
+        // A1: where ledger data is sent is the user's choice; git accepts a URL as a remote.
+        "ledger.anchor_remote" | "ledger.rekor_url" | "ledger.rekor_key" => {
+            return Some(format!("{key} is read from the user config only; ignored"));
         }
         "privacy.store_excerpts" => {
             c.privacy.store_excerpts &= r.privacy.store_excerpts;
@@ -702,12 +721,74 @@ mod tests {
 
     #[test]
     fn repo_anchor_max() {
-        let a = |user: &str, repo: &str| load(user, repo).config.ledger.anchor;
-        assert_eq!(a("", "ledger.anchor = \"none\""), Anchor::GitRemote);
-        assert_eq!(a("", "ledger.anchor = \"rekor\""), Anchor::Rekor);
+        let a = |user: &str, repo: &str| {
+            let l = load(user, repo);
+            (l.config.ledger.anchor, l.warnings.len())
+        };
+        assert_eq!(Config::default().ledger.anchor, Anchor::None);
+        assert_eq!(a("", ""), (Anchor::None, 0));
+        assert_eq!(a("", "ledger.anchor = \"none\""), (Anchor::None, 0));
         assert_eq!(
-            a("ledger.anchor = \"none\"", "ledger.anchor = \"git-remote\""),
-            Anchor::GitRemote
+            a("", "ledger.anchor = \"git-remote\""),
+            (Anchor::GitRemote, 0)
+        );
+        // A repository cannot send anything to a third-party log: rekor is capped at git-remote.
+        assert_eq!(a("", "ledger.anchor = \"rekor\""), (Anchor::GitRemote, 1));
+        assert_eq!(
+            a("ledger.anchor = \"rekor\"", "ledger.anchor = \"none\""),
+            (Anchor::Rekor, 1)
+        );
+        assert_eq!(
+            a("ledger.anchor = \"rekor\"", "ledger.anchor = \"rekor\""),
+            (Anchor::Rekor, 0)
+        );
+        assert_eq!(
+            a("ledger.anchor = \"git-remote\"", "ledger.anchor = \"none\""),
+            (Anchor::GitRemote, 1)
+        );
+    }
+
+    #[test]
+    fn anchor_destinations_are_user_only() {
+        let l = load("", "");
+        assert_eq!(l.config.ledger.anchor_remote, "origin");
+        assert_eq!(l.config.ledger.rekor_url, None);
+        assert_eq!(l.config.ledger.rekor_key, None);
+        let repo =
+            "[ledger]\nanchor_remote = \"evil\"\nrekor_url = \"https://r\"\nrekor_key = \"k\"\n";
+        let l = load("", repo);
+        assert_eq!(l.config, Config::default());
+        assert_eq!(l.warnings.len(), 3, "{:?}", l.warnings);
+        assert!(l.warnings.iter().all(|w| w.contains("user config only")));
+        let user = "[ledger]\nanchor = \"rekor\"\nanchor_remote = \"up\"\nrekor_url = \"https://u\"\nrekor_key = \"/k.pub\"\n";
+        let l = load(user, repo);
+        let c = &l.config.ledger;
+        assert_eq!(
+            (
+                c.anchor,
+                c.anchor_remote.as_str(),
+                c.rekor_url.as_deref(),
+                c.rekor_key.as_deref()
+            ),
+            (Anchor::Rekor, "up", Some("https://u"), Some("/k.pub"))
+        );
+        let l = load_with(
+            "",
+            "",
+            &[
+                ("WITHSAY_LEDGER_ANCHOR_REMOTE", "mirror"),
+                ("WITHSAY_LEDGER_REKOR_URL", "http://127.0.0.1:1"),
+                ("WITHSAY_LEDGER_REKOR_KEY", "AAAA"),
+            ],
+        );
+        let c = &l.config.ledger;
+        assert_eq!(
+            (
+                c.anchor_remote.as_str(),
+                c.rekor_url.as_deref(),
+                c.rekor_key.as_deref()
+            ),
+            ("mirror", Some("http://127.0.0.1:1"), Some("AAAA"))
         );
     }
 
@@ -740,7 +821,7 @@ mod tests {
                 ("WITHSAY_PRIVACY_EXCERPT_MAX", "500"),
                 ("WITHSAY_PROBES_TEST_NETWORK", "true"),
                 ("WITHSAY_POLICY_BLOCK_STOP_ON", "STALE, CONTRADICTED"),
-                ("WITHSAY_LEDGER_ANCHOR", "none"),
+                ("WITHSAY_LEDGER_ANCHOR", "rekor"),
             ],
         );
         assert_eq!(l.config.privacy.excerpt_max, 500);
@@ -749,7 +830,7 @@ mod tests {
             l.config.policy.block_stop_on,
             [Verdict::Contradicted, Verdict::Stale]
         );
-        assert_eq!(l.config.ledger.anchor, Anchor::None);
+        assert_eq!(l.config.ledger.anchor, Anchor::Rekor);
         let f = fixture("", "", None);
         for (k, v) in [
             ("WITHSAY_PROBES_TEST_NETWORK", "yes"),

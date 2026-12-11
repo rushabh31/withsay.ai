@@ -12,7 +12,7 @@ keychain = []
 
 [dependencies]
 withsay-core = { workspace = true }
-ed25519-dalek = { workspace = true }
+ed25519-dalek = { workspace = true, features = ["digest"] }
 sha2 = { workspace = true }
 base64 = { workspace = true }
 rusqlite = { workspace = true, features = ["fallible_uint"] }
