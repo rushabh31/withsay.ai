@@ -65,7 +65,7 @@ redact = ["secrets", "emails"]
 | `trace.embeddings` | `false` | Paraphrase matching; not implemented |
 | `ledger.anchor` | `none` | Checkpoint anchoring: `none`, `git-remote` or `rekor` (see [The ledger](ledger.md)) |
 | `ledger.anchor_remote` | `origin` | The git remote `withsay anchor` pushes to and `verify --against git-remote` reads |
-| `ledger.rekor_url` | unset | Rekor v2 base URL, for example `https://log2025-1.rekor.sigstore.dev`; there is no default |
+| `ledger.rekor_url` | unset | Rekor v2 base URL, for example `https://log2025-1.rekor.sigstore.dev`; there is no default. (u) The SHA-512 digest with `PKIX_ED25519_PH`, and acceptance by the public Rekor instance, are not confirmed against a real Rekor. |
 | `ledger.rekor_key` | unset | Rekor's log public key (base64 of the raw key or of SPKI DER, or a path to a file holding it, PEM allowed), to check Rekor's checkpoint signature |
 | `privacy.store_excerpts` | `true` | Store a short excerpt of each claim; `false` stores only its hash |
 | `privacy.excerpt_max` | `160` | Maximum excerpt length in characters |

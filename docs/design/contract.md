@@ -1189,7 +1189,7 @@ Global flags: `--json`, `--no-color`, `--no-banner`, `-q`, `-v`. Parsing follows
 | `withsay init` | `--harness claude-code,codex,opencode` (default `claude-code`), `--scope user\|project` (default `project`), `--anchor none\|git-remote\|rekor` (repository config; rekor is written as git-remote) | v0.1 (claude-code); v0.3 (codex, opencode) |
 | `withsay check [TEXT\|-]` | `--probe <kind>`, `--json`, `--offline`, `--allow-unsandboxed` | v0.1; re-probe of the last run v0.2 |
 | `withsay verify [LEDGER]` | `--key <pub>` (repeatable; a `key.pub` path or line), `--against git-remote\|rekor` (v0.8, §18 A4, A6) | v0.1 |
-| `withsay anchor` | `-q`, `--quiet` | v0.8 (frameworks.md §18 A2, A3, A5) |
+| `withsay anchor` | `-q`, `--quiet` | v0.8 (frameworks.md §18 A2, A3, A5). (u) The SHA-512 digest with `PKIX_ED25519_PH`, and acceptance by the public Rekor instance, are not confirmed against a real Rekor. |
 | `withsay hook <harness> <event>` | `--slow` | v0.1 (`claude-code stop`, `subagent-stop`); v0.2 (`--slow`); v0.3 (`post-write`, codex, opencode) |
 | `withsay errata` | `--list` (default), `--inject <harness>`, `--withdraw <id>` | v0.1 (`--list`, `--inject claude-code`, `--withdraw`); v0.3 (inject codex, opencode) |
 | `withsay trace <claim>` | `--paths <glob>` (repeatable, added to `trace.paths`), `--embeddings` (refused), `--json` | v0.3 |

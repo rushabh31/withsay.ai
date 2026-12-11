@@ -177,6 +177,42 @@ fn rejected_push_exits_1_and_rewrites_nothing() {
     assert_eq!(out.status.code(), Some(1), "{}", err(&out));
     assert!(err(&out).contains("rejected"), "{}", err(&out));
     assert_eq!(remote_ref(&e, &repo).as_deref(), Some(main.as_str()));
+    // A remote ref that holds no checkpoints file is a verification failure, not an error.
+    let out = e.run(&repo, &["verify", "--against", "git-remote"], None);
+    assert_eq!(out.status.code(), Some(4), "{}", err(&out));
+    assert!(
+        stdout(&out).contains("holds no checkpoints file"),
+        "{}",
+        stdout(&out)
+    );
+}
+
+#[test]
+fn concurrent_first_anchors_do_not_fork_the_history() {
+    let e = Env::new();
+    let repo = e.fixture();
+    e.init(&repo);
+    user_config(&e, "[ledger]\nanchor = \"git-remote\"\n");
+    receipt(&e, &repo, "pushed to origin/main");
+    let kids: Vec<_> = (0..4)
+        .map(|_| {
+            e.command(&repo)
+                .args(["anchor", "--quiet"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for mut k in kids {
+        k.wait().unwrap();
+    }
+    // Whatever interleaving happened, the local and remote refs agree and a later anchor pushes.
+    receipt(&e, &repo, "updated README.md");
+    let out = e.run(&repo, &["anchor"], None);
+    assert_eq!(out.status.code(), Some(0), "{}", err(&out));
+    let local = e.git(&repo, &["rev-parse", "refs/withsay/checkpoints"]);
+    assert_eq!(remote_ref(&e, &repo), Some(local));
 }
 
 #[test]

@@ -130,12 +130,15 @@ fn anchor_commit(repo: &Path, dir: &Path, text: &str, size: u64) -> Result<bool,
         },
         LOCAL,
     )?;
+    // Compare-and-swap, creation included (all-zero old = "must not exist"): of two concurrent
+    // anchors (a stop and a `stop --slow`), the second fails instead of forking the history.
+    let zero = "0".repeat(commit.len());
     git(
         repo,
         GitCmd::UpdateRef {
             name: ANCHOR_REF,
             new: &commit,
-            old: parent.as_deref(),
+            old: Some(parent.as_deref().unwrap_or(&zero)),
         },
         LOCAL,
     )?;
@@ -260,14 +263,21 @@ pub(crate) fn check(
                 ));
             }
             git(repo, GitCmd::FetchCheckpoints { remote }, NETWORK)?;
-            let bytes = git_bytes(
-                repo,
-                GitCmd::CatFileBlob {
-                    object: &format!("{}:checkpoints", withsay_ledger::anchor::REMOTE_REF),
-                },
-                LOCAL,
-            )?;
-            let size = check_remote(rep, dir, &String::from_utf8_lossy(&bytes));
+            let object = format!("{}:checkpoints", withsay_ledger::anchor::REMOTE_REF);
+            let out = git::run(repo, GitCmd::CatFileBlob { object: &object }, LOCAL)
+                .map_err(|e| internal(format!("git: {e}")))?;
+            if out.status != 0 {
+                rep.fail(
+                    6,
+                    "git-remote",
+                    format!("{ANCHOR_REF} on {remote} holds no checkpoints file"),
+                );
+                return Ok((
+                    Vec::new(),
+                    json!({"against": "git-remote", "remote": remote}),
+                ));
+            }
+            let size = check_remote(rep, dir, &String::from_utf8_lossy(&out.stdout));
             let unanchored = rep.entries.saturating_sub(size);
             Ok((
                 vec![format!(

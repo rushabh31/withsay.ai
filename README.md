@@ -53,7 +53,7 @@ This is pre-release software. The name, the withsay.ai domain and the crates.io 
 | v0.5 | OpenTelemetry GenAI trace ingest and verdict export; Mem0 strike and write-back refusal | built |
 | v0.6 | Memory connectors: Mem0 for TypeScript, Graphiti, LangGraph Store, pgvector | built (Graphiti, LangGraph Store, pgvector: Python only) |
 | v0.7 | Source grounding: values in a summary checked against the document the app supplied | built; not yet: counting table rows, paraphrases, contradicting a quote, sources through `withsay mcp`, trace results as sources |
-| v0.8+ | Checkpoint anchoring (`init --anchor` is stored but does nothing yet), the `watch` and `export` commands, receipt spec v1.0 | not started |
+| v0.8+ | Checkpoint anchoring (`withsay anchor`, `verify --against git-remote\|rekor`; off by default), the `watch` and `export` commands, receipt spec v1.0 | anchoring built, tested against a local bare remote and a fake Rekor; (u) The SHA-512 digest with `PKIX_ED25519_PH`, and acceptance by the public Rekor instance, are not confirmed against a real Rekor. The rest not started |
 
 ## Install from source
 
