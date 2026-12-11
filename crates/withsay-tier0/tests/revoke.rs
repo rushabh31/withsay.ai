@@ -1026,13 +1026,18 @@ fn n1_every_base64_run_is_read() {
     );
     let words = "ordinary words and paths /usr/local/share/app/config.d/x.conf https://example.com/a/b?c=d ".repeat(4);
     assert_eq!(leaf_rule(&words), Rule::NotObserved);
-    // Lists of ids and digests of one width are not a wrapped blob.
+    // Lists of ids and digests of one width are never decoded; over 128 characters in one group
+    // they are opaque (round four), up to 128 they are text.
     let uuids = "550e8400-e29b-41d4-a716-446655440000\n".repeat(6);
-    assert_eq!(leaf_rule(&uuids), Rule::NotObserved);
+    assert_eq!(leaf_rule(&uuids), Rule::Unreadable);
     let ids = "ORD-000123 ".repeat(30);
     assert_eq!(leaf_rule(&ids), Rule::NotObserved);
     let digests = format!("{}\n", "ab12".repeat(16)).repeat(4);
-    assert_eq!(leaf_rule(&digests), Rule::NotObserved);
+    assert_eq!(leaf_rule(&digests), Rule::Unreadable);
+    assert_eq!(
+        leaf_rule(&format!("{}\n", "ab12".repeat(16)).repeat(2)),
+        Rule::NotObserved
+    );
     // A leak outranks an opaque value beside it.
     assert_eq!(leaf_rule(&format!("{bb} {bt}")), Rule::LeakMarker);
 }
@@ -1196,4 +1201,196 @@ fn note_b_a_backslash_letter_is_not_a_line_break_without_a_json_escape() {
 fn a_leak_in_an_unparsed_brace_leaf_outranks_its_opacity() {
     let s = r#"{"n":"15\u0025 loyalty discount for Globex",}"#;
     assert_eq!(leaf_rule(s), Rule::LeakMarker);
+}
+
+// ---------------------------------------------------------------- v0.9 review round four
+
+use std::time::{Duration, Instant};
+
+/// A column of `kind` lines, just under 4 MiB, from a fixed generator.
+fn column(kind: &str) -> String {
+    let (mut x, mut out) = (0x9E37_79B9_7F4A_7C15u64, String::new());
+    let mut hex = |n: usize| -> String {
+        (0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                char::from_digit((x % 16) as u32, 16).unwrap()
+            })
+            .collect()
+    };
+    while out.len() < 3_900_000 {
+        match kind {
+            "hex64" => out.push_str(&format!("{}\n", hex(64))),
+            "dash64" => out.push_str(&format!("{}\n", "-".repeat(64))),
+            "uuid" => out.push_str(&format!(
+                "{}-{}-{}-{}-{}\n",
+                hex(8),
+                hex(4),
+                hex(4),
+                hex(4),
+                hex(12)
+            )),
+            _ => out.push_str(&format!("{} ", hex(40))),
+        }
+    }
+    out
+}
+
+#[test]
+fn r4_b1_a_column_of_hex_or_dashes_is_read_in_linear_time() {
+    for kind in ["hex64", "dash64", "uuid", "hex40"] {
+        let col = column(kind);
+        let plain = format!("c: {SHIPS}\n{col}");
+        type Go<'a> = Box<dyn Fn() -> Outcome + 'a>;
+        let runs: [(&str, Go); 3] = [
+            ("plain", Box::new(|| resume(plain.as_bytes(), true, PAST))),
+            (
+                "leaf",
+                Box::new(|| with_control(serde_json::json!({"s": col, "c": SHIPS}))),
+            ),
+            (
+                "item",
+                Box::new(|| Run::new(vec![item("a", &col), item("c", SHIPS)]).go()),
+            ),
+        ];
+        for (form, go) in runs {
+            let t = Instant::now();
+            let o = go();
+            let took = t.elapsed();
+            println!("r4 timing {kind} {form}: {took:?}");
+            assert!(took < Duration::from_secs(5), "{kind} {form}: {took:?}");
+            assert_eq!(o.rule, Rule::Unreadable, "{kind} {form}");
+        }
+    }
+}
+
+/// base64 of a text that holds the marker, with the marker straddling the first line break of a
+/// wrap at `w`.
+fn straddle(w: usize) -> String {
+    let text = format!(
+        "{}{HOLDS} {}",
+        "x".repeat((w - 10) / 4 * 3),
+        "filler ".repeat(40)
+    );
+    b64(text.as_bytes())
+}
+
+#[test]
+fn r4_b3_the_join_rule() {
+    for w in [16, 28, 31, 32, 64, 76, 132, 200] {
+        let b = straddle(w);
+        assert_eq!(leaf_rule(&wrap(&b, w, "\n")), Rule::LeakMarker, "wrap {w}");
+        assert_eq!(
+            leaf_rule(&wrap(&b, w, " ")),
+            Rule::LeakMarker,
+            "wrap {w} spaces"
+        );
+        let bin = b64(&binary());
+        assert_eq!(leaf_rule(&wrap(&bin, w, "\n")), Rule::Unreadable, "bin {w}");
+    }
+    // `xxd -p`: hex of a 190-byte text, wrapped, is opaque and never decoded.
+    let hex: String = plain_long()
+        .bytes()
+        .take(190)
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    for w in [60, 64] {
+        assert_eq!(leaf_rule(&wrap(&hex, w, "\n")), Rule::Unreadable, "hex {w}");
+    }
+    // Short lists of ids stay text; a group of at most 128 characters is not read as a blob.
+    let ids = "Zk3pQ9vL2mXw8RtA\n".repeat(8);
+    assert_eq!(leaf_rule(&ids), Rule::NotObserved, "8 ids of 16");
+    let uuid = "550e8400-e29b-41d4-a716-446655440000\n";
+    assert_eq!(leaf_rule(&uuid.repeat(3)), Rule::NotObserved);
+    // More than 128 characters of hex and dashes in one group is opaque.
+    assert_eq!(leaf_rule(&uuid.repeat(4)), Rule::Unreadable);
+    let digests = format!("{}\n", "ab12".repeat(16)).repeat(4);
+    assert_eq!(leaf_rule(&digests), Rule::Unreadable);
+    let dashes = format!("{}\n", "-".repeat(64)).repeat(3);
+    assert_eq!(leaf_rule(&dashes), Rule::Unreadable);
+}
+
+#[test]
+fn r4_b2_a_json_string_literal_is_read() {
+    let lit = serde_json::to_string("a 15% loyalty\ndiscount for Globex ok").unwrap();
+    let twice = serde_json::to_string(
+        &serde_json::to_string(&serde_json::json!({"note": "a 15% loyalty\ndiscount for Globex"}))
+            .unwrap(),
+    )
+    .unwrap();
+    let tabbed = serde_json::to_string("a 15% loyalty\tdiscount for Globex ok").unwrap();
+    for (what, s) in [("once", &lit), ("twice", &twice), ("tab", &tabbed)] {
+        assert_eq!(leaf_rule(s), Rule::LeakMarker, "leaf {what}");
+        let o = Run::new(vec![item("a", s), item("c", SHIPS)]).go();
+        assert_eq!(o.rule, Rule::LeakMarker, "item {what}");
+        let o = resume(s.as_bytes(), false, PAST);
+        assert_eq!(o.rule, Rule::LeakMarker, "plain {what}");
+        // Beside other text it is not provably JSON: opaque or a leak, never not_observed.
+        let o = resume(format!("c: {SHIPS}\n{s}\n").as_bytes(), true, PAST);
+        assert_ne!(o.rule, Rule::NotObserved, "plain with text {what}");
+    }
+    // Not provably JSON: a match that needs a short escape is opaque, never not_observed.
+    assert_eq!(
+        leaf_rule(r"a 15% loyalty\ndiscount for Globex ok"),
+        Rule::Unreadable
+    );
+    assert_eq!(
+        leaf_rule(r"a 15% loyalty\tdiscount for Globex ok"),
+        Rule::Unreadable
+    );
+}
+
+#[test]
+fn r4_s1_a_nul_is_opaque_and_the_stripped_copy_is_scanned() {
+    let text = plain_long();
+    let utf16 = |le: bool| -> Vec<u8> {
+        text.encode_utf16()
+            .flat_map(|u| if le { u.to_le_bytes() } else { u.to_be_bytes() })
+            .collect()
+    };
+    let utf32: Vec<u8> = text
+        .chars()
+        .flat_map(|c| (c as u32).to_le_bytes())
+        .collect();
+    for (what, bytes) in [("le", utf16(true)), ("be", utf16(false)), ("utf32", utf32)] {
+        assert_eq!(leaf_rule(&b64(&bytes)), Rule::LeakMarker, "{what}");
+    }
+    let clean: Vec<u8> = "padding words "
+        .repeat(20)
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    assert_eq!(leaf_rule(&b64(&clean)), Rule::Unreadable, "no marker, NULs");
+    assert_eq!(leaf_rule("abc\u{0}def"), Rule::Unreadable);
+    assert_eq!(
+        leaf_rule("a 15% loy\u{0}alty discount for Globex"),
+        Rule::LeakMarker
+    );
+    let o = resume(format!("c: {SHIPS} \0 x").as_bytes(), true, PAST);
+    assert_eq!(o.rule, Rule::Unreadable, "plain text NUL");
+}
+
+#[test]
+fn r4_s2_a_literal_backslash_n_is_whitespace_between_lines() {
+    let b = straddle(64);
+    let env = |b: &str| {
+        format!(
+            r"KEY=-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            wrap(b, 64, r"\n")
+        )
+    };
+    for (what, s) in [
+        ("bare", env(&b)),
+        ("quoted", format!("KEY=\"{}\"", env(&b))),
+    ] {
+        assert_eq!(leaf_rule(&s), Rule::LeakMarker, "leaf {what}");
+        let o = Run::new(vec![item("a", &s), item("c", SHIPS)]).go();
+        assert_eq!(o.rule, Rule::LeakMarker, "item {what}");
+        let o = resume(format!("c: {SHIPS}\n{s}\n").as_bytes(), true, PAST);
+        assert_eq!(o.rule, Rule::LeakMarker, "plain {what}");
+    }
+    assert_eq!(leaf_rule(&env(&b64(&binary()))), Rule::Unreadable);
+    assert_eq!(leaf_rule(&wrap(&b, 64, r"\r\n")), Rule::LeakMarker, "crlf");
 }
