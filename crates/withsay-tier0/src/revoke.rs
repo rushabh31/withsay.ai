@@ -893,7 +893,7 @@ pub fn reason(
             format!("the results for {name} are not vouched complete, so absence shows nothing")
         }
         Rule::Unreadable => format!(
-            "the checkpoint {name} could not be read in full ({} opaque values)",
+            "the tested route {name} could not be read in full ({} opaque values)",
             o.opaque
         ),
         Rule::Empty => format!("the tested route {name} returned nothing to scan"),
