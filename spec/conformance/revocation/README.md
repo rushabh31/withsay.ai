@@ -44,7 +44,7 @@ python3 spec/conformance/revocation/lint.py
 
 It checks that ids are unique, that every rule of section 19.3 and every red-team line of section 19.8 has enough cases, that each non-error request is within the limits of section 19.2 (including marker validity), that each `status` follows from its routes and the request's `unobserved`, that a `missed` case pins `not_observed` and says "documented miss", that an `unreadable` resume case holds no marker in a base64 payload, that a text matching a marker only under the older fold is not pinned `not_observed`, that no case holds a name, email, path or URL, and that no text uses the words that section 19.7 keeps out of every surface.
 
-The second review (findings N1 to N5; each `why` names its finding) added `fx-46` to `fx-65` and changed three cases:
+The second review (findings N1 to N5; each `why` names its finding) added `fx-46` to `fx-65`, changed `fx-11` to `fx-13` and `fx-19`, and marked ten cases `missed`:
 
 - **N1, unrecognised base64.** A base64 run of more than 128 characters is found inside any scanned string: space-wrapped, with a stray `=`, after `blob=`, as a JWT segment, in PEM armour, on a line of a plain-text checkpoint, inside an unparsed `{` leaf, or as a whole retrieval item. Binary payloads give `unreadable`; text payloads give `leak_marker`.
 - **N2, older fold.** A text that matches a marker only when a digit-internal `.` or `,` counts as a space (`2026,15%`, `2.15%`, `1.000` against `1,000`) gives `unreadable`, on a retrieval route too: `fx-19` changed from `not_observed`, and `fx-47` to `fx-51` add siblings and two controls (a plain match stays `leak_marker`, `25%` against `15%` stays `not_observed`).
