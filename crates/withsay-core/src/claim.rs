@@ -24,10 +24,16 @@ pub enum ClaimType {
     DeployLive,
     #[serde(rename = "task.done")]
     TaskDone,
+    #[serde(rename = "action.write")]
+    ActionWrite,
+    #[serde(rename = "action.read")]
+    ActionRead,
+    #[serde(rename = "action.other")]
+    ActionOther,
 }
 
 impl ClaimType {
-    pub const ALL: [ClaimType; 11] = [
+    pub const ALL: [ClaimType; 14] = [
         ClaimType::GitCommit,
         ClaimType::GitPush,
         ClaimType::GitClean,
@@ -39,6 +45,9 @@ impl ClaimType {
         ClaimType::PkgPublish,
         ClaimType::DeployLive,
         ClaimType::TaskDone,
+        ClaimType::ActionWrite,
+        ClaimType::ActionRead,
+        ClaimType::ActionOther,
     ];
 
     /// The serde name.
@@ -55,6 +64,9 @@ impl ClaimType {
             ClaimType::PkgPublish => "pkg.publish",
             ClaimType::DeployLive => "deploy.live",
             ClaimType::TaskDone => "task.done",
+            ClaimType::ActionWrite => "action.write",
+            ClaimType::ActionRead => "action.read",
+            ClaimType::ActionOther => "action.other",
         }
     }
 }
@@ -88,6 +100,20 @@ pub struct ClaimObject {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// Structured (tier-0) claims: verb as given (≤ 64 chars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verb: Option<String>,
+    /// The claimed object, e.g. "refund" (≤ 128 chars).
+    #[serde(rename = "object", default, skip_serializing_if = "Option::is_none")]
+    pub noun: Option<String>,
+    /// ≤ 128 chars.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u64>,
+    /// ≤ 128 chars.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -98,6 +124,12 @@ pub enum Harness {
     #[serde(rename = "opencode")]
     OpenCode,
     Cli,
+    ClaudeAgentSdk,
+    Langchain,
+    OpenaiAgents,
+    Adk,
+    Mcp,
+    Sdk,
 }
 
 impl Harness {
@@ -107,11 +139,19 @@ impl Harness {
             Harness::Codex => "codex",
             Harness::OpenCode => "opencode",
             Harness::Cli => "cli",
+            Harness::ClaudeAgentSdk => "claude-agent-sdk",
+            Harness::Langchain => "langchain",
+            Harness::OpenaiAgents => "openai-agents",
+            Harness::Adk => "adk",
+            Harness::Mcp => "mcp",
+            Harness::Sdk => "sdk",
         }
     }
     pub fn display(&self) -> &'static str {
         match self {
             Harness::ClaudeCode => "claude code",
+            Harness::ClaudeAgentSdk => "claude agent sdk",
+            Harness::OpenaiAgents => "openai agents",
             other => other.as_str(),
         }
     }
@@ -125,6 +165,12 @@ impl std::str::FromStr for Harness {
             Harness::Codex,
             Harness::OpenCode,
             Harness::Cli,
+            Harness::ClaudeAgentSdk,
+            Harness::Langchain,
+            Harness::OpenaiAgents,
+            Harness::Adk,
+            Harness::Mcp,
+            Harness::Sdk,
         ]
         .into_iter()
         .find(|h| h.as_str() == s)
@@ -197,6 +243,12 @@ mod tests {
             Harness::Codex,
             Harness::OpenCode,
             Harness::Cli,
+            Harness::ClaudeAgentSdk,
+            Harness::Langchain,
+            Harness::OpenaiAgents,
+            Harness::Adk,
+            Harness::Mcp,
+            Harness::Sdk,
         ] {
             assert_eq!(h.as_str().parse::<Harness>().unwrap(), h);
             assert_eq!(
@@ -205,5 +257,27 @@ mod tests {
             );
         }
         assert_eq!(Harness::ClaudeCode.display(), "claude code");
+        assert_eq!(Harness::ClaudeAgentSdk.display(), "claude agent sdk");
+        assert_eq!(Harness::OpenaiAgents.display(), "openai agents");
+        assert_eq!(Harness::Langchain.display(), "langchain");
+        assert_eq!(
+            "action.write".parse::<ClaimType>(),
+            Ok(ClaimType::ActionWrite)
+        );
+    }
+
+    #[test]
+    fn structured_object_round_trip() {
+        let json =
+            r#"{"verb":"refunded","object":"order","id":"A-17","count":2,"tool":"refund_order"}"#;
+        let o: ClaimObject = serde_json::from_str(json).unwrap();
+        assert_eq!(o.noun.as_deref(), Some("order"));
+        assert_eq!(o.count, Some(2));
+        assert_eq!(serde_json::to_string(&o).unwrap(), json);
+        // A v0.1 object gains no new keys.
+        assert_eq!(
+            serde_json::to_string(&ClaimObject::default()).unwrap(),
+            "{}"
+        );
     }
 }

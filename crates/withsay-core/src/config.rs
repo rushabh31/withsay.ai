@@ -35,6 +35,8 @@ pub struct Paths {
 pub enum PathError {
     #[error("cannot find a home directory: set HOME or WITHSAY_HOME")]
     NoHome,
+    #[error("WITHSAY_ROOT is not an existing directory")]
+    NoRoot,
 }
 
 impl Paths {
@@ -65,10 +67,14 @@ impl Paths {
             key_dir: var("WITHSAY_KEY_DIR").unwrap_or_else(|| user_dir.clone()),
             user_dir,
             system_config,
-            repo_root: cwd
-                .ancestors()
-                .find(|d| d.join(".git").exists())
-                .map(Path::to_path_buf),
+            repo_root: match var("WITHSAY_ROOT") {
+                Some(root) if cwd.join(&root).is_dir() => Some(cwd.join(root)),
+                Some(_) => return Err(PathError::NoRoot),
+                None => cwd
+                    .ancestors()
+                    .find(|d| d.join(".git").exists())
+                    .map(Path::to_path_buf),
+            },
             claude_dir: var("CLAUDE_CONFIG_DIR").map_or_else(|| in_home(".claude"), Ok)?,
             codex_dir: var("CODEX_HOME").map_or_else(|| in_home(".codex"), Ok)?,
         })
@@ -841,7 +847,26 @@ mod tests {
         fs::create_dir_all(&wt).unwrap();
         fs::write(wt.join(".git"), "gitdir: x").unwrap();
         let p = Paths::resolve(&wt, &env(&[("HOME", &home)])).unwrap();
-        assert_eq!(p.repo_root, Some(wt));
+        assert_eq!(p.repo_root, Some(wt.clone()));
+
+        // WITHSAY_ROOT beats the .git search and needs no repository.
+        let p = Paths::resolve(&wt, &env(&[("HOME", &home), ("WITHSAY_ROOT", &xdg)]));
+        assert_eq!(p, Err(PathError::NoRoot));
+        fs::create_dir_all(&xdg).unwrap();
+        let p = Paths::resolve(&wt, &env(&[("HOME", &home), ("WITHSAY_ROOT", &xdg)])).unwrap();
+        assert_eq!(p.repo_root, Some(xdg.clone()));
+        assert_eq!(p.withsay_dir(), Some(xdg.join(".withsay")));
+        // Relative to cwd; a file is not a root.
+        let p = Paths::resolve(
+            root,
+            &env(&[("HOME", &home), ("WITHSAY_ROOT", Path::new("xdg"))]),
+        );
+        assert_eq!(p.unwrap().repo_root, Some(root.join("xdg")));
+        let p = Paths::resolve(
+            root,
+            &env(&[("HOME", &home), ("WITHSAY_ROOT", &wt.join(".git"))]),
+        );
+        assert_eq!(p, Err(PathError::NoRoot));
     }
 
     #[test]

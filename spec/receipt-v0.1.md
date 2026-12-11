@@ -167,12 +167,12 @@ The fields appear in this order. A field that does not apply to the kind is omit
 | Field | Type | Notes |
 | --- | --- | --- |
 | `id` | ULID | |
-| `type` | one of `git.commit`, `git.push`, `git.clean`, `file.write`, `test.pass`, `pr.open`, `pr.merge`, `ci.pass`, `pkg.publish`, `deploy.live`, `task.done` | |
+| `type` | one of `git.commit`, `git.push`, `git.clean`, `file.write`, `test.pass`, `pr.open`, `pr.merge`, `ci.pass`, `pkg.publish`, `deploy.live`, `task.done`, and for structured (tier-0) claims `action.write`, `action.read`, `action.other` | |
 | `text_sha256` | 64 hex | `sha256_hex(normalise(matched text))`, Appendix A |
 | `excerpt` | string | The quoted text. It is `"sha256:<text_sha256>"` when excerpts are off or a secret or email pattern matched. |
 | `hedged` | boolean | |
-| `object` | object | Flat. Only the keys that are set appear: `remote`, `ref`, `sha`, `path`, `pr` (integer), `all` (boolean), `version`, `url`. |
-| `source` | object | `harness` (`claude-code` \| `codex` \| `opencode` \| `cli`), then `session`, `turn`, `agent_id`, `transcript_sha256`. The last four are strings or `null`. |
+| `object` | object | Flat. Only the keys that are set appear: `remote`, `ref`, `sha`, `path`, `pr` (integer), `all` (boolean), `version`, `url`; structured claims add `verb` (≤ 64 chars), `object` (≤ 128), `id` (≤ 128), `count` (integer), `tool` (≤ 128). |
+| `source` | object | `harness` (`claude-code` \| `codex` \| `opencode` \| `cli` \| `claude-agent-sdk` \| `langchain` \| `openai-agents` \| `adk` \| `mcp` \| `sdk`), then `session`, `turn`, `agent_id`, `transcript_sha256`. The last four are strings or `null`. |
 | `extracted_by` | string | For example `rules@0.1.0`. |
 | `state` | `UNWITNESSED` \| `PENDING` \| `VERIFIED` \| `CONTRADICTED` \| `UNVERIFIABLE` \| `STALE` | |
 
@@ -194,6 +194,28 @@ The verifier does not interpret `claim`, `probe`, `verdict` or `reason`. It chec
 - **`verdict`** carries `claim`, optionally `probe`, then `verdict` and `reason`.
 - **`erratum`** carries `reason`, `erratum` and `action`. A `create` receipt is written for every `CONTRADICTED` verdict, with `locations: []` in v0.1 (D14). A `withdraw` receipt is written by `errata --withdraw`, or by the writer when a later claim with the same `(type, text_sha256)` is verified. `strike` and `undo` are written by the v0.3 strike feature and use the same shape.
 - **`key_rotation`** carries `new_key` and is signed by an already-trusted key (§4).
+
+### 6.3 Tier-0 observations
+
+A claim checked against the agent run's own tool trace (no world probe) has `probe.kind = "trace.consistency"`. These are new enum values and a new `observed` shape only; `predicateType` stays `https://withsay.ai/receipt/v0.1` and nothing above changes. A tier-0 `VERIFIED` means *consistent with the run's own tool calls*, not *observed in the world*.
+
+`observed` is `{rule, coverage, calls, writes, reads, unknown, matched, failed, claimed, counted, tool, error}`: `rule` is the deciding rule below; `coverage` is `"full"`, `"path"` or `"partial"`; `calls`, `writes`, `reads`, `unknown`, `failed` are call counts; `matched` lists the sequence numbers of matching calls (first 16); `claimed` and `counted` are integers or `null`; `tool` is a tool name or `null`; `error` is an error excerpt of at most 80 characters or `null`. Tool arguments and results are never stored.
+
+| `rule` | `verdict` | `reason` shape |
+| --- | --- | --- |
+| `no_calls` | `CONTRADICTED` | `no tool was called in this run` |
+| `tool_not_called` | `CONTRADICTED` | `send_email was never called` |
+| `read_only` | `CONTRADICTED` | `no write call in this run: 3 read calls, 0 writes` |
+| `all_failed` | `CONTRADICTED` | `refund_order returned an error: "payment API 503"` |
+| `empty_result` | `CONTRADICTED` | `get_order returned nothing` |
+| `count_short` | `CONTRADICTED` | `claimed 40, trace shows at most 12` |
+| `matched` | `VERIFIED` | `trace shows refund_order succeeded` |
+| `count_met` | `VERIFIED` | `trace shows 41 items read` |
+| `weak` | `UNVERIFIABLE` | `a write call exists but none matches this claim` |
+| `incomplete` | `UNVERIFIABLE` | `the tool trace is incomplete` |
+| `uncovered` | `UNVERIFIABLE` | `no trace rule covers this claim` |
+
+`reason` is at most 200 characters.
 
 ## 7. The erratum record
 

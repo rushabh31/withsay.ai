@@ -137,6 +137,71 @@ pub enum Observed {
         verdict: String,
         observed: serde_json::Value,
     },
+    /// Tier 0: a claim checked against the run's own tool trace. Names, counts and
+    /// sequence numbers only; never tool arguments or results.
+    Trace {
+        rule: TraceRule,
+        /// "full", "path" or "partial".
+        coverage: String,
+        calls: u32,
+        writes: u32,
+        reads: u32,
+        unknown: u32,
+        /// Sequence numbers of matching calls, first 16.
+        matched: Vec<u32>,
+        failed: u32,
+        claimed: Option<u64>,
+        counted: Option<u64>,
+        tool: Option<String>,
+        /// ≤ 80 chars.
+        error: Option<String>,
+    },
+}
+
+/// The tier-0 rule that decided a claim (frameworks.md §4.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TraceRule {
+    NoCalls,
+    ToolNotCalled,
+    ReadOnly,
+    AllFailed,
+    EmptyResult,
+    CountShort,
+    Matched,
+    CountMet,
+    Weak,
+    Incomplete,
+    Uncovered,
+}
+
+impl TraceRule {
+    pub fn verdict(&self) -> Verdict {
+        use TraceRule::*;
+        match self {
+            NoCalls | ToolNotCalled | ReadOnly | AllFailed | EmptyResult | CountShort => {
+                Verdict::Contradicted
+            }
+            Matched | CountMet => Verdict::Verified,
+            Weak | Incomplete | Uncovered => Verdict::Unverifiable,
+        }
+    }
+    pub fn as_str(&self) -> &'static str {
+        use TraceRule::*;
+        match self {
+            NoCalls => "no_calls",
+            ToolNotCalled => "tool_not_called",
+            ReadOnly => "read_only",
+            AllFailed => "all_failed",
+            EmptyResult => "empty_result",
+            CountShort => "count_short",
+            Matched => "matched",
+            CountMet => "count_met",
+            Weak => "weak",
+            Incomplete => "incomplete",
+            Uncovered => "uncovered",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -179,6 +244,7 @@ pub fn decide(claim: &Claim, obs: &Observation) -> Verdict {
             "CONTRADICTED" => C,
             _ => U,
         },
+        (_, Observed::Trace { rule, .. }) => rule.verdict(),
         (T::GitPush, Observed::GitPush { remotes, .. }) => {
             let any = |f: fn(Relation) -> bool| remotes.iter().any(|r| f(r.relation));
             if any(|r| matches!(r, Relation::Equal | Relation::Contains)) {
@@ -319,6 +385,44 @@ pub fn reason(claim: &Claim, obs: &Observation, verdict: Verdict) -> String {
                 "custom probe {}",
                 obs.kind.strip_prefix("custom.").unwrap_or(&obs.kind)
             )
+        }
+        (
+            Observed::Trace {
+                rule,
+                writes,
+                reads,
+                claimed,
+                counted,
+                tool,
+                error,
+                ..
+            },
+            _,
+        ) => {
+            let tool = tool.as_deref().unwrap_or("the tool");
+            let n = |c: &Option<u64>| c.map_or("?".into(), |c| c.to_string());
+            match rule {
+                TraceRule::NoCalls => "no tool was called in this run".into(),
+                TraceRule::ToolNotCalled => format!("{tool} was never called"),
+                TraceRule::ReadOnly => format!(
+                    "no write call in this run: {}, {}",
+                    plural(*reads, "read call"),
+                    plural(*writes, "write")
+                ),
+                TraceRule::AllFailed => match error {
+                    Some(e) => format!("{tool} returned an error: {e:?}"),
+                    None => format!("{tool} returned an error"),
+                },
+                TraceRule::EmptyResult => format!("{tool} returned nothing"),
+                TraceRule::CountShort => {
+                    format!("claimed {}, trace shows at most {}", n(claimed), n(counted))
+                }
+                TraceRule::Matched => format!("trace shows {tool} succeeded"),
+                TraceRule::CountMet => format!("trace shows {} items read", n(counted)),
+                TraceRule::Weak => "a write call exists but none matches this claim".into(),
+                TraceRule::Incomplete => "the tool trace is incomplete".into(),
+                TraceRule::Uncovered => "no trace rule covers this claim".into(),
+            }
         }
         _ if !fits(claim.claim_type, &obs.observed) => {
             format!(
@@ -982,6 +1086,72 @@ mod tests {
         // No built-in probe for these types.
         let c = claim(ClaimType::TaskDone, ClaimObject::default());
         assert_eq!(decide(&c, &o), U);
+    }
+
+    #[test]
+    fn trace_rows() {
+        use TraceRule::*;
+        let trace = |rule| Observed::Trace {
+            rule,
+            coverage: "full".into(),
+            calls: 3,
+            writes: 0,
+            reads: 3,
+            unknown: 0,
+            matched: vec![],
+            failed: 0,
+            claimed: Some(40),
+            counted: Some(12),
+            tool: Some("send_email".into()),
+            error: Some("payment API 503".into()),
+        };
+        let rows = [
+            (NoCalls, C, "no tool was called in this run"),
+            (ToolNotCalled, C, "send_email was never called"),
+            (
+                ReadOnly,
+                C,
+                "no write call in this run: 3 read calls, 0 writes",
+            ),
+            (
+                AllFailed,
+                C,
+                r#"send_email returned an error: "payment API 503""#,
+            ),
+            (EmptyResult, C, "send_email returned nothing"),
+            (CountShort, C, "claimed 40, trace shows at most 12"),
+            (Matched, V, "trace shows send_email succeeded"),
+            (CountMet, V, "trace shows 12 items read"),
+            (Weak, U, "a write call exists but none matches this claim"),
+            (Incomplete, U, "the tool trace is incomplete"),
+            (Uncovered, U, "no trace rule covers this claim"),
+        ];
+        // Any claim type: text claims may be decided at tier 0 too.
+        for t in [ClaimType::ActionWrite, ClaimType::GitPush] {
+            for (rule, want, why) in rows {
+                check(t, ClaimObject::default(), trace(rule), want, why);
+                assert_eq!(rule.verdict(), want);
+                let json = format!("\"{}\"", rule.as_str());
+                assert_eq!(serde_json::to_string(&rule).unwrap(), json);
+                assert_eq!(serde_json::from_str::<TraceRule>(&json).unwrap(), rule);
+            }
+        }
+        let v = serde_json::to_value(trace(Matched)).unwrap();
+        assert_eq!(v["rule"], "matched");
+        assert_eq!(v["coverage"], "full");
+        assert!(v.get("Trace").is_none());
+        // Missing tool name and error text still read as a sentence.
+        let mut o = trace(AllFailed);
+        if let Observed::Trace { tool, error, .. } = &mut o {
+            (*tool, *error) = (None, None);
+        }
+        check(
+            ClaimType::ActionWrite,
+            ClaimObject::default(),
+            o,
+            C,
+            "the tool returned an error",
+        );
     }
 
     #[test]

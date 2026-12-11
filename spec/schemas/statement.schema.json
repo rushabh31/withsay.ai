@@ -63,7 +63,7 @@
       "properties": {
         "id": { "$ref": "#/$defs/ulid" },
         "type": {
-          "enum": ["git.commit", "git.push", "git.clean", "file.write", "test.pass", "pr.open", "pr.merge", "ci.pass", "pkg.publish", "deploy.live", "task.done"]
+          "enum": ["git.commit", "git.push", "git.clean", "file.write", "test.pass", "pr.open", "pr.merge", "ci.pass", "pkg.publish", "deploy.live", "task.done", "action.write", "action.read", "action.other"]
         },
         "text_sha256": { "$ref": "#/$defs/hex64" },
         "excerpt": { "type": "string" },
@@ -78,14 +78,19 @@
             "pr": { "type": "integer", "minimum": 0 },
             "all": { "type": "boolean" },
             "version": { "type": "string" },
-            "url": { "type": "string" }
+            "url": { "type": "string" },
+            "verb": { "type": "string", "maxLength": 64 },
+            "object": { "type": "string", "maxLength": 128 },
+            "id": { "type": "string", "maxLength": 128 },
+            "count": { "type": "integer", "minimum": 0 },
+            "tool": { "type": "string", "maxLength": 128 }
           }
         },
         "source": {
           "type": "object",
           "required": ["harness", "session", "turn", "agent_id", "transcript_sha256"],
           "properties": {
-            "harness": { "enum": ["claude-code", "codex", "opencode", "cli"] },
+            "harness": { "enum": ["claude-code", "codex", "opencode", "cli", "claude-agent-sdk", "langchain", "openai-agents", "adk", "mcp", "sdk"] },
             "session": { "$ref": "#/$defs/nullableString" },
             "turn": { "$ref": "#/$defs/nullableString" },
             "agent_id": { "$ref": "#/$defs/nullableString" },

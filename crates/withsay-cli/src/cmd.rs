@@ -246,6 +246,7 @@ fn init(ctx: &Ctx, harnesses: &[String], scope: Scope, anchor: Option<AnchorArg>
                 "OpenCode: copy plugins/opencode/withsay.ts into .opencode/plugin/ (or ~/.config/opencode/plugin/).",
             ),
             Harness::Cli => return Err(usage("cli is not a harness")),
+            h => return Err(usage(format!("{} has no hooks to install", h.as_str()))),
         }
     }
     if scope == Scope::Project {
