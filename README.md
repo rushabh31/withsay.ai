@@ -1,6 +1,6 @@
 # withsay
 
-Withsay.ai checks a coding agent's completion claims against state the agent did not write. When an agent says "pushed to origin/main" or "all tests pass", Withsay.ai runs a read-only probe (git, the file system, a sandboxed test re-run, GitHub) and records a verdict as a signed receipt in a local, append-only log that anyone with the public key can verify offline. Verdicts come from probes and fixed rules, never from a model. A claim no probe covers is reported as unverifiable, not as false.
+Withsay.ai checks an agent's completion claims against state the agent did not write. When an agent says "pushed to origin/main" or "all tests pass", Withsay.ai runs a read-only probe (git, the file system, a sandboxed test re-run, GitHub) and records a verdict as a signed receipt in a local, append-only log that anyone with the public key can verify offline. Verdicts come from probes and fixed rules, never from a model. A claim no probe covers is reported as unverifiable, not as false.
 
 It has three verbs:
 
@@ -17,7 +17,8 @@ This is pre-release software. The name, the withsay.ai domain and the crates.io 
 | v0.1 | Claude Code `Stop` and `SessionStart` hooks; `git.push`, `git.commit`, `git.clean`, `file.write` probes; custom probes; signed receipts; errata; `verify` | in progress |
 | v0.2 | Sandboxed test re-run with background rewake; GitHub PR and CI probes; re-probe and `STALE` | in progress |
 | v0.3 | `trace`; `strike` with undo; git notes and PR comments; Codex and OpenCode adapters | in progress |
-| v0.4+ | MCP proxy, OpenTelemetry events, checkpoint anchoring, receipt spec v1.0 | not started |
+| v0.4 | Library mode: `withsay serve`, tier-0 trace consistency, Python and TypeScript clients, adapters for the Claude Agent SDK, LangChain and Deep Agents, OpenAI Agents SDK and Google ADK; `withsay mcp` proxy | in progress |
+| v0.5+ | OpenTelemetry events, checkpoint anchoring, receipt spec v1.0 | not started |
 
 ## Install from source
 
@@ -63,6 +64,20 @@ ed25519 · leaf 0
 ```
 
 Exit 2 here is the verdict, not a failure of the tool. `check` also works without `init`: it probes and prints, with the footer `unsigned · not recorded`, and writes nothing.
+
+## Library mode: any agent framework
+
+Outside coding agents, the world is your own tools, so withsay checks a claim against the run's own tool calls (tier 0): "refunded order A-17" with no successful refund call is `CONTRADICTED`, and a claim no call covers is `UNVERIFIABLE`. A local daemon answers the clients:
+
+```sh
+cd your-project
+withsay init --harness none
+withsay serve
+```
+
+The Python client is in [`clients/python`](clients/python) and the TypeScript client in [`clients/typescript`](clients/typescript); neither is published yet, so install from the path. Adapters gate the agent's final answer, send a contradicted one back, and keep errata in front of later runs. `withsay mcp -- <server>` puts the same check in front of any MCP server.
+
+Every framework has a runnable, offline example in [`examples/`](examples/): no API keys, no network, and nothing outside a temp directory.
 
 ## Exit codes
 
