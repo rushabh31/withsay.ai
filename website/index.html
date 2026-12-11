@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Withsay.ai website mockup</title>
+<title>Withsay.ai: trust the world, not the transcript</title>
 <meta name="claude:search" content="A clickable mockup of withsay.ai, the site for an open claim ledger that checks what AI agents say they did against the real world and strikes false claims on the record. Seven pages: home with a live receipt that witnesses four sample claims, a step-by-step interactive walkthrough of one claim being witnessed, traced and struck, an examples page with a live claim reader, a policy switchboard and three usage scenarios, product, the laundered completions study, pricing and a public receipt page with an in-browser hash check. Styled as a duplicate receipt book with tear-off stubs, heavy gothic type, carbon blue and a vermilion strike, light and dark.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -255,7 +255,7 @@ pre .d{color:#8F959D}pre .bl{color:#8FA9F5}pre .vm{color:#FF7C64}pre .yy{color:#
       <h1>Trust the world, not the <em>transcript</em>.</h1>
       <p class="lead">Withsay checks what coding agents and agent frameworks say they did. It starts with the transcript's own receipts and ends with the world. When a claim is false, it finds everywhere the claim was written down and strikes it on the record.</p>
       <div class="cta"><a class="btn p" href="#study">Read the study</a><a class="btn" href="#demo">Follow one claim</a></div>
-      <div class="inst"><code id="inst">cargo install withsay &amp;&amp; withsay watch</code><button data-copy="inst">Copy</button></div>
+      <div class="inst"><code id="inst">cargo install --git https://github.com/rushabh31/withsay.ai withsay-cli &amp;&amp; withsay init</code><button data-copy="inst">Copy</button></div>
       <p class="f">Open source. One binary. Works beside Claude Code, Codex and OpenCode, and inside the Claude Agent SDK, LangChain, the OpenAI Agents SDK and Google ADK. Unverifiable means unverifiable: it never strikes what it cannot check.</p>
     </div>
     <div class="r">
@@ -539,53 +539,54 @@ await agent.invoke(
           </div>
 
           <div class="bd" role="tabpanel" id="fwp3" aria-labelledby="fwt3">
-            <p class="cap">The guardrail trips; run_verified sends the agent back.</p>
+            <p class="cap">run_verified gates the final answer and sends a contradicted one back.</p>
             <div data-l="py">
 <pre tabindex="0" aria-label="Python: OpenAI Agents SDK">from agents import Agent, function_tool
-from withsay.openai_agents import (report_completion, run_verified,
-                                   tool_error, with_errata, withsay_guardrail)
+from withsay.openai_agents import report_completion, run_verified, tool_error, with_errata
 
+<span class="d"># tool_error passes the real error to the model and the trace</span>
 @function_tool(failure_error_function=tool_error)
 def refund_order(order_id: str) -&gt; str: ...
 
 agent = Agent(name="support", instructions=with_errata("You handle refunds."),
-              tools=[refund_order, report_completion],
-              output_guardrails=[withsay_guardrail()])
-result = await run_verified(agent, "Refund order A-17.")
+              tools=[get_order, refund_order, report_completion])
+result = await run_verified(agent, "Refund order A-17.",
+                            tools={"get_order": "read", "refund_order": "write"})
 print(result.final_output)</pre>
               <p class="f">Until release: pip install "./clients/python[openai-agents]"</p>
             </div>
             <div data-l="ts">
 <pre tabindex="0" aria-label="TypeScript: OpenAI Agents SDK">import { Agent } from "@openai/agents";
-import { reportCompletion, runVerified, toolError, withErrata, withsayGuardrail } from "withsay/openai-agents";
+import { reportCompletion, runVerified, toolError, withErrata } from "withsay/openai-agents";
 
 <span class="d">// refundOrder = tool({ …, errorFunction: toolError })</span>
 const agent = new Agent({
   name: "support",
   instructions: withErrata("You handle refunds."),
-  tools: [refundOrder, reportCompletion],
-  outputGuardrails: [withsayGuardrail()],
+  tools: [getOrder, refundOrder, reportCompletion],
 });
-const result = await runVerified(agent, "Refund order A-17.");
+const result = await runVerified(agent, "Refund order A-17.", {
+  tools: { get_order: "read", refund_order: "write" },
+});
 console.log(result.finalOutput);</pre>
               <p class="f">Until release: npm install ./clients/typescript @openai/agents zod</p>
             </div>
           </div>
 
           <div class="bd" role="tabpanel" id="fwp4" aria-labelledby="fwt4">
-            <p class="cap">Plugin plus loop gate.</p>
+            <p class="cap">One plugin: gate, send-back, errata, write-back refusal.</p>
 <pre tabindex="0" aria-label="Python: Google ADK">from google.adk.agents import LlmAgent
 from google.adk.apps import App
 from google.adk.runners import InMemoryRunner
-from withsay.adk import WithsayPlugin, report_completion, verified_loop
+from withsay.adk import WithsayPlugin, report_completion
 
-worker = LlmAgent(name="support", model=model,
-                  instruction="You handle refunds. {withsay_instruction?}",
-                  tools=[get_order, refund_order, report_completion])
-app = App(name="support_app", root_agent=verified_loop(worker), plugins=[WithsayPlugin()])
-runner = InMemoryRunner(app=app)</pre>
+agent = LlmAgent(name="support", model=model,
+                 instruction="You handle refunds. Call report_completion before you answer.",
+                 tools=[get_order, refund_order, report_completion])
+plugin = WithsayPlugin(tools={"get_order": "read", "refund_order": "write"})
+runner = InMemoryRunner(app=App(name="support_app", root_agent=agent, plugins=[plugin]))</pre>
             <p class="f">Until release: pip install "./clients/python[adk]" (Python 3.11 or later). Python only.</p>
-            <p class="f">verified_loop is built on ADK's LoopAgent, which is deprecated. A pass that was sent back has already emitted its answer, so read the last final response of each run.</p>
+            <p class="f">A contradicted answer is sent back inside the same agent run and never reaches the caller. Register the plugin first in plugins=[...]: ADK stops at the first plugin callback that returns a value.</p>
           </div>
 
           <div class="bd" role="tabpanel" id="fwp5" aria-labelledby="fwt5">
@@ -609,12 +610,12 @@ with Client() as ws:
                         trace=trace, tools={"get_order": "read", "refund_order": "write"})
 for v in result.verdicts:
     print(v.verdict, v.rule, "·", v.reason)
-<span class="d"># </span><span class="vm">CONTRADICTED</span><span class="d"> read_only · no write call in this run: 1 read calls, 0 writes</span></pre>
+<span class="d"># </span><span class="vm">CONTRADICTED</span><span class="d"> read_only · no write call in this run: 1 read call, 0 writes</span></pre>
             <p class="f">Until release: pip install ./clients/python. The TypeScript Client has the same methods, async, with an options object.</p>
           </div>
         </div>
       </div>
-      <p class="f">The snippets follow the client API in the design. The Python and TypeScript clients are not published yet, so installs use a path in the repository.</p>
+      <p class="f">Every snippet is cut from a runnable, offline example: <a href="https://github.com/rushabh31/withsay.ai/tree/main/examples">examples/</a> in the repository. The Python and TypeScript clients are not published yet, so installs use a path in the repository.</p>
     </div>
   </section>
 </div></div>
