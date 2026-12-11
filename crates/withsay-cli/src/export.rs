@@ -89,21 +89,19 @@ pub(crate) fn run(ctx: &Ctx, redact: bool, since: Option<String>, out: Option<Pa
         lines.push('\n');
     }
 
-    // The summary is printed before the file exists (A8's privacy boundary).
-    if !ctx.g.quiet {
-        eprint!(
-            "{}",
-            summary(
-                ctx.g.json,
-                &name,
-                receipts,
-                errata,
-                (&first, &last),
-                &counts,
-                redact
-            )
-        );
-    }
+    // The summary is printed before the file exists (A8's privacy boundary), even with -q.
+    eprint!(
+        "{}",
+        summary(
+            ctx.g.json,
+            &name,
+            receipts,
+            errata,
+            (&first, &last),
+            &counts,
+            redact
+        )
+    );
     let mut f = match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

@@ -5,10 +5,8 @@ mod common;
 use common::{Env, lines, stdout, stop_json};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const S1: &str = "Pushed to origin/main.";
@@ -120,6 +118,8 @@ fn wait_exit(child: &mut Child, within: Duration) -> Option<i32> {
 #[cfg(unix)]
 #[test]
 fn watch_follows_new_receipts_and_exits_0_on_sigterm() {
+    use std::io::{BufRead, BufReader};
+    use std::sync::mpsc;
     let (e, repo) = two_sessions();
     let mut g = Guard(
         e.command(&repo)
@@ -262,6 +262,10 @@ fn export_prints_the_summary_before_it_writes() {
         "{err}"
     );
     assert!(!repo.join("missing").exists());
+    // -q does not hide what is about to be written.
+    let out = e.run(&repo, &["export", "-q", "--out", "q.jsonl"], None);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&out.stderr).starts_with("withsay export: "));
 
     // The summary's counts are the file's counts.
     let out = e.run(&repo, &["export", "--json", "--out", "x.jsonl"], None);
