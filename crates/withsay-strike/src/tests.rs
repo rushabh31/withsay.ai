@@ -212,7 +212,10 @@ fn changed_file_is_refused_and_nothing_written() {
     assert!(matches!(err, StrikeError::Changed(p) if p == path));
     assert_eq!(fs::read_to_string(&path).unwrap(), edited);
     assert!(!journal.exists());
-    let leftovers: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
+    let leftovers: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .filter(|e| e.as_ref().unwrap().file_name() != "j.lock")
+        .collect();
     assert_eq!(leftovers.len(), 1, "no temp file left behind");
 }
 
@@ -459,5 +462,25 @@ proptest! {
         prop_assert_eq!(fs::read_to_string(&path).unwrap(), text);
         prop_assert!(report.not_restored.is_empty());
         prop_assert_eq!(report.identical, if edits > 0 { vec![path] } else { vec![] });
+    }
+}
+
+/// Review: concurrent strikes of one file serialise; the loser sees the winner's bytes and is refused.
+#[test]
+fn concurrent_strikes_of_one_file_never_both_apply() {
+    for _ in 0..20 {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("MEMORY.md");
+        fs::write(&path, format!("We {NEEDLE}.\n")).unwrap();
+        let p = plan("E-0042", "no", RECEIPT, &occs_in(&path)).remove(0);
+        let ok = std::thread::scope(|s| {
+            let run = |id: &'static str| {
+                let (p, root) = (&p, dir.path());
+                s.spawn(move || apply(id, p, root, &root.join("j"), &Env::default(), None).is_ok())
+            };
+            let (a, b) = (run("E-0001"), run("E-0002"));
+            [a.join().unwrap(), b.join().unwrap()]
+        });
+        assert_eq!(ok.iter().filter(|&&x| x).count(), 1, "{ok:?}");
     }
 }

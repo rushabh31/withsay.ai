@@ -256,6 +256,17 @@ fn read_led(name: &str) -> bool {
         && writes(&toks)
 }
 
+/// A name read as Read that may still write (`search_replace`, `search_and_book_flight`,
+/// `read_write_file`): it never proves a write absent (F9). A lone noun-like token stays a read
+/// (`get_order_details`), except `write`, which is hardly ever a noun in a tool name.
+fn may_write(name: &str) -> bool {
+    let toks = tokens(name);
+    let joined = toks.iter().any(|t| t == "and" || t == "or");
+    read_led(name)
+        || toks.iter().any(|t| t == "write")
+        || (joined && toks.iter().any(|t| WRITE.contains(&t.as_str())))
+}
+
 /// `s` with a doubled final consonant undone ("submitt" → "submit").
 fn undouble(s: &str) -> Option<String> {
     let b = s.as_bytes();
@@ -520,7 +531,7 @@ pub fn observe(
                 guessed: call.effect.is_none()
                     && !tools.contains_key(&call.tool)
                     && !tools.contains_key(stripped(&call.tool))
-                    && read_led(stripped(&call.tool)),
+                    && may_write(stripped(&call.tool)),
                 failed: failed(call, &result),
                 doubt: doubtful(&result),
                 result,

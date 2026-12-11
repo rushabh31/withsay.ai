@@ -79,6 +79,13 @@ fn review7_verified_withdraws_only_its_own_sessions_erratum() {
     assert_eq!(w(&mut c, refunded(), "tenant-a"), "VERIFIED");
     assert_eq!(active(&mut c, Some("tenant-a")).len(), 0);
     assert_eq!(active(&mut c, Some("tenant-c")).len(), 1);
+    // A repeats with its own erratum withdrawn: it must not cite C's.
+    let again = c.ok(
+        "witness",
+        json!({"trace": read_only(), "context": ctx("tenant-a")}),
+    );
+    assert_eq!(again["verdicts"][0]["verdict"], "CONTRADICTED");
+    assert_ne!(again["verdicts"][0]["erratum_id"], json!(c_id));
     drop(d);
     verify(&env, &p);
 }

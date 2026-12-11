@@ -927,7 +927,7 @@ pub fn run(spec: &Spec) -> Result<Output, SandboxError>;
 - `detect() == None` and `!allow_unsandboxed` → `Err(NoMechanism)`. With `allow_unsandboxed` the command runs directly (still clean env, timeout, cwd) and `mechanism = None`.
 - Clean environment: only `PATH`, `HOME`, `LANG`, `LC_ALL`, `TZ` are passed through; `TMPDIR` is set to a fresh private temp dir.
 - Timeout kills the whole process group. stdout and stderr are each capped at 8 MiB.
-- **Real in v0.2:** macOS `sandbox-exec` (profile: allow default, deny `network*` unless `network`, deny `file-write*` except under `cwd`, the private temp dir and `/dev/null`) and Linux `bwrap` (`--ro-bind / /`, `--bind cwd cwd`, `--tmpfs /tmp`, `--dev /dev`, `--proc /proc`, `--unshare-net` unless `network`, `--die-with-parent`). **Not real:** native Landlock+seccomp (Linux without `bwrap` refuses), Windows Job Object (Windows always refuses unless `allow_unsandboxed`).
+- **Real in v0.2:** macOS `sandbox-exec` (profile: allow default, deny `network*` unless `network`, deny `file-write*` except under `cwd`, the private temp dir and `/dev/null`) and Linux `bwrap` (`--ro-bind / /`, `--tmpfs /tmp`, `--bind cwd cwd` (cwd bound after the tmpfs so a cwd under `/tmp` stays visible, or before it when cwd is `/tmp` or above, so the host `/tmp` stays private), `--bind tmp tmp`, `--dev /dev`, `--proc /proc`, `--unshare-net` unless `network`, `--die-with-parent`). **Not real:** native Landlock+seccomp (Linux without `bwrap` refuses), Windows Job Object (Windows always refuses unless `allow_unsandboxed`).
 - Required tests (skipped when `detect() == None`): a write outside `cwd` fails; a TCP connect fails with `network = false`; the timeout fires; env is clean.
 
 ## 6. `withsay-extract` [v0.1] (agent D)
@@ -1152,8 +1152,8 @@ pub fn undo(erratum_id: &str, repo_root: &Path, journal_dir: &Path) -> Result<Un
 Only exact matches are ever edited. `before` is the exact source bytes of `byte_range`. Several edits in one file are planned against the same `pre_sha256` and **applied from the highest offset to the lowest**, each as its own journal step (the hash check of later steps uses the previous step's `post_sha256`).
 
 ### 9.2 Edit procedure
-1. Read the file; if `sha256 != pre_sha256` (or the previous step's `post_sha256`) or the bytes at `byte_range` differ from `before` → `StrikeError::Changed`. The CLI then re-traces.
-2. Take an exclusive `fs4` advisory lock on the file.
+1. Take an exclusive advisory lock on `<journal_dir>.lock`, held until the rename. (Amended after the v0.4 review: a lock on the edited file itself is lost by the rename, so a waiter read the replaced inode and overwrote the first strike; Windows also cannot rename over a locked file.) `undo` holds the same lock.
+2. Read the file; if `sha256 != pre_sha256` (or the previous step's `post_sha256`) or the bytes at `byte_range` differ from `before` → `StrikeError::Changed`. The CLI then re-traces.
 3. Append the journal line and fsync it (write-ahead, D20).
 4. Write the new content to `.<name>.withsay.tmp` in the same directory with the original permissions, fsync, rename over the original, fsync the directory.
 5. Return `Location { path, byte_range, pre_sha256, post_sha256 }`.

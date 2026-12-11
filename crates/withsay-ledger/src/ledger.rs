@@ -165,7 +165,7 @@ impl Ledger {
         })
     }
 
-    /// Drops and rebuilds claim, receipt, erratum, leaf, meta from entries.jsonl. Keeps occurrence and strike rows.
+    /// Drops and rebuilds claim, receipt, erratum, leaf, meta from entries.jsonl. Keeps occurrence and strike rows, except those of claims no longer in the log.
     pub fn rebuild_index(&mut self) -> Result<(), LedgerError> {
         self.index.rebuild(&entries_path(&self.dir))
     }
@@ -315,14 +315,16 @@ impl Writer<'_> {
                 "config hash {config_sha256:?} is not 64 lower-case hex"
             )));
         }
-        // A checkpoint must never cover entries that are not yet durable.
-        self.sync()?;
         let path = checkpoints_path(&self.ledger.dir);
         let text = fs::read_to_string(&path).map_err(io)?;
         let last = Checkpoint::parse_all(&text)?.last().map_or(0, |c| c.0.size);
         if self.size <= last {
             return Ok(());
         }
+        // A checkpoint must never cover entries that are not yet durable, including an earlier
+        // writer's whose fsync in Drop failed unseen.
+        self.log.sync_data().map_err(io)?;
+        self.unsynced = false;
         // shortcut: reads every leaf and parses all checkpoints (~12 ms at 100k leaves / 10k checkpoints, release); cache subtree roots if ledgers grow past that.
         let mut leaves = self.ledger.index.leaves()?;
         if leaves.len() as u64 != self.size {

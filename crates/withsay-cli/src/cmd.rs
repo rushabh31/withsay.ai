@@ -538,7 +538,15 @@ fn reprobe(
                 )
                 .map_err(internal)?;
             if let Some(row) = active {
-                // Make the verdict durable before touching files outside the ledger.
+                append_withdraw(
+                    &mut wr,
+                    &row,
+                    &claim.text_sha256,
+                    format!("re-probe verified: {why}"),
+                )
+                .map_err(|e| internal(format!("{e:?}")))?;
+                // Withdraw durable before files change: a crash then leaves struck files that
+                // `strike --undo` restores, not an active erratum whose strikes are gone.
                 wr.sync().map_err(internal)?;
                 undo_strikes(paths, dir, &row.erratum.erratum_id);
                 strike_rows(
@@ -547,13 +555,6 @@ fn reprobe(
                     None,
                     Some(StrikeEvent::ReprobeVerified),
                 );
-                append_withdraw(
-                    &mut wr,
-                    &row,
-                    &claim.text_sha256,
-                    format!("re-probe verified: {why}"),
-                )
-                .map_err(|e| internal(format!("{e:?}")))?;
             }
         }
     }

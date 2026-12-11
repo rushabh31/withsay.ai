@@ -102,9 +102,16 @@ fn run_with(spec: &Spec, mechanism: Mechanism) -> Result<Output, SandboxError> {
         Mechanism::Bubblewrap => {
             let mut c = Command::new("bwrap");
             c.args(["--ro-bind", "/", "/"]);
+            // A work dir under /tmp is bound after --tmpfs so it is not hidden; one at or above /tmp
+            // before it, so the host's /tmp stays out of reach.
+            let above_tmp = Path::new("/tmp").starts_with(&cwd);
+            if above_tmp {
+                c.arg("--bind").arg(&cwd).arg(&cwd);
+            }
             c.args(["--tmpfs", "/tmp"]);
-            // After --tmpfs, so neither the work dir nor the private temp dir is hidden when it lives under /tmp.
-            c.arg("--bind").arg(&cwd).arg(&cwd);
+            if !above_tmp {
+                c.arg("--bind").arg(&cwd).arg(&cwd);
+            }
             c.arg("--bind").arg(&tmp_path).arg(&tmp_path);
             c.args(["--dev", "/dev", "--proc", "/proc", "--die-with-parent"]);
             if !spec.network {
@@ -254,6 +261,24 @@ mod tests {
             String::from_utf8_lossy(&out.stderr)
         );
         assert_eq!(std::fs::read(dir.path().join("r.xml")).unwrap(), b"hi\n");
+    }
+
+    /// A work dir of /tmp itself must not expose the host's /tmp (bwrap only).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn work_dir_of_tmp_keeps_host_tmp_private() {
+        if detect() != Mechanism::Bubblewrap {
+            return;
+        }
+        let name = format!("withsay-sandbox-{}", std::process::id());
+        let out = run(&spec(&format!("echo x > {name}"), Path::new("/tmp"))).unwrap();
+        assert_eq!(
+            out.exit_code,
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!Path::new("/tmp").join(&name).exists());
     }
 
     #[test]

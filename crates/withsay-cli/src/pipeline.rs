@@ -243,7 +243,19 @@ pub fn record(
             })
             .map_err(|e| miette!("{e}"))?;
         if w.verdict == Verdict::Contradicted && w.repeat {
-            w.erratum_id = active.as_ref().map(|r| r.erratum.erratum_id.clone());
+            // Cite only this session's erratum; the lookup falls back to other sessions for withdrawals.
+            let own = |r: &&ErratumRow| {
+                wr.index()
+                    .claim(&r.erratum.claim_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|row| row.claim)
+                    .is_some_and(|c| c.source.session.as_deref() == session)
+            };
+            w.erratum_id = active
+                .as_ref()
+                .filter(own)
+                .map(|r| r.erratum.erratum_id.clone());
         } else if w.verdict == Verdict::Contradicted {
             let date = &now_rfc3339()[..10];
             let e = wr

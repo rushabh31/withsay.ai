@@ -1106,3 +1106,26 @@ proptest! {
         }
     }
 }
+
+/// Review: an undeclared read-classed name that may write never proves a write absent (F9).
+#[test]
+fn read_classed_names_that_may_write_never_contradict() {
+    let booked = json!({"verb":"book","object":"flight UA-212"});
+    for name in [
+        "search_and_book_flight",
+        "find_and_schedule_meeting",
+        "get_and_set",
+        "read_write_file",
+    ] {
+        let call = json!({"seq":0,"tool":name,"args":{"flight":"UA-212"},"result":{"ok":true}});
+        assert_ne!(
+            rule(booked.clone(), "full", json!([call])),
+            ReadOnly,
+            "{name}"
+        );
+    }
+    let failed =
+        json!({"seq":0,"tool":"refund_order","args":{"order_id":"A-17"},"error":"payment API 503"});
+    let marked = json!({"seq":1,"tool":"lookup_and_mark_done","args":{"order_id":"A-17"},"result":{"ok":true}});
+    assert_eq!(rule(refund(), "full", json!([failed, marked])), Weak);
+}
