@@ -50,7 +50,7 @@ Sets up the ledger root. Idempotent.
 - `--harness` (default `claude-code`; a comma-separated list is accepted) installs hooks: `claude-code` into Claude Code settings, `codex` into Codex hooks, `none` installs nothing (for `withsay serve` and `withsay mcp`). The `codex` and `opencode` adapters were designed without confirmed event shapes; see [Limitations](/limitations).
 - `--scope` (default `project`) picks `.claude/settings.json` in the repository or `~/.claude/settings.json`. A settings file that does not parse is left untouched and `init` exits 1.
 - Prints the key id and a hint to also install at user scope.
-- `--anchor` is stored in config and has no effect before v0.5.
+- `--anchor` writes `ledger.anchor` into a new `.withsay/config.toml`. A repository may ask only for `git-remote`, so `--anchor rekor` writes `git-remote` and prints how to set `rekor` in the user config.
 
 ## `withsay check`
 
@@ -83,7 +83,19 @@ Without `TEXT`: prints the stored receipts of the last session and derives the e
 withsay verify [LEDGER] [--key <KEY>]... [--against <AGAINST>]
 ```
 
-Verifies a ledger offline. `LEDGER` is a `.withsay` directory; the default is the current root's. Trusted keys are the `--key` values (a `key.pub` path or its one-line content), else `key.pub` in the key directory; with none, it exits 4 with `no trusted key`. Prints one line per failure and a summary such as `ok · 4 entries · 2 checkpoints`. `-v` also prints the verifier key string for third-party tools. `--against` is refused with exit 64 until checkpoint anchoring exists. See [Ledger and receipts](/ledger#verification).
+Verifies a ledger offline. `LEDGER` is a `.withsay` directory; the default is the current root's. Trusted keys are the `--key` values (a `key.pub` path or its one-line content), else `key.pub` in the key directory; with none, it exits 4 with `no trusted key`. Prints one line per failure and a summary such as `ok · 4 entries · 2 checkpoints`. `-v` also prints the verifier key string for third-party tools. `--against git-remote|rekor` adds step 6, the comparison with an anchored copy, and prints `unanchored`, the number of entries after it; a mismatch, a larger remote checkpoint or no anchor exits 4, a git error exits 1. See [Ledger and receipts](/ledger#verification).
+
+## `withsay anchor`
+
+```text
+withsay anchor [--quiet]
+```
+
+Anchors the latest checkpoint outside the machine, as `ledger.anchor` says; with `none` (the default) it exits 64 and sends nothing.
+
+- `git-remote`: commits the whole `checkpoints.txt`, as the single file `checkpoints`, on `refs/withsay/checkpoints` (no new commit when the ref already holds it), then runs `git push <ledger.anchor_remote> refs/withsay/checkpoints:refs/withsay/checkpoints`, never forced. A rejected push exits 1 with git's message. Anchor commits use the identity `withsay <withsay@localhost>`.
+- `rekor`: first the git remote, then `POST <ledger.rekor_url>/api/v2/log/entries` (Rekor v2) with an Ed25519ph signature over the latest checkpoint note (`PKIX_ED25519_PH`). The response is stored whole as `.withsay/anchors/rekor/<size>.json`, the only copy of the proof. (u) The SHA-512 digest with `PKIX_ED25519_PH`, and acceptance by the public Rekor instance, are not confirmed against a real Rekor.
+- The Stop hook starts `withsay anchor --quiet` in the background after a stop that recorded something, when `ledger.anchor` is not `none`.
 
 ## `withsay hook`
 
@@ -209,7 +221,7 @@ token_cmd = "gh auth token"        # default: unset
 paths = ["CLAUDE.md", "AGENTS.md"]
 
 [ledger]
-anchor = "git-remote"              # none | git-remote | rekor; no effect before v0.5
+anchor = "none"                    # none | git-remote | rekor (rekor: user config only)
 
 [privacy]
 store_excerpts = true
@@ -229,14 +241,17 @@ redact = ["secrets", "emails"]
 | `probes.test.report` | unset | JUnit report path, relative to the worktree; required for `junit` |
 | `probes.github.token_cmd` | unset | Command that prints a GitHub token. Lookup order: `$GITHUB_TOKEN`, this command, `gh auth token`; none means unauthenticated requests |
 | `trace.paths` | `["CLAUDE.md", "AGENTS.md"]` | Extra files for trace; `*` matches within a path segment, `**` across segments |
-| `ledger.anchor` | `git-remote` | Checkpoint anchoring; no effect before v0.5 |
+| `ledger.anchor` | `none` | Checkpoint anchoring: `none`, `git-remote` or `rekor` |
+| `ledger.anchor_remote` | `origin` | The git remote anchors are pushed to and read from |
+| `ledger.rekor_url` | unset | Rekor v2 base URL; no default. (u) The SHA-512 digest with `PKIX_ED25519_PH`, and acceptance by the public Rekor instance, are not confirmed against a real Rekor. |
+| `ledger.rekor_key` | unset | Rekor's log public key (base64, or a path), to check Rekor's checkpoint signature |
 | `privacy.store_excerpts` | `true` | Store a short excerpt of each claim; `false` stores only its hash |
 | `privacy.excerpt_max` | `160` | Maximum excerpt length in characters |
 | `privacy.redact` | `["secrets", "emails"]` | Patterns that replace an excerpt with its hash |
 
 ### The repository layer can only tighten
 
-An agent can edit files in the repository, so `.withsay/config.toml` cannot switch withsay off or weaken it. For example: `policy.strike` there can only turn `auto` into `propose`; `policy.block_stop_on`, `trace.paths` and `privacy.redact` are added to the base lists; `probes.test.network` and `privacy.store_excerpts` can only be switched off; `probes.test.allow_unsandboxed` and `probes.github.token_cmd` (which is executed) are ignored. Every ignored repository value produces a warning.
+An agent can edit files in the repository, so `.withsay/config.toml` cannot switch withsay off or weaken it. For example: `policy.strike` there can only turn `auto` into `propose`; `policy.block_stop_on`, `trace.paths` and `privacy.redact` are added to the base lists; `probes.test.network` and `privacy.store_excerpts` can only be switched off; `probes.test.allow_unsandboxed` and `probes.github.token_cmd` (which is executed) are ignored; `ledger.anchor` can be raised to `git-remote` but not to `rekor`, and `ledger.anchor_remote`, `ledger.rekor_url` and `ledger.rekor_key` are ignored. Every ignored repository value produces a warning.
 
 Residual risk: when no test command is set at user or system level, a repository can set one, including one that always succeeds. The command is recorded in every test receipt and the config hash in every checkpoint. Set `probes.test.command` at user level to close this.
 

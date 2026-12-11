@@ -20,9 +20,10 @@ Colour is used only on the verdict word: `VERIFIED` green, `CONTRADICTED` red, `
 
 | Command | Flags | Milestone |
 | --- | --- | --- |
-| `withsay init` | `--harness claude-code\|codex\|opencode`, `--scope user\|project`, `--anchor git-remote` | v0.1 (claude-code); v0.3 (codex, opencode) |
+| `withsay init` | `--harness claude-code\|codex\|opencode`, `--scope user\|project`, `--anchor none\|git-remote\|rekor` | v0.1 (claude-code); v0.3 (codex, opencode) |
 | `withsay check [TEXT\|-]` | `--probe <kind>`, `--json`, `--offline`, `--allow-unsandboxed` | v0.1; re-probe of stored claims v0.2 |
-| `withsay verify [LEDGER]` | `--key <pub>` (repeatable), `--against git-remote\|rekor` (refused) | v0.1 |
+| `withsay verify [LEDGER]` | `--key <pub>` (repeatable), `--against git-remote\|rekor` | v0.1; `--against` v0.8 |
+| `withsay anchor` | `-q`, `--quiet` | v0.8 |
 | `withsay hook <harness> <event>` | `--slow` | v0.1 (`claude-code stop`, `subagent-stop`); v0.2 (`--slow`); v0.3 (`post-write`, codex, opencode) |
 | `withsay errata` | `--list` (default), `--inject <harness>`, `--withdraw <id>` | v0.1 (`--list`, `--inject claude-code`, `--withdraw`); v0.3 (inject codex, opencode) |
 | `withsay trace <claim>` | `--paths <glob>` (repeatable), `--embeddings` (refused), `--json` | v0.3 |
@@ -39,7 +40,7 @@ Sets up the current repository. Idempotent.
 - Loads the signing key, or generates one if none exists. No other command generates a key.
 - Installs hooks for the harness (default `claude-code`) into its settings at the chosen scope (default `project`). A settings file that does not parse is left untouched and `init` exits 1.
 - Prints the key id and a hint to also install at user scope.
-- `--anchor git-remote` is stored in config and has no effect before v0.5.
+- `--anchor` writes `ledger.anchor` into `.withsay/config.toml` when that file is new. A repository may ask only for `git-remote`, so `--anchor rekor` writes `git-remote` and prints how to set `rekor` in the user config.
 
 ### `withsay check [TEXT|-]`
 
@@ -64,7 +65,15 @@ Without `TEXT`: prints the stored receipts of the last session and derives the e
 
 ### `withsay verify [LEDGER]`
 
-Verifies a ledger offline. `LEDGER` is a `.withsay` directory; the default is the current repository's. Trusted keys are the `--key` values (a `key.pub` path or its one-line content), else `<key dir>/key.pub`; with none, it exits 4 with `no trusted key`. Prints one line per failure and a summary; `-v` also prints the verifier key string for third-party tools. `--against` is refused with exit 64 until anchoring exists (v0.5). See [Ledger and verification](ledger.md).
+Verifies a ledger offline. `LEDGER` is a `.withsay` directory; the default is the current repository's. Trusted keys are the `--key` values (a `key.pub` path or its one-line content), else `<key dir>/key.pub`; with none, it exits 4 with `no trusted key`. Prints one line per failure and a summary; `-v` also prints the verifier key string for third-party tools. `--against git-remote|rekor` adds step 6, the comparison with an anchored copy (see `withsay anchor`); it needs an initialised ledger (else exit 64), and a git error, such as an unreachable remote, exits 1. See [Ledger and verification](ledger.md).
+
+### `withsay anchor`
+
+Anchors the latest checkpoint outside the machine, as `ledger.anchor` says; with `none` (the default) it exits 64 and sends nothing. [v0.8]
+
+- `git-remote`: commits the whole `checkpoints.txt`, as the single file `checkpoints`, on `refs/withsay/checkpoints` (parent: the ref's previous commit; no new commit when the ref already holds it), then runs `git push <ledger.anchor_remote> refs/withsay/checkpoints:refs/withsay/checkpoints`, never forced. A rejected push exits 1 with git's message. Local checkpoints that do not extend the anchored copy are refused with exit 1. Anchor commits use the identity `withsay <withsay@localhost>`, not yours.
+- `rekor`: first the git remote, then `POST <ledger.rekor_url>/api/v2/log/entries` (Rekor v2, 30 s timeout) with an Ed25519ph signature over the latest checkpoint note, key type `PKIX_ED25519_PH`. The response is stored whole as `.withsay/anchors/rekor/<size>.json`; Rekor v2 has no lookup API, so that file is the proof. (u) The SHA-512 digest with `PKIX_ED25519_PH`, and acceptance by the public Rekor instance, are not confirmed against a real Rekor.
+- The Stop hook starts `withsay anchor --quiet` in the background after a stop that recorded something, when `ledger.anchor` is not `none`. It never waits for it.
 
 ### `withsay hook <harness> <event>`
 

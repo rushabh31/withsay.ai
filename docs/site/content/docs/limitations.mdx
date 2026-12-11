@@ -11,7 +11,7 @@ withsay is pre-release. This page lists what does not exist, what is known to go
 | --- | --- |
 | Release binaries, `cargo install withsay`, PyPI and npm packages | None. Install from source. |
 | `withsay watch` on Windows | Ctrl-C ends it with the console's exit code, not 0; signal handling is Unix only |
-| `verify --against git-remote\|rekor`, checkpoint anchoring | Exit 64; `--anchor` and `ledger.anchor` are stored with no effect before v0.5 |
+| Rekor anchoring (`ledger.anchor = "rekor"`) | Tested only against a local fake Rekor. (u) The SHA-512 digest with `PKIX_ED25519_PH`, and acceptance by the public Rekor instance, are not confirmed against a real Rekor. Rekor's checkpoint signature is checked only with `ledger.rekor_key`, and only for an Ed25519 log key. |
 | `trace --embeddings`, paraphrase matching | Exit 64; `trace.embeddings` is parsed and unused |
 | Tracing claims in code comments | Not implemented |
 | Content checks on `file.write` | Not implemented; the probe compares hashes only |

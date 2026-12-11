@@ -41,7 +41,7 @@ paths = ["CLAUDE.md", "AGENTS.md", "docs/progress/**"]
 embeddings = false                 # parsed, not implemented
 
 [ledger]
-anchor = "git-remote"              # none | git-remote | rekor; stored, no effect before v0.5
+anchor = "none"                    # none | git-remote | rekor (rekor: user config only)
 
 [privacy]
 store_excerpts = true
@@ -63,7 +63,10 @@ redact = ["secrets", "emails"]
 | `probes.deploy.health_url` | unset | Reserved for a `deploy.live` probe; unused in v0.1–v0.3 |
 | `trace.paths` | `["CLAUDE.md", "AGENTS.md"]` | Extra files for trace; `*` matches within a path segment, `**` across segments |
 | `trace.embeddings` | `false` | Paraphrase matching; not implemented |
-| `ledger.anchor` | `git-remote` | Checkpoint anchoring; no effect before v0.5 |
+| `ledger.anchor` | `none` | Checkpoint anchoring: `none`, `git-remote` or `rekor` (see [The ledger](ledger.md)) |
+| `ledger.anchor_remote` | `origin` | The git remote `withsay anchor` pushes to and `verify --against git-remote` reads |
+| `ledger.rekor_url` | unset | Rekor v2 base URL, for example `https://log2025-1.rekor.sigstore.dev`; there is no default. (u) The SHA-512 digest with `PKIX_ED25519_PH`, and acceptance by the public Rekor instance, are not confirmed against a real Rekor. |
+| `ledger.rekor_key` | unset | Rekor's log public key (base64 of the raw key or of SPKI DER, or a path to a file holding it, PEM allowed), to check Rekor's checkpoint signature |
 | `privacy.store_excerpts` | `true` | Store a short excerpt of each claim; `false` stores only its hash |
 | `privacy.excerpt_max` | `160` | Maximum excerpt length in characters |
 | `privacy.redact` | `["secrets", "emails"]` | Patterns that replace an excerpt with its hash |
@@ -85,7 +88,8 @@ An agent can edit files in the repository, so `.withsay/config.toml` cannot swit
 | `probes.deploy.health_url` | Applied only if the base has none |
 | `trace.paths` | Added to the base list |
 | `trace.embeddings` | Ignored |
-| `ledger.anchor` | The stronger of base and repository, in the order `none < git-remote < rekor` |
+| `ledger.anchor` | The stronger of base and repository, in the order `none < git-remote`; a repository `rekor` counts as `git-remote` |
+| `ledger.anchor_remote`, `ledger.rekor_url`, `ledger.rekor_key` | Ignored: where ledger data is sent is the user's choice |
 | `privacy.store_excerpts` | `base && repo`: can only switch excerpts off |
 | `privacy.excerpt_max` | The smaller of base and repository |
 | `privacy.redact` | Added to the base list |
@@ -96,7 +100,7 @@ Residual risk: when no test command is set at user or system level, a repository
 
 Each key can be set as `WITHSAY_<SECTION>_<KEY>`, upper-cased with `.` replaced by `_`. Booleans are `true` or `false`; lists are comma-separated. An invalid value is an error.
 
-`WITHSAY_POLICY_STRIKE`, `WITHSAY_POLICY_BLOCK_STOP_ON`, `WITHSAY_PROBES_TEST_COMMAND`, `WITHSAY_PROBES_TEST_TIMEOUT_S`, `WITHSAY_PROBES_TEST_NETWORK`, `WITHSAY_PROBES_TEST_ALLOW_UNSANDBOXED`, `WITHSAY_PROBES_TEST_FORMAT`, `WITHSAY_PROBES_TEST_REPORT`, `WITHSAY_PROBES_GITHUB_TOKEN_CMD`, `WITHSAY_PROBES_DEPLOY_HEALTH_URL`, `WITHSAY_TRACE_PATHS`, `WITHSAY_TRACE_EMBEDDINGS`, `WITHSAY_LEDGER_ANCHOR`, `WITHSAY_PRIVACY_STORE_EXCERPTS`, `WITHSAY_PRIVACY_EXCERPT_MAX`, `WITHSAY_PRIVACY_REDACT`.
+`WITHSAY_POLICY_STRIKE`, `WITHSAY_POLICY_BLOCK_STOP_ON`, `WITHSAY_PROBES_TEST_COMMAND`, `WITHSAY_PROBES_TEST_TIMEOUT_S`, `WITHSAY_PROBES_TEST_NETWORK`, `WITHSAY_PROBES_TEST_ALLOW_UNSANDBOXED`, `WITHSAY_PROBES_TEST_FORMAT`, `WITHSAY_PROBES_TEST_REPORT`, `WITHSAY_PROBES_GITHUB_TOKEN_CMD`, `WITHSAY_PROBES_DEPLOY_HEALTH_URL`, `WITHSAY_TRACE_PATHS`, `WITHSAY_TRACE_EMBEDDINGS`, `WITHSAY_LEDGER_ANCHOR`, `WITHSAY_LEDGER_ANCHOR_REMOTE`, `WITHSAY_LEDGER_REKOR_URL`, `WITHSAY_LEDGER_REKOR_KEY`, `WITHSAY_PRIVACY_STORE_EXCERPTS`, `WITHSAY_PRIVACY_EXCERPT_MAX`, `WITHSAY_PRIVACY_REDACT`.
 
 Path variables (not config keys): `WITHSAY_HOME`, `WITHSAY_KEY_DIR`, `WITHSAY_SYSTEM_CONFIG`, `XDG_CONFIG_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`. `WITHSAY_GITHUB_API` overrides the GitHub API base URL.
 

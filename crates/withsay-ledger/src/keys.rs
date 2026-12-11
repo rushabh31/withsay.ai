@@ -1,6 +1,6 @@
 //! Ed25519 file key store (contract §3.3, D9: no keychain).
 use base64::prelude::*;
-use ed25519_dalek::{Signer as _, SigningKey, VerifyingKey};
+use ed25519_dalek::{Digest as _, Signer as _, SigningKey, VerifyingKey};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -92,6 +92,15 @@ impl Signer {
     pub fn sign(&self, msg: &[u8]) -> [u8; 64] {
         self.key.sign(msg).to_bytes()
     }
+
+    /// Ed25519ph (RFC 8032 §5.1, SHA-512 prehash, empty context): the Rekor anchor's signature.
+    pub fn sign_ph(&self, msg: &[u8]) -> [u8; 64] {
+        let h = ed25519_dalek::Sha512::default().chain_update(msg);
+        self.key
+            .sign_prehashed(h, None)
+            .expect("an empty context is always valid")
+            .to_bytes()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,7 +137,32 @@ impl PublicKey {
                 .is_ok()
         })
     }
+
+    /// Checks an Ed25519ph signature over `msg` (see `Signer::sign_ph`).
+    pub fn verify_ph(&self, msg: &[u8], sig: &[u8; 64]) -> bool {
+        let h = ed25519_dalek::Sha512::default().chain_update(msg);
+        VerifyingKey::from_bytes(&self.0).is_ok_and(|k| {
+            k.verify_prehashed_strict(h, None, &ed25519_dalek::Signature::from_bytes(sig))
+                .is_ok()
+        })
+    }
+
+    /// SubjectPublicKeyInfo DER (RFC 8410): a fixed 12-byte prefix, then the key.
+    pub fn spki_der(&self) -> Vec<u8> {
+        [&SPKI_PREFIX[..], &self.0].concat()
+    }
+
+    pub fn from_spki_der(der: &[u8]) -> Option<PublicKey> {
+        der.strip_prefix(&SPKI_PREFIX[..])?
+            .try_into()
+            .ok()
+            .map(PublicKey)
+    }
 }
+
+const SPKI_PREFIX: [u8; 12] = [
+    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+];
 
 fn decode_32(b64: &str) -> Result<[u8; 32], KeyError> {
     BASE64_STANDARD
