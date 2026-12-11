@@ -1,4 +1,5 @@
 # Withsay interface contract (v0.1 – v0.3)
+> Addendum for v0.4 (daemon, tier-0 trace check, framework adapters, MCP proxy): `docs/design/frameworks.md`. It lists the lines of this file it supersedes.
 Authority order: `docs/source/tsd.md` > this file > your own judgement. This file fixes every seam between crates so agents A–F can work without talking. If something here is impossible, do **not** improvise across a seam: implement your side as written, and report the problem in your final message.
 
 Milestone tags: **[v0.1]** must be complete and tested. **[v0.2]** and **[v0.3]** public APIs are fixed here; implement them after your v0.1 part passes. v0.4+ (`withsay-mcp`, OTel, Rekor/git-remote anchoring) is out of scope: `withsay-mcp` stays an empty crate with a doc comment.
@@ -1322,3 +1323,16 @@ Each is an automated test in the named crate. All obey §1.2. "The binary" = `en
 | 19 | `post-write` hook blocks re-asserting a struck claim and allows the struck copy itself. | cli |
 | 20 | Codex and OpenCode adapters: golden parse/render tests; `init --harness codex` prints the `/hooks` trust instruction. | hooks + cli |
 | 21 | Golden corpus: a harness for 50 recorded transcripts under `crates/withsay-cli/tests/corpus/` (the transcripts are supplied by the maintainer; the harness and at least 5 synthetic ones ship now) asserting **zero** CONTRADICTED verdicts on claims labelled true. | cli |
+
+## 12. Amendments (2026-12-10, after review; the code already follows these)
+Each amends the section named and wins over it. All move a verdict towards `UNVERIFIABLE`, never towards `CONTRADICTED` or `VERIFIED`.
+
+| # | Amends | Amendment |
+| --- | --- | --- |
+| D25 | §4.1 `files.hash`, `snapshot::take`; §2.4 `file.write` rows | **Baseline.** A path that is clean and not listed by `Status` compares the session-start HEAD blob with the **current HEAD blob**, never the raw worktree bytes. Collapsed untracked directories are walked at snapshot time (cap 10 000 files, symlinks not followed); over the cap → `UNVERIFIABLE`. A file that cannot be read at snapshot time → `UNVERIFIABLE`. |
+| D26 | §4.1 `git.head`; §2.4 `git.commit` rows | An object read error while resolving a commit sha → `UNVERIFIABLE` (not `sha_resolves = Some(false)`). |
+| D27 | §2.4 `test.pass`, `ci.pass`, `pr.*` rows; §4.1 `tests.rerun`, `github.*` | `UNVERIFIABLE`, not `VERIFIED`, for: test exit code ≠ 0 with zero parsed failures; combined status `pending`; a truncated check-runs page with no failure seen; a PR missing on `origin` when other remotes exist (not `CONTRADICTED` either); a test re-run requested while tracked files are dirty. D24 otherwise stands. |
+| D28 | D10, §10.3 | **Hooks.** No block when `stop_hook_active` is true and nothing was appended in this call. Exit 2 only for the Claude Code main-agent `stop --slow` handler (never `subagent-stop`, never another harness). `SessionStart` with `source = compact` takes no snapshot (D13 otherwise stands). |
+| D29 | §2.9 | The git allow-list refuses an **empty** argument everywhere (remote, ref, commit, sha, free args), as well as a `-`-leading one. `LsRemote` refs are positional: none of the flags allowed for `RevParse`/`RevList` (e.g. `--branches`) is accepted there. |
+
+The tier-0 rules of `docs/design/frameworks.md` §4.6 follow the same rule: when in doubt, `UNVERIFIABLE`.
