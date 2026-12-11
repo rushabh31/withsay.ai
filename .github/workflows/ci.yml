@@ -178,6 +178,7 @@ jobs:
           - graphiti-python
           - langgraph-store-python
           - pgvector-python
+          - summarizer-python
     steps:
       - shell: bash
         run: echo "WITHSAY_HOME=$RUNNER_TEMP/withsay-home" >> "$GITHUB_ENV"

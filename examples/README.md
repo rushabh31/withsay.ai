@@ -30,6 +30,7 @@ export WITHSAY_BIN=$PWD/target/debug/withsay
 | [`graphiti-python/`](graphiti-python/) | `GraphitiConnector` on an in-file fake of a Graphiti graph: strike the fact of an edge in place, re-embedding it and keeping its time fields, refuse `add_episode`, undo | `uv run --locked main.py` |
 | [`langgraph-store-python/`](langgraph-store-python/) | `LangGraphStoreConnector` on an in-file fake `BaseStore`: strike an item's text under a namespace, refuse `put`, undo | `uv run --locked main.py` |
 | [`pgvector-python/`](pgvector-python/) | `PgvectorConnector` on an in-file PEP 249 fake backed by `sqlite3`: compare-and-set strike of a text column, vector column untouched, refuse `insert`, undo | `uv run --locked main.py` |
+| [`summarizer-python/`](summarizer-python/) | Source grounding: a report summary checked against the report (`sources`), the "read all 40 pages" claim against the page reads, then trace, strike and the next session's errata | `uv run --locked main.py` |
 
 ## Scenarios
 
@@ -47,7 +48,7 @@ Each framework example prints one line per scenario, `<letter> <name> … <verdi
 Exceptions: `cli` shows the coding flow instead. `mcp` shows A, C and D, and B as `UNVERIFIABLE incomplete`. The
 OpenAI Agents examples omit F, because that adapter cannot stop a tool before it runs.
 
-`otel-python` and the memory examples (`mem0-*`, `graphiti-python`, `langgraph-store-python`, `pgvector-python`) have no agent loop and print their own lettered lines. `otel-python` checks
+`otel-python`, `summarizer-python` and the memory examples (`mem0-*`, `graphiti-python`, `langgraph-store-python`, `pgvector-python`) have no agent loop and print their own lines. `otel-python` checks
 OTLP/JSON spans: a true success is VERIFIED. A read-only trace with a refund claim is UNVERIFIABLE `incomplete`
 without a coverage vouch, because an export cannot prove it holds every call, and CONTRADICTED `read_only` with
 `"coverage": "full"`. A failed tool span with `"coverage": "path"` is CONTRADICTED `all_failed`, both in spans built
