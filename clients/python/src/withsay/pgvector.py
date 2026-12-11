@@ -27,8 +27,8 @@ Limits:
 5. `asyncpg` and other non-`%s` drivers, dict row factories, composite keys and non-orderable id types are not
    supported; tables without a JSON metadata column are out of scope (`ALTER TABLE … ADD COLUMN withsay jsonb`).
    The id column must be unique and NOT NULL (a primary key): keyset paging skips a row whose id repeats the last id
-   of a page. A NULL id or two equal ids within one page raise `ValueError`; a repeat split exactly at a page
-   boundary cannot be seen with `"id" > %s` and goes unreported.
+   of a page. A NULL id or two equal ids within one page raise `ValueError`, in `undo` too: fix the rows, then undo;
+   a repeat split exactly at a page boundary cannot be seen with `"id" > %s` and goes unreported.
 6. A strike is not a ledger receipt (F32): the trail is the `withsay_*` metadata keys, `policy.strike` is not
    consulted and `apply=True` is the caller's consent. Errata stored hashed are never matched. A row restating two
    errata is struck under one. `undo()` against a daemon for another ledger root restores everything.

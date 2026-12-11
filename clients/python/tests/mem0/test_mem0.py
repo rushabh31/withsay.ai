@@ -280,3 +280,10 @@ def test_platform_is_detected_by_module(plat: FakePlatform, client: Client) -> N
 def test_import_does_not_load_mem0() -> None:
     code = "import sys, withsay.mem0\nassert not [m for m in sys.modules if m.split('.')[0] == 'mem0'], 'mem0'\n"
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+@pytest.mark.parametrize("page", [{"count": 0}, None, {"results": "nope"}])
+def test_platform_page_without_results_list_raises(plat: FakePlatform, client: Client, page: Any) -> None:
+    plat.get_all = lambda **_: page  # type: ignore[method-assign]
+    with pytest.raises(TypeError, match="no results list"):
+        connector(plat, client, platform=True).strike()

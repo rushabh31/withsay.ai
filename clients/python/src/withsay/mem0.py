@@ -161,7 +161,9 @@ class Mem0Connector:
         page = 1
         while True:
             res = self.memory.get_all(filters=self.filters, page=page, page_size=PAGE_SIZE)
-            results = list(res.get("results") or [])
+            results = res.get("results") if isinstance(res, dict) else None
+            if not isinstance(results, list):  # an unexpected response must not read as an empty, complete scope
+                raise TypeError(f"Mem0 get_all returned no results list: {type(res).__name__}")
             raw += results
             if len(raw) >= self.limit:
                 return _items(raw[: self.limit]), self.limit, False
