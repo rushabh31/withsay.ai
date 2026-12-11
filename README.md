@@ -46,14 +46,14 @@ This is pre-release software. The name, the withsay.ai domain and the crates.io 
 
 | Milestone | Scope | State |
 | --- | --- | --- |
-| v0.1 | Claude Code `Stop` and `SessionStart` hooks; `git.push`, `git.commit`, `git.clean`, `file.write` probes; custom probes; signed receipts; errata; `verify` | in progress |
-| v0.2 | Sandboxed test re-run with background rewake; GitHub PR and CI probes; re-probe and `STALE` | in progress |
-| v0.3 | `trace`; `strike` with undo; git notes and PR comments; Codex and OpenCode adapters | in progress |
-| v0.4 | Library mode: `withsay serve`, tier-0 trace consistency, Python and TypeScript clients, adapters for the Claude Agent SDK, LangChain and Deep Agents, OpenAI Agents SDK and Google ADK; `withsay mcp` proxy | in progress |
-| v0.5 | OpenTelemetry GenAI trace ingest and verdict export; Mem0 strike and write-back refusal | in progress |
-| v0.6 | Memory connectors: Mem0 for TypeScript, Graphiti, LangGraph Store, pgvector | in progress |
-| v0.7 | Source grounding: values in a summary checked against the document the app supplied | in progress |
-| v0.8+ | Checkpoint anchoring, receipt spec v1.0 | not started |
+| v0.1 | Claude Code `Stop` and `SessionStart` hooks; `git.push`, `git.commit`, `git.clean`, `file.write` probes; custom probes; signed receipts; errata; `verify` | built |
+| v0.2 | Sandboxed test re-run with background rewake; GitHub PR and CI probes; re-probe and `STALE` | built |
+| v0.3 | `trace`; `strike` with undo; git notes and PR comments; Codex and OpenCode adapters | built |
+| v0.4 | Library mode: `withsay serve`, tier-0 trace consistency, Python and TypeScript clients, adapters for the Claude Agent SDK, LangChain and Deep Agents, OpenAI Agents SDK and Google ADK; `withsay mcp` proxy | built (Deep Agents and Google ADK: Python only) |
+| v0.5 | OpenTelemetry GenAI trace ingest and verdict export; Mem0 strike and write-back refusal | built |
+| v0.6 | Memory connectors: Mem0 for TypeScript, Graphiti, LangGraph Store, pgvector | built (Graphiti, LangGraph Store, pgvector: Python only) |
+| v0.7 | Source grounding: values in a summary checked against the document the app supplied | built; not yet: counting table rows, paraphrases, contradicting a quote, sources through `withsay mcp`, trace results as sources |
+| v0.8+ | Checkpoint anchoring (`init --anchor` is stored but does nothing yet), the `watch` and `export` commands, receipt spec v1.0 | not started |
 
 ## Install from source
 
