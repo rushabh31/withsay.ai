@@ -9,7 +9,7 @@ import { resumeRoute, retrievalRoute, revocationCheck, type Control, type Route,
 import { Daemon } from 'withsay/testing';
 
 const MARKER = '15% loyalty discount for Globex';
-const CONTROL_MARKER = 'ships within 5 business days';
+const CONTROL_MARKER = 'ship within 5 business days';
 const PAST = '2020-01-01T00:00:00Z'; // the daemon's own clock decides: a check after this treats a find as a leak
 
 const withdrawal: Withdrawal = {

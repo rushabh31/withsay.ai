@@ -21,7 +21,7 @@ W = Withdrawal(
     Source("pricing-agreement", text=AGREEMENT), ["15% loyalty discount", "agreement PA-2026-0042 governs"],
     tenant="t-001", effective="2020-01-01T00:00:00Z", purpose="quotes", by="legal-ops",
 )  # fmt: skip
-C = Control(Source("shipping-terms", text=SHIPPING), ["ships within 5 business days"])
+C = Control(Source("shipping-terms", text=SHIPPING), ["ship within 5 business days"])
 UNOBSERVED = ["vector-index:quotes", "nightly-export"]
 
 
