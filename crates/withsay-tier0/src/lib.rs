@@ -4,6 +4,7 @@
 
 pub mod ground;
 pub mod otel;
+pub mod revoke;
 
 use serde::Deserialize;
 use serde_json::{Value, json};

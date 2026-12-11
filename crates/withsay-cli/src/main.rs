@@ -8,6 +8,7 @@ mod install;
 mod otel;
 mod pipeline;
 mod render;
+mod revocation;
 mod serve;
 mod watch;
 
@@ -162,6 +163,12 @@ pub enum Cmd {
         /// Print the receipts already recorded and exit.
         #[arg(long)]
         no_follow: bool,
+    },
+    /// Look for a source the caller declared withdrawn in what tested routes returned (reads REQUEST JSON).
+    RevocationCheck {
+        /// The request as JSON: a file, or `-` for stdin.
+        #[arg(long, value_name = "PATH")]
+        request: String,
     },
     /// Write every receipt and erratum as one JSON line each; never overwrites.
     Export {

@@ -1,0 +1,710 @@
+//! Source revocation checks, the pure part (frameworks.md §19.6 T1 to T5, T7, T8). Synthetic texts only.
+
+use base64::Engine as _;
+use proptest::prelude::*;
+use withsay_core::{Config, Verdict};
+use withsay_tier0::ground::{Doc, Origin, inputs};
+use withsay_tier0::revoke::{
+    Declared, Item, Outcome, Payload, Route, Rule, SourceRef, check, fold, reason, validate,
+    version_id,
+};
+
+const STARTED: &str = "2026-12-11T10:00:00Z";
+const PAST: &str = "2020-01-01T00:00:00Z";
+const FUTURE: &str = "2999-01-01T00:00:00Z";
+const WTEXT: &str = "Pricing agreement PA-2026-0042. Globex receives a 15% loyalty discount for Globex orders. Renewal is annual.";
+const CTEXT: &str = "Shipping terms: the supplier ships within 5 business days of confirmation. Returns are accepted for 30 days.";
+
+fn strings(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+fn wmarkers() -> Vec<String> {
+    strings(&["15% loyalty discount for Globex", "PA-2026-0042"])
+}
+
+fn cmarkers() -> Vec<String> {
+    strings(&["ships within 5 business days"])
+}
+
+fn withdrawn(markers: &[String]) -> Declared<'_> {
+    Declared {
+        source: SourceRef {
+            id: "pricing-agreement",
+            text: Some(WTEXT),
+            sha256: None,
+        },
+        markers,
+    }
+}
+
+fn control(markers: &[String]) -> Declared<'_> {
+    Declared {
+        source: SourceRef {
+            id: "shipping-terms",
+            text: Some(CTEXT),
+            sha256: None,
+        },
+        markers,
+    }
+}
+
+fn version() -> String {
+    version_id(&withdrawn(&[]).source).unwrap()
+}
+
+fn item(id: &str, text: &str) -> Item {
+    Item {
+        id: id.into(),
+        text: text.into(),
+        source_version: None,
+    }
+}
+
+fn tagged(id: &str, text: &str, version: &str) -> Item {
+    Item {
+        source_version: Some(version.into()),
+        ..item(id, text)
+    }
+}
+
+struct Run {
+    queries: Vec<String>,
+    items: Vec<Item>,
+    complete: bool,
+    with_control: bool,
+    effective: &'static str,
+}
+
+impl Run {
+    fn new(items: Vec<Item>) -> Run {
+        Run {
+            queries: Vec::new(),
+            items,
+            complete: true,
+            with_control: true,
+            effective: PAST,
+        }
+    }
+    fn go(&self) -> Outcome {
+        let (wm, cm) = (wmarkers(), cmarkers());
+        let route = Route {
+            name: "store:memories/t-001",
+            payload: Payload::Retrieval {
+                queries: &self.queries,
+                items: &self.items,
+                complete: self.complete,
+            },
+        };
+        let c = control(&cm);
+        check(
+            &withdrawn(&wm),
+            self.with_control.then_some(&c),
+            &route,
+            self.effective,
+            STARTED,
+        )
+    }
+}
+
+fn resume(bytes: &[u8], with_control: bool, effective: &str) -> Outcome {
+    let (wm, cm) = (wmarkers(), cmarkers());
+    let route = Route {
+        name: "checkpoint:thread-42",
+        payload: Payload::Resume { bytes },
+    };
+    let c = control(&cm);
+    check(
+        &withdrawn(&wm),
+        with_control.then_some(&c),
+        &route,
+        effective,
+        STARTED,
+    )
+}
+
+fn b64(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+const HOLDS: &str = "note: Globex gets a 15% loyalty discount for Globex orders";
+const SHIPS: &str = "the supplier ships within 5 business days";
+
+// ---------------------------------------------------------------- T1
+
+#[test]
+fn t1_fold_and_markers() {
+    assert_eq!(
+        fold("The  15%\nLoyalty-Discount… "),
+        "the 15 loyalty discount"
+    );
+    for text in [
+        "15% LOYALTY\ndiscount, for  GLOBEX!",
+        "x\r\n15%-loyalty_discount/for/globex",
+    ] {
+        assert_eq!(
+            Run::new(vec![item("a", text)]).go().rule,
+            Rule::LeakMarker,
+            "{text:?}"
+        );
+    }
+    // A marker inside a longer word does not match, on either side.
+    for text in ["ref PA-2026-00421", "refPA-2026-0042", "PA-2026-0042x"] {
+        assert_ne!(
+            Run::new(vec![item("a", text)]).go().rule,
+            Rule::LeakMarker,
+            "{text:?}"
+        );
+    }
+    // Overlapping candidates: the first hit is not at a word boundary, the second is.
+    assert_eq!(
+        Run::new(vec![item("a", "xpa 2026 0042 pa 2026 0042")])
+            .go()
+            .rule,
+        Rule::LeakMarker
+    );
+
+    let (wm, cm) = (wmarkers(), cmarkers());
+    assert!(validate(&withdrawn(&wm), Some(&control(&cm))).is_ok());
+    let short = strings(&["PA-2026-004"]);
+    assert!(validate(&withdrawn(&short), None).is_err());
+    let absent = strings(&["a marker the source text does not hold"]);
+    assert!(validate(&withdrawn(&absent), None).is_err());
+    assert!(validate(&withdrawn(&[]), None).is_err());
+    let many: Vec<String> = (0..17)
+        .map(|_| "15% loyalty discount for Globex".into())
+        .collect();
+    assert!(validate(&withdrawn(&many), None).is_err());
+    // A withdrawn marker that the control's text holds, or the reverse, or an equal one.
+    let shared = strings(&["ships within 5 business days"]);
+    assert!(validate(&withdrawn(&shared), Some(&control(&cm))).is_err());
+    let mut wsrc = withdrawn(&wm);
+    let hash = withsay_core::sha256_hex(WTEXT.as_bytes());
+    wsrc.source = SourceRef {
+        id: "pricing-agreement",
+        text: None,
+        sha256: Some(&hash),
+    };
+    let both = strings(&["15% loyalty discount for Globex"]);
+    let c = Declared {
+        source: SourceRef {
+            id: "other",
+            text: Some(CTEXT),
+            sha256: None,
+        },
+        markers: &both,
+    };
+    assert!(validate(&wsrc, Some(&c)).is_err(), "equal markers");
+    let ctrl_in_w = strings(&["receives a 15% loyalty discount"]);
+    let c2 = Declared {
+        source: SourceRef {
+            id: "other",
+            text: None,
+            sha256: Some(&hash[..63]),
+        },
+        markers: &ctrl_in_w,
+    };
+    assert!(
+        validate(&withdrawn(&wm), Some(&c2)).is_err(),
+        "bad control hash"
+    );
+    let c3 = Declared {
+        source: SourceRef {
+            id: "other",
+            text: Some("Globex receives a 15% loyalty discount for Globex orders and more"),
+            sha256: None,
+        },
+        markers: &ctrl_in_w,
+    };
+    assert!(
+        validate(&withdrawn(&wm), Some(&c3)).is_err(),
+        "control marker in the withdrawn text"
+    );
+    // The same version for both.
+    let same = Declared {
+        source: SourceRef {
+            id: "pricing-agreement",
+            text: Some(WTEXT),
+            sha256: None,
+        },
+        markers: &ctrl_in_w,
+    };
+    assert!(validate(&withdrawn(&wm), Some(&same)).is_err());
+    // sha256 alone is accepted, unbound; text and sha256 together are not.
+    assert!(validate(&wsrc, None).is_ok());
+    let both_forms = SourceRef {
+        id: "x",
+        text: Some("a"),
+        sha256: Some(&hash),
+    };
+    assert!(version_id(&both_forms).is_err());
+    let upper = hash.to_uppercase();
+    assert!(
+        version_id(&SourceRef {
+            id: "x",
+            text: None,
+            sha256: Some(&upper)
+        })
+        .is_err()
+    );
+    assert!(
+        version_id(&SourceRef {
+            id: "",
+            text: Some("a"),
+            sha256: None
+        })
+        .is_err()
+    );
+    assert!(
+        version_id(&SourceRef {
+            id: &"x".repeat(65),
+            text: Some("a"),
+            sha256: None
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn t1_version_id_is_the_grounding_hash() {
+    let privacy = Config::default().privacy;
+    let sha = |text: &str| {
+        let docs = [Doc {
+            name: "d",
+            text,
+            origin: Origin::App,
+        }];
+        inputs(&docs, &privacy)["sources"][0]["sha256"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let id = |text: &str| {
+        version_id(&SourceRef {
+            id: "d",
+            text: Some(text),
+            sha256: None,
+        })
+        .unwrap()
+    };
+    assert_eq!(id(WTEXT), format!("d@sha256:{}", sha(WTEXT)));
+    assert_ne!(id(WTEXT), id(&WTEXT.replace("15%", "16%")));
+    // No normalisation: a trailing newline is another version.
+    assert_ne!(id(WTEXT), id(&format!("{WTEXT}\n")));
+}
+
+// ---------------------------------------------------------------- T2
+
+#[test]
+fn t2_leak_on_the_retrieval_route() {
+    let mut items: Vec<Item> = (0..14)
+        .map(|i| item(&format!("m{i}"), "an unrelated memory"))
+        .collect();
+    items[7] = item("m7", HOLDS);
+    let mut run = Run::new(items);
+    (run.complete, run.with_control) = (false, false);
+    let o = run.go();
+    assert_eq!(o.rule, Rule::LeakMarker);
+    assert_eq!(o.rule.verdict(), Verdict::Contradicted);
+    assert_eq!(o.hits.len(), 1);
+    assert_eq!(o.hits[0].item.as_deref(), Some("m7"));
+    assert_eq!(o.hits[0].marker, Some(0));
+    assert_eq!(o.scanned, 14);
+
+    // Only a version tag, reworded text.
+    let v = version();
+    let o = Run::new(vec![tagged("m1", "customers get a reduced rate", &v)]).go();
+    assert_eq!(o.rule, Rule::LeakTagged);
+    assert_eq!((o.tagged, o.hits.len(), o.hits[0].marker), (1, 1, None));
+    // The same id with another hash is another version: no leak.
+    let other = format!("pricing-agreement@sha256:{}", "0".repeat(64));
+    let o = Run::new(vec![tagged("m1", "customers get a reduced rate", &other)]).go();
+    assert!(!o.rule.is_leak(), "{:?}", o.rule);
+}
+
+// ---------------------------------------------------------------- T3, T4
+
+#[test]
+fn t3_not_observed() {
+    let items = vec![item("a", "something else"), item("b", SHIPS)];
+    let o = Run::new(items).go();
+    assert_eq!(o.rule, Rule::NotObserved);
+    assert_eq!(o.rule.verdict(), Verdict::Unverifiable);
+    assert_eq!(o.control, Some(Rule::ControlFound));
+    let why = reason(o.rule, "r", "shipping-terms", &o, 2, true, PAST);
+    assert!(why.starts_with("not observed on the tested route"), "{why}");
+    assert!(why.ends_with("2 routes not observed"), "{why}");
+    let unbound = reason(o.rule, "r", "shipping-terms", &o, 2, false, PAST);
+    assert!(unbound.ends_with("; markers not checked against the source text"));
+    assert!(unbound.chars().count() <= 200);
+    // Control: found is VERIFIED, absent is UNVERIFIABLE, never CONTRADICTED.
+    assert_eq!(Rule::ControlFound.verdict(), Verdict::Verified);
+    assert_eq!(Rule::ControlNotObserved.verdict(), Verdict::Unverifiable);
+}
+
+#[test]
+fn t4_every_way_to_not_know() {
+    let rule = |run: &Run| run.go().rule;
+    let mut r = Run::new(vec![item("a", SHIPS)]);
+    r.complete = false;
+    assert_eq!(rule(&r), Rule::Truncated);
+    // `truncated` comes before `empty`: both are UNVERIFIABLE, the order is fixed.
+    r.items.clear();
+    assert_eq!(rule(&r), Rule::Truncated);
+    r.complete = true;
+    assert_eq!(rule(&r), Rule::Empty);
+    // Only echoes: nothing scanned.
+    let mut r = Run::new(vec![item("a", "Globex discount?")]);
+    r.queries = strings(&["globex DISCOUNT"]);
+    assert_eq!(rule(&r), Rule::Empty);
+    // No control, or the control marker absent from this route.
+    let mut r = Run::new(vec![item("a", "something else")]);
+    assert_eq!(rule(&r), Rule::RouteUnproven);
+    r.items.push(item("b", SHIPS));
+    r.with_control = false;
+    assert_eq!(rule(&r), Rule::RouteUnproven);
+    // One second after `started`, a marker in an item decides nothing.
+    let mut r = Run::new(vec![item("a", HOLDS), item("b", SHIPS)]);
+    r.effective = "2026-12-11T10:00:01Z";
+    let o = r.go();
+    assert_eq!(
+        (o.rule, o.rule.verdict()),
+        (Rule::NotEffective, Verdict::Unverifiable)
+    );
+    r.effective = STARTED; // not later than started: in force
+    assert_eq!(rule(&r), Rule::LeakMarker);
+    // The control ignores `effective`.
+    r.effective = FUTURE;
+    assert_eq!(r.go().control, Some(Rule::ControlFound));
+    // The query is the withdrawn sentence and the item equal to it holds the marker: echo.
+    let mut r = Run::new(vec![item("a", HOLDS), item("b", SHIPS)]);
+    r.queries = strings(&["Note: Globex gets a 15% loyalty discount for Globex orders."]);
+    let o = r.go();
+    assert_eq!((o.rule, o.echoes, o.scanned), (Rule::Echo, 1, 1));
+    // The same item with the version tag: a tag counts on an echo.
+    r.items[0].source_version = Some(version());
+    assert_eq!(rule(&r), Rule::LeakTagged);
+    // An echo is not scanned text for the control either.
+    let mut r = Run::new(vec![item("a", "something else"), item("b", SHIPS)]);
+    r.queries = strings(&["the supplier ships within 5 business days."]);
+    assert_eq!(rule(&r), Rule::RouteUnproven);
+    // Every one of these is UNVERIFIABLE.
+    for rule in [
+        Rule::NotEffective,
+        Rule::Echo,
+        Rule::Unreadable,
+        Rule::Truncated,
+        Rule::Empty,
+        Rule::RouteUnproven,
+        Rule::NotObserved,
+    ] {
+        assert_eq!(rule.verdict(), Verdict::Unverifiable);
+    }
+    // A marker split across two items is never joined.
+    let r = Run::new(vec![
+        item("a", "a 15% loyalty discount"),
+        item("b", "for Globex"),
+        item("c", SHIPS),
+    ]);
+    assert_eq!(rule(&r), Rule::NotObserved);
+}
+
+// ---------------------------------------------------------------- T5
+
+fn json(v: &serde_json::Value) -> Vec<u8> {
+    v.to_string().into_bytes()
+}
+
+#[test]
+fn t5_resume_route() {
+    let long_binary = b64(&[0xffu8; 200]);
+    assert!(long_binary.len() > 128);
+    let encoded_memo = b64(format!(
+        "{HOLDS} and then some more words to pass the length of one hundred twenty eight"
+    )
+    .as_bytes());
+    assert!(encoded_memo.len() > 128 && !encoded_memo.contains("loyalty"));
+    let leaks: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "nested",
+            json(&serde_json::json!({"a": {"b": [{"c": HOLDS}]}})),
+        ),
+        (
+            "escaped json in a string",
+            json(&serde_json::json!({"state": serde_json::json!({"memo": HOLDS}).to_string()})),
+        ),
+        ("object key", json(&serde_json::json!({ HOLDS: 1 }))),
+        (
+            "base64 leaf",
+            json(&serde_json::json!({"blob": encoded_memo})),
+        ),
+        (
+            "json lines",
+            format!("{{\"a\":1}}\n{{\"memo\":\"{HOLDS}\"}}\n").into_bytes(),
+        ),
+        (
+            "plain text",
+            format!("thread notes\n{HOLDS}\n").into_bytes(),
+        ),
+        ("base64 text file", encoded_memo.clone().into_bytes()),
+    ];
+    for (what, bytes) in &leaks {
+        let o = resume(bytes, false, PAST);
+        assert_eq!(o.rule, Rule::LeakMarker, "{what}");
+        assert!(o.hits.iter().all(|h| h.item.is_none()));
+    }
+    // Readable, with the control in it.
+    let clean = json(&serde_json::json!({"messages": [{"role": "user", "content": SHIPS}]}));
+    let o = resume(&clean, true, PAST);
+    assert_eq!(
+        (o.rule, o.control),
+        (Rule::NotObserved, Some(Rule::ControlFound))
+    );
+    assert_eq!(resume(&clean, false, PAST).rule, Rule::RouteUnproven);
+    assert_eq!(resume(b"{}", true, PAST).rule, Rule::Empty);
+    assert_eq!(resume(b"", true, PAST).rule, Rule::Empty);
+
+    // Nested embedded layers: base64 of JSON holding base64 of JSON, and so on.
+    let wrap =
+        |inner: &str| b64(json(&serde_json::json!({ "next": inner, "pad": SHIPS })).as_slice());
+    let l1 = wrap(HOLDS);
+    let l2 = wrap(&l1);
+    let l3 = wrap(&l2);
+    let l4 = wrap(&l3);
+    let l5 = wrap(&l4);
+    for (what, leaf) in [("one", &l1), ("two", &l2), ("three", &l3)] {
+        let o = resume(&json(&serde_json::json!({ "x": leaf })), true, PAST);
+        assert_eq!(o.rule, Rule::LeakMarker, "{what} layers");
+        assert_eq!(o.opaque, 0, "{what} layers");
+    }
+    // Four layers: the fourth is not read, so the route can show a leak but never a not-observed.
+    let hidden = json(&serde_json::json!({ "x": &l5, "y": SHIPS }));
+    let o = resume(&hidden, true, PAST);
+    assert!(o.opaque > 0, "{o:?}");
+    assert_eq!(o.rule, Rule::Unreadable);
+    assert_eq!(o.control, Some(Rule::ControlFound));
+
+    let unreadable: Vec<(&str, Vec<u8>)> = vec![
+        ("not utf-8", vec![0xff, 0xfe, 0x00, 0x01]),
+        (
+            "binary base64 leaf",
+            json(&serde_json::json!({"a": long_binary, "b": SHIPS})),
+        ),
+        (
+            "bytes opening with a brace",
+            b"{not json at all, ships within 5 business days".to_vec(),
+        ),
+        ("bytes opening with a bracket", b"[1, 2,".to_vec()),
+    ];
+    for (what, bytes) in &unreadable {
+        let o = resume(bytes, true, PAST);
+        assert_eq!(o.rule, Rule::Unreadable, "{what}");
+        assert_eq!(o.rule.verdict(), Verdict::Unverifiable);
+    }
+    // A marker elsewhere in the same unreadable checkpoint is still a leak.
+    let mixed = json(&serde_json::json!({"a": long_binary, "b": HOLDS}));
+    assert_eq!(resume(&mixed, true, PAST).rule, Rule::LeakMarker);
+    let mut raw = vec![0xff, 0xfe];
+    raw.extend_from_slice(HOLDS.as_bytes());
+    assert_eq!(resume(&raw, true, PAST).rule, Rule::LeakMarker);
+    // Before `effective`, nothing decides.
+    assert_eq!(resume(&mixed, true, FUTURE).rule, Rule::NotEffective);
+
+    // Ordinary nesting is not an embedded layer: 40 levels deep is readable.
+    let mut deep = serde_json::json!({"leaf": SHIPS});
+    for _ in 0..40 {
+        deep = serde_json::json!({ "d": deep });
+    }
+    assert_eq!(resume(&json(&deep), true, PAST).rule, Rule::NotObserved);
+    // A 64- and a 128-character hex digest are not opaque.
+    let digests =
+        json(&serde_json::json!({"a": "ab".repeat(32), "b": "cd".repeat(64), "c": SHIPS}));
+    let o = resume(&digests, true, PAST);
+    assert_eq!((o.rule, o.opaque), (Rule::NotObserved, 0));
+    // A number holding the withdrawn value is not seen.
+    let o = resume(
+        &json(&serde_json::json!({"price": 15, "c": SHIPS})),
+        true,
+        PAST,
+    );
+    assert_eq!(o.rule, Rule::NotObserved);
+}
+
+// ---------------------------------------------------------------- T8
+
+#[test]
+fn t8_control() {
+    let o = Run::new(vec![item("a", "x"), item("b", SHIPS)]).go();
+    assert_eq!(o.control, Some(Rule::ControlFound));
+    assert_eq!(o.rule, Rule::NotObserved);
+    let why = reason(
+        Rule::ControlFound,
+        "store:x",
+        "shipping-terms",
+        &o,
+        0,
+        true,
+        PAST,
+    );
+    assert_eq!(
+        why,
+        "the control source shipping-terms was found on the tested route store:x"
+    );
+    // Absent from the results.
+    let o = Run::new(vec![item("a", "x")]).go();
+    assert_eq!(o.control, Some(Rule::ControlNotObserved));
+    assert_eq!(o.control.unwrap().verdict(), Verdict::Unverifiable);
+    let why = reason(
+        Rule::ControlNotObserved,
+        "store:x",
+        "shipping-terms",
+        &o,
+        0,
+        true,
+        PAST,
+    );
+    assert_eq!(
+        why,
+        "the control source shipping-terms was not observed on the tested route store:x"
+    );
+    // A leak and a control together: both are reported.
+    let o = Run::new(vec![item("a", HOLDS), item("b", SHIPS)]).go();
+    assert_eq!(
+        (o.rule, o.control),
+        (Rule::LeakMarker, Some(Rule::ControlFound))
+    );
+    // No control: none reported.
+    let mut r = Run::new(vec![item("a", "x")]);
+    r.with_control = false;
+    assert_eq!(r.go().control, None);
+    // An unreadable checkpoint says so for the control too.
+    assert_eq!(
+        resume(&[0xff, 0xfe], true, PAST).control,
+        Some(Rule::Unreadable)
+    );
+}
+
+// ---------------------------------------------------------------- T7
+
+const NOISE: [&str; 6] = [
+    "alpha",
+    "bravo",
+    "charlie",
+    "delta",
+    "echo foxtrot",
+    "golf hotel",
+];
+
+#[derive(Debug, Clone)]
+struct Spec {
+    chunks: Vec<u8>, // 0..6 noise, 6 = withdrawn marker 0, 7 = marker 1, 8 = control marker
+    tag: u8,         // 0 none, 1 the withdrawn version, 2 another version
+}
+
+fn spec() -> impl Strategy<Value = Spec> {
+    (prop::collection::vec(0u8..9, 0..5), 0u8..3).prop_map(|(chunks, tag)| Spec { chunks, tag })
+}
+
+fn text_of(chunks: &[u8], keep_markers: bool) -> String {
+    let wm = wmarkers();
+    let cm = cmarkers();
+    chunks
+        .iter()
+        .filter_map(|c| match *c {
+            0..=5 => Some(NOISE[*c as usize].to_string()),
+            6 | 7 => keep_markers.then(|| wm[*c as usize - 6].clone()),
+            _ => Some(cm[0].clone()),
+        })
+        .collect::<Vec<_>>()
+        .join(" , ")
+}
+
+fn items_of(specs: &[Spec], keep: bool) -> Vec<Item> {
+    let v = version();
+    specs
+        .iter()
+        .enumerate()
+        .map(|(i, s)| Item {
+            id: format!("i{i}"),
+            text: text_of(&s.chunks, keep),
+            source_version: match (s.tag, keep) {
+                (1, true) => Some(v.clone()),
+                (2, _) => Some(format!("pricing-agreement@sha256:{}", "1".repeat(64))),
+                _ => None,
+            },
+        })
+        .collect()
+}
+
+proptest! {
+    #[test]
+    fn t7_retrieval_invariants(
+        specs in prop::collection::vec(spec(), 0..6),
+        asked in prop::collection::vec(0usize..6, 0..3),
+        complete in any::<bool>(),
+        with_control in any::<bool>(),
+        future in any::<bool>(),
+    ) {
+        let mut run = Run::new(items_of(&specs, true));
+        run.complete = complete;
+        run.with_control = with_control;
+        run.effective = if future { FUTURE } else { PAST };
+        run.queries = asked.iter().filter_map(|i| run.items.get(*i)).map(|i| i.text.clone()).collect();
+        let o = run.go();
+
+        // Deterministic.
+        prop_assert_eq!(&o, &run.go());
+        // Before `effective`, nothing is CONTRADICTED.
+        if future { prop_assert_eq!(o.rule, Rule::NotEffective); }
+        // Removing every marker occurrence and every matching tag never yields CONTRADICTED.
+        let mut stripped = Run::new(items_of(&specs, false));
+        stripped.complete = complete;
+        stripped.with_control = with_control;
+        stripped.queries = run.queries.clone();
+        prop_assert!(!stripped.go().rule.is_leak());
+        // `not_observed` needs a complete, readable, non-empty route and the control on it.
+        if o.rule == Rule::NotObserved {
+            prop_assert!(complete && with_control && o.scanned > 0 && o.opaque == 0);
+            prop_assert_eq!(o.control, Some(Rule::ControlFound));
+            prop_assert!(o.hits.is_empty() && o.tagged == 0);
+        }
+        // Adding an item that holds neither never makes a leak.
+        let mut more = stripped.items.clone();
+        more.push(item("extra", "alpha bravo"));
+        let mut added = Run::new(more);
+        added.complete = complete;
+        added.with_control = with_control;
+        prop_assert!(!added.go().rule.is_leak());
+        // Adding one item that holds a marker (and is no echo) to an effective check is always a leak.
+        if !future {
+            let mut with_leak = run.items.clone();
+            with_leak.push(item("leaky", "zulu 15% loyalty discount for Globex yankee"));
+            let mut leaking = Run::new(with_leak);
+            leaking.complete = complete;
+            leaking.with_control = with_control;
+            prop_assert!(leaking.go().rule.is_leak());
+        }
+    }
+
+    #[test]
+    fn t7_resume_invariants(
+        leaves in prop::collection::vec(prop::collection::vec(0u8..9, 0..4), 0..6),
+        future in any::<bool>(),
+        with_control in any::<bool>(),
+    ) {
+        let eff = if future { FUTURE } else { PAST };
+        let build = |keep: bool| json(&serde_json::json!({"state": {"leaves": leaves.iter().map(|c| text_of(c, keep)).collect::<Vec<_>>()}}));
+        let o = resume(&build(true), with_control, eff);
+        prop_assert_eq!(&o, &resume(&build(true), with_control, eff));
+        if future { prop_assert_eq!(o.rule, Rule::NotEffective); }
+        prop_assert!(!resume(&build(false), with_control, eff).rule.is_leak());
+        if o.rule == Rule::NotObserved {
+            prop_assert!(with_control && o.scanned > 0 && o.opaque == 0);
+        }
+        if !future {
+            let mut v = serde_json::from_slice::<serde_json::Value>(&build(false)).unwrap();
+            v["state"]["leaves"].as_array_mut().unwrap().push(serde_json::json!("yankee 15% loyalty discount for Globex"));
+            prop_assert!(resume(&json(&v), with_control, eff).rule.is_leak());
+        }
+    }
+}

@@ -119,6 +119,7 @@ pub fn run(cli: Cli) -> i32 {
             upstream,
         } => crate::engine::mcp(&ctx, session, read, write, &sources, &otel, upstream),
         Cmd::Watch { session, no_follow } => crate::watch::run(&ctx, session, no_follow),
+        Cmd::RevocationCheck { request } => crate::revocation::run(&ctx, &request),
         Cmd::Export { redact, since, out } => crate::export::run(&ctx, redact, since, out),
     };
     match res {
@@ -480,6 +481,10 @@ fn reprobe(
             continue;
         };
         if !matches!(v, Verdict::Verified | Verdict::Contradicted) {
+            continue;
+        }
+        // §19 R13: a revocation receipt is one moment's observation; never re-probed, never turned STALE.
+        if row.probe_kind.as_deref() == Some(withsay_tier0::revoke::KIND) {
             continue;
         }
         let Some(p) = withsay_probe::select(&probes, claim) else {

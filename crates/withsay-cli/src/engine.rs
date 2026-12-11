@@ -17,12 +17,12 @@ use withsay_core::{
 };
 use withsay_extract::Extracted;
 use withsay_ledger::{ErratumRow, Index, Ledger, LedgerError, ReceiptRow, Signer, display_id};
-use withsay_tier0::{Effect, KIND, StructuredClaim, Trace, ground, otel::to_trace};
+use withsay_tier0::{Effect, KIND, StructuredClaim, Trace, ground, otel::to_trace, revoke};
 
 /// Every ledger access of this process holds this, then the ledger's own file lock (F6).
 static LEDGER: Mutex<()> = Mutex::new(());
 
-fn lock() -> MutexGuard<'static, ()> {
+pub(crate) fn lock() -> MutexGuard<'static, ()> {
     // A handler that panicked under the lock left no partial state the next one depends on.
     LEDGER.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -47,17 +47,17 @@ pub fn op_err(code: &'static str, message: impl std::fmt::Display) -> OpError {
     OpError { code, message }
 }
 
-fn bad(m: impl std::fmt::Display) -> OpError {
+pub(crate) fn bad(m: impl std::fmt::Display) -> OpError {
     op_err("bad_request", m)
 }
-fn internal(m: impl std::fmt::Display) -> OpError {
+pub(crate) fn internal(m: impl std::fmt::Display) -> OpError {
     op_err("internal", m)
 }
 fn fail(f: Fail) -> OpError {
     internal(f.1)
 }
 
-fn params<T: for<'de> Deserialize<'de>>(p: &Value) -> Result<T, OpError> {
+pub(crate) fn params<T: for<'de> Deserialize<'de>>(p: &Value) -> Result<T, OpError> {
     serde_json::from_value(p.clone()).map_err(|e| bad(format!("params: {e}")))
 }
 
@@ -91,11 +91,11 @@ struct SourceDoc {
 }
 
 #[derive(Deserialize, Default)]
-struct Context {
-    harness: Option<String>,
-    session: Option<String>,
-    turn: Option<String>,
-    agent_id: Option<String>,
+pub(crate) struct Context {
+    pub(crate) harness: Option<String>,
+    pub(crate) session: Option<String>,
+    pub(crate) turn: Option<String>,
+    pub(crate) agent_id: Option<String>,
     tiers: Option<Vec<u8>>,
 }
 
@@ -177,7 +177,7 @@ impl Engine {
             .is_some_and(|r| r.join(".git").exists())
     }
 
-    fn config(&self) -> Result<Loaded, OpError> {
+    pub(crate) fn config(&self) -> Result<Loaded, OpError> {
         Config::load(&self.paths, &self.ctx.env, &Flags::default()).map_err(internal)
     }
 
@@ -197,6 +197,7 @@ impl Engine {
             "unstrike" => self.unstrike(p),
             "trace" => self.trace(p),
             "health" => self.health(),
+            "revocation_check" => self.revocation_check(p),
             _ => Err(op_err("unknown_op", format!("unknown op {op:?}"))),
         }
     }
@@ -755,6 +756,8 @@ impl Engine {
 fn may_withdraw(index: &Index, w: &Witnessed, row: &ErratumRow) -> bool {
     // F12 / G8: a tier-0 or grounding VERIFIED withdraws only an erratum its own kind raised, in its session.
     let kind = match w.probe.as_ref().map(|p| p.kind.as_str()) {
+        // §19 R13: a revocation check never withdraws an erratum, whatever its verdict.
+        Some(revoke::KIND) => return false,
         Some(k @ (KIND | ground::KIND)) => k,
         _ => return true,
     };

@@ -33,10 +33,16 @@ pub enum ClaimType {
     /// A value stated about a supplied document (frameworks.md §16).
     #[serde(rename = "fact.value")]
     FactValue,
+    /// A source version the caller declared withdrawn, checked on one tested route (frameworks.md §19).
+    #[serde(rename = "source.withdrawn")]
+    SourceWithdrawn,
+    /// An independently authorised source, looked for on the same route (frameworks.md §19).
+    #[serde(rename = "source.control")]
+    SourceControl,
 }
 
 impl ClaimType {
-    pub const ALL: [ClaimType; 15] = [
+    pub const ALL: [ClaimType; 17] = [
         ClaimType::GitCommit,
         ClaimType::GitPush,
         ClaimType::GitClean,
@@ -52,6 +58,8 @@ impl ClaimType {
         ClaimType::ActionRead,
         ClaimType::ActionOther,
         ClaimType::FactValue,
+        ClaimType::SourceWithdrawn,
+        ClaimType::SourceControl,
     ];
 
     /// The serde name.
@@ -72,6 +80,8 @@ impl ClaimType {
             ClaimType::ActionRead => "action.read",
             ClaimType::ActionOther => "action.other",
             ClaimType::FactValue => "fact.value",
+            ClaimType::SourceWithdrawn => "source.withdrawn",
+            ClaimType::SourceControl => "source.control",
         }
     }
 }
