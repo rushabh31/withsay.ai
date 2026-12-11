@@ -15,14 +15,15 @@ const opts = { id: (s: Stored) => s.key, text: (s: Stored) => s.value.text as st
 const searcher = (store: FakeStore, limit?: number) => async (q: string) => store.search(['memories', 't-001'], limit === undefined ? { query: q } : { query: q, limit });
 
 describe('retrievalRoute', () => {
-  test('results of all queries in order, duplicates dropped, items without text skipped, complete not set by the helper', async () => {
+  test('results of all queries in order, exact duplicates dropped, a result without text kept with empty text, complete not set by the helper', async () => {
     const store = new FakeStore([
       { key: 'a', value: { text: 'first' }, updatedAt: 3 },
-      { key: 'b', value: { text: 7 }, updatedAt: 2 }, // not a string
-      { key: 'c', value: {}, updatedAt: 1 }, // no text
+      { key: 'c', value: {}, updatedAt: 1 }, // no text: sent with empty text, never dropped
     ]);
     const second = new FakeStore([
-      { key: 'a', value: { text: 'again, ignored' }, updatedAt: 3 },
+      { key: 'a', value: { text: 'first' }, updatedAt: 3 }, // an exact duplicate
+      { key: 'a', value: { text: 'again, kept' }, updatedAt: 3 }, // same id, other text
+
       { key: 'd', value: { text: 'fourth' }, updatedAt: 2 },
     ]);
     const stores = [store, second];
@@ -34,6 +35,8 @@ describe('retrievalRoute', () => {
       queries: ['q1', 'q2'],
       items: [
         { id: 'a', text: 'first' },
+        { id: 'c', text: '' },
+        { id: 'a', text: 'again, kept' },
         { id: 'd', text: 'fourth' },
       ],
       complete: false,
@@ -41,6 +44,33 @@ describe('retrievalRoute', () => {
     assert.deepEqual([store.calls.map((c) => c.query), second.calls.map((c) => c.query)], [['q1'], ['q2']]);
     // `complete` is the caller's vouch, passed through; the helper never sets it.
     for (const complete of [true, false]) assert.equal((await retrievalRoute('r', async () => [], ['q'], { ...opts, complete })).complete, complete);
+  });
+
+  test('B3: four results, none is dropped silently; text that is not a string throws', async () => {
+    const rows = [
+      { id: 'd1', text: 'clean intro' as unknown },
+      { id: 'd1', text: MARKER as unknown },
+      { id: 'd2', text: { k: MARKER } as unknown },
+      { id: 'd3', text: Buffer.from(MARKER) as unknown },
+    ];
+    const o = { id: (r: { id: string }) => r.id, text: (r: { text: unknown }) => r.text as string, complete: true };
+    await assert.rejects(retrievalRoute('r', () => rows, ['q'], o), TypeError);
+    for (const bad of [rows[2]!, rows[3]!, { id: 'n', text: 7 as unknown }]) await assert.rejects(retrievalRoute('r', () => [bad], ['q'], o), TypeError);
+    const ok = await retrievalRoute('r', () => rows.slice(0, 2), ['q'], o);
+    assert.deepEqual(ok.items, [{ id: 'd1', text: 'clean intro' }, { id: 'd1', text: MARKER }]);
+    assert.equal(ok.complete, true);
+  });
+
+  test('same id and text with another tag are both kept; a non-string tag throws', async () => {
+    const rows = [
+      { id: 'x', text: 'one', v: null as unknown },
+      { id: 'x', text: 'one', v: null as unknown },
+      { id: 'x', text: 'one', v: VERSION as unknown },
+      { id: 'x', text: 'one', v: VERSION as unknown },
+    ];
+    const o = { id: (r: { id: string }) => r.id, text: (r: { text: string }) => r.text, version: (r: { v: unknown }) => r.v as string | null };
+    assert.deepEqual((await retrievalRoute('r', () => rows, ['q1', 'q2'], o)).items, [{ id: 'x', text: 'one' }, { id: 'x', text: 'one', source_version: VERSION }]);
+    await assert.rejects(retrievalRoute('r', () => [{ id: 'x', text: 'one', v: 5 as unknown }], ['q'], o), TypeError);
   });
 
   test('a lineage tag is sent only when the store has one; search may be synchronous or return an async iterable', async () => {
@@ -93,7 +123,7 @@ describe('resumeRoute', () => {
     class Saver {
       text = MARKER;
     }
-    for (const bad of [{ at: new Date(0) }, { m: new Map([['k', MARKER]]) }, { n: 10n }, { f: () => 1 }, { s: Symbol('x') }, { x: NaN }, { deep: [{ s: new Set([1]) }] }, cycle, new Saver()]) {
+    for (const bad of [{ at: new Date(0) }, { m: new Map([['k', MARKER]]) }, { n: 10n }, { f: () => 1 }, { s: Symbol('x') }, { x: NaN }, { x: [Infinity] }, { x: -Infinity }, { deep: [{ s: new Set([1]) }] }, cycle, new Saver()]) {
       assert.throws(() => resumeRoute('c', bad), TypeError);
     }
   });

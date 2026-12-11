@@ -90,6 +90,7 @@ class Result:
     status: str  # "leak", "not_observed" or "incomplete"
     statement: str
     version: str
+    withdrawal_sha256: str
     routes: tuple[RouteResult, ...]
     unobserved: tuple[str, ...]
     never_observed: tuple[str, ...]
@@ -99,6 +100,7 @@ class Result:
     def from_dict(cls, d: dict[str, Any]) -> Result:
         return cls(
             status=d["status"], statement=d["statement"], version=d["version"],
+            withdrawal_sha256=d["withdrawal_sha256"],
             routes=tuple(RouteResult.from_dict(r) for r in d["routes"]),
             unobserved=tuple(d.get("unobserved") or ()), never_observed=tuple(d.get("never_observed") or ()), raw=d,
         )  # fmt: skip
@@ -116,40 +118,45 @@ def retrieval_route(
 ) -> dict[str, Any]:
     """Run the caller's own `search` once per query, in order, and shape what came back as a retrieval route.
 
-    Results whose `text(...)` is not a `str` are skipped; the first result of a repeated id is kept. `complete` is
-    the caller's vouch that every result of every query is here (not cut by a limit or a page); it is sent as
-    given and defaults to false, so an absence decides nothing.
+    Every result is kept except an exact duplicate (same id, same text, same version tag); two results with one id
+    and different text or tag are both sent. A result whose `text(...)` is `None` is sent with empty text (its tag
+    still counts); any other non-`str` text, or a non-`str` version tag, raises `TypeError`. `complete` is the
+    caller's vouch that every result of every query is here (not cut by a limit or a page); it is sent as given and
+    defaults to false, so an absence decides nothing.
     """
     items: list[dict[str, Any]] = []
-    seen: set[str] = set()
+    seen: set[tuple[str, str, str | None]] = set()
     for q in queries:
         for result in search(q):
-            body = text(result)
-            if not isinstance(body, str):
-                continue
-            item_id = id(result)
-            if item_id in seen:
-                continue
-            seen.add(item_id)
-            item: dict[str, Any] = {"id": item_id, "text": body}
+            item_id, body = id(result), text(result)
+            if body is not None and not isinstance(body, str):
+                raise TypeError(f"text of result {item_id!r} is a {type(body).__name__}, not a str or None")
             tag = version(result) if version is not None else None
+            if tag is not None and not isinstance(tag, str):
+                raise TypeError(f"version tag of result {item_id!r} is a {type(tag).__name__}, not a str or None")
+            item: dict[str, Any] = {"id": item_id, "text": body or ""}
             if tag is not None:
                 item["source_version"] = tag
-            items.append(item)
+            if (item_id, item["text"], tag) not in seen:
+                seen.add((item_id, item["text"], tag))
+                items.append(item)
     return {"kind": "retrieval", "name": name, "queries": list(queries), "items": items, "complete": complete}
 
 
 def resume_route(name: str, checkpoint: bytes | str | Mapping[str, Any] | Sequence[Any]) -> dict[str, Any]:
     """Shape an agent checkpoint as a resume route: `bytes` as they are, a `str` as UTF-8, else as JSON.
 
-    A value JSON cannot hold raises `TypeError`: a `repr` in its place would hide the state from the scan.
+    A value JSON cannot hold (NaN and Infinity included) raises `TypeError`: a stand-in would hide state from the scan.
     """
     if isinstance(checkpoint, bytes):
         raw = checkpoint
     elif isinstance(checkpoint, str):
         raw = checkpoint.encode("utf-8")
     else:
-        raw = json.dumps(checkpoint, ensure_ascii=False).encode("utf-8")
+        try:
+            raw = json.dumps(checkpoint, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        except ValueError as e:  # NaN, Infinity or a cycle
+            raise TypeError(str(e)) from e
     return {"kind": "resume", "name": name, "checkpoint_b64": base64.b64encode(raw).decode("ascii")}
 
 

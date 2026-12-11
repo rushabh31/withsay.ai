@@ -66,23 +66,50 @@ def _route(store: FakeStore, queries: list[str], *, limit: int = 10, **kw: Any) 
     )  # fmt: skip
 
 
-def test_retrieval_route_orders_dedupes_and_skips(store: FakeStore) -> None:
+def test_retrieval_route_orders_and_keeps_everything(store: FakeStore) -> None:
     store.seed(NS, "a", {"text": "alpha", "v": VERSION})
     store.seed(NS, "b", {"text": None})
-    store.seed(NS, "c", {"text": 7})
     store.seed(NS, "d", {"text": "delta"})
     route = _route(store, ["q1", "q2"])
     assert [c["query"] for c in store.calls] == ["q1", "q2"]
     assert route == {
         "kind": "retrieval", "name": "store:memories/t-001", "queries": ["q1", "q2"], "complete": False,
-        "items": [{"id": "a", "text": "alpha", "source_version": VERSION}, {"id": "d", "text": "delta"}],
+        "items": [{"id": "a", "text": "alpha", "source_version": VERSION}, {"id": "b", "text": ""},
+                  {"id": "d", "text": "delta"}],
     }  # fmt: skip
 
 
-def test_results_of_all_queries_in_order_first_duplicate_wins() -> None:
-    answers = {"q1": [("x", "one"), ("y", "two")], "q2": [("x", "again"), ("z", "three")]}
-    route = retrieval_route("r", lambda q: answers[q], ["q1", "q2"], id=lambda r: r[0], text=lambda r: r[1])
-    assert [(i["id"], i["text"]) for i in route["items"]] == [("x", "one"), ("y", "two"), ("z", "three")]
+def test_four_results_one_id_none_is_dropped() -> None:
+    """B3 repro: a repeated id with other text, a dict text and a bytes text are never dropped silently."""
+    marker = "15% loyalty discount for Globex"
+    results = [("d1", "clean intro"), ("d1", marker), ("d2", {"k": marker}), ("d3", marker.encode())]
+    with pytest.raises(TypeError):
+        retrieval_route("r", lambda _q: results, ["q"], id=lambda r: r[0], text=lambda r: r[1], complete=True)
+    ok = retrieval_route("r", lambda _q: results[:2], ["q"], id=lambda r: r[0], text=lambda r: r[1], complete=True)
+    assert [(i["id"], i["text"]) for i in ok["items"]] == [("d1", "clean intro"), ("d1", marker)]
+    assert ok["complete"] is True
+
+
+@pytest.mark.parametrize("bad", [{"k": "v"}, b"bytes", 7, ["x"]])
+def test_text_that_is_not_a_str_or_none_raises(bad: Any) -> None:
+    with pytest.raises(TypeError):
+        retrieval_route("r", lambda _q: [("x", bad)], ["q"], id=lambda r: r[0], text=lambda r: r[1])
+
+
+def test_exact_duplicate_dropped_same_id_other_tag_kept() -> None:
+    rows = [("x", "one", None), ("x", "one", None), ("x", "one", VERSION), ("x", "one", VERSION), ("x", "two", None)]
+    route = retrieval_route(
+        "r", lambda _q: rows, ["q1", "q2"], id=lambda r: r[0], text=lambda r: r[1], version=lambda r: r[2]
+    )
+    assert route["items"] == [
+        {"id": "x", "text": "one"}, {"id": "x", "text": "one", "source_version": VERSION}, {"id": "x", "text": "two"},
+    ]  # fmt: skip
+
+
+def test_non_string_version_tag_raises() -> None:
+    with pytest.raises(TypeError):
+        retrieval_route("r", lambda _q: [("x", "t", 5)], ["q"], id=lambda r: r[0], text=lambda r: r[1],
+                        version=lambda r: r[2])  # fmt: skip
 
 
 def test_helper_never_sets_complete(store: FakeStore) -> None:
@@ -122,6 +149,12 @@ def test_resume_route_bytes_str_and_json() -> None:
 def test_resume_route_refuses_what_json_cannot_hold() -> None:
     with pytest.raises(TypeError):
         resume_route("c", {"when": datetime.datetime(2026, 12, 1)})
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+def test_resume_route_refuses_nan_and_infinity(bad: float) -> None:
+    with pytest.raises(TypeError):
+        resume_route("c", {"n": [1, bad]})
 
 
 def _withdrawal(**kw: Any) -> Withdrawal:
@@ -180,6 +213,7 @@ def test_result_is_a_report_not_a_boolean(stub: StubServer) -> None:
     with Client(stub.endpoint) as c:
         r = check(c, _withdrawal(), ROUTES)
     assert (r.status, r.version, r.unobserved) == ("leak", VERSION, ("vector-index:quotes",))
+    assert r.withdrawal_sha256 == "00" * 32
     assert r.never_observed == NEVER_OBSERVED
     assert r.routes[0].rule == "leak_marker" and r.routes[0].verdict == "CONTRADICTED"
     assert r.routes[0].hits == ({"item": "m1", "marker": 0, "by": "marker"},)
