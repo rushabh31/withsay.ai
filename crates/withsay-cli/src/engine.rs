@@ -274,41 +274,59 @@ impl Engine {
             return Err(bad(format!("params.trace.calls: more than {MAX_CALLS}")));
         }
         let tools = p.tools.unwrap_or_default();
-        // §17 G14: each string result of a read is a source, after the app's, within the same limits. Unless the
-        // trace is complete, nothing truncated or pending and every result the agent saw indexed, they may verify a
-        // value but never contradict one.
-        // A write's result may echo what the agent wrote, and one of a tool that is not a read (a shell `echo`, a
-        // sub-agent, a scratchpad) may hold the agent's own words: neither grounds the agent's claim.
+        // §17 G14: each result the agent saw is a source, after the app's, within the same limits. A string result of
+        // a read may verify a value, and contradict one only when the trace is complete: nothing truncated or pending
+        // and every result the agent saw such a read, uncut. One that may hold the agent's own words (a tool that is
+        // not a read, a line echoing its arguments, a result that is not a string) only blocks a contradiction.
+        // A write's result may only echo what the agent wrote: it is never a source.
         let seen = |c: &withsay_tier0::Call| {
             c.error.is_none()
                 && !withsay_tier0::is_report(c)
                 && withsay_tier0::effect_of(c, &tools) != Effect::Write
         };
         let mut own: Vec<&str> = Vec::new();
-        let from_trace: Vec<(String, String, bool)> = match (p.trace_sources && traced, &p.text) {
-            (true, Some(_)) => trace
-                .calls
-                .iter()
-                .enumerate()
-                .filter_map(|(i, c)| {
-                    strings(&c.args, &mut own);
-                    if !seen(c) || withsay_tier0::effect_of(c, &tools) != Effect::Read {
-                        return None;
-                    }
-                    let name = format!("trace:{}#{i}", c.tool);
-                    // The name is capped as an app source's is; the index stays at its end.
-                    let keep = name.chars().count().saturating_sub(128);
-                    let name = match keep {
-                        0 => name,
-                        k => format!("trace:{}#{i}", c.tool.chars().skip(k).collect::<String>()),
-                    };
-                    // A line that echoes the agent's own arguments is dropped, and the result counts as cut.
-                    let (text, cut) = ground::trace_text(c.result.as_str()?, &own);
-                    Some((name, text, c.truncated || cut))
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
+        // (name, text, cut, echo)
+        let from_trace: Vec<(String, String, bool, bool)> =
+            match (p.trace_sources && traced, &p.text) {
+                (true, Some(_)) => trace
+                    .calls
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, c)| {
+                        strings(&c.args, &mut own);
+                        if !seen(c) {
+                            return None;
+                        }
+                        let name = format!("trace:{}#{i}", c.tool);
+                        // The name is capped as an app source's is; the index stays at its end.
+                        let keep = name.chars().count().saturating_sub(128);
+                        let name = match keep {
+                            0 => name,
+                            k => {
+                                format!("trace:{}#{i}", c.tool.chars().skip(k).collect::<String>())
+                            }
+                        };
+                        let read = withsay_tier0::effect_of(c, &tools) == Effect::Read;
+                        match c.result.as_str() {
+                            Some(r) => Some((
+                                name,
+                                r.to_string(),
+                                c.truncated || ground::looks_cut(r),
+                                !read || ground::echoes(r, &own),
+                            )),
+                            // shortcut: only its string leaves are indexed; a numeric leaf ({"growth": 12}) is not seen,
+                            // so it keeps the trace partial but cannot block an app source's conflict.
+                            None => {
+                                let mut leaves = Vec::new();
+                                strings(&c.result, &mut leaves);
+                                (!leaves.is_empty())
+                                    .then(|| (name, leaves.join("\n"), c.truncated, true))
+                            }
+                        }
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
         if sources.len() + from_trace.len() > MAX_SOURCES {
             return Err(bad(format!(
                 "params.trace_sources: with the trace's results, more than {MAX_SOURCES} sources"
@@ -325,8 +343,8 @@ impl Engine {
         // Complete: every call the agent saw a result of is a source, and none is cut.
         let complete = trace.coverage == withsay_tier0::Coverage::Full
             && !trace.calls.iter().any(|c| c.truncated || c.pending)
-            && from_trace.len() == trace.calls.iter().filter(|c| seen(c)).count()
-            && !from_trace.iter().any(|t| t.2);
+            && from_trace.iter().filter(|t| !t.2 && !t.3).count()
+                == trace.calls.iter().filter(|c| seen(c)).count();
         let sha = trace_sha.clone().unwrap_or_default();
         let source = Source {
             harness,
@@ -431,14 +449,21 @@ impl Engine {
                 text: &s.text,
                 origin: ground::Origin::App,
             })
-            .chain(from_trace.iter().map(|(name, text, cut)| ground::Doc {
-                name,
-                text,
-                origin: ground::Origin::Trace {
-                    conflicts: complete,
-                    cut: *cut,
-                },
-            }))
+            .chain(
+                from_trace
+                    .iter()
+                    .map(|(name, text, cut, echo)| ground::Doc {
+                        name,
+                        text,
+                        origin: match echo {
+                            true => ground::Origin::Echo,
+                            false => ground::Origin::Trace {
+                                conflicts: complete,
+                                cut: *cut,
+                            },
+                        },
+                    }),
+            )
             .collect();
         if let (false, Some(text)) = (docs.is_empty(), p.text.as_deref()) {
             let found = ground::claims(text);

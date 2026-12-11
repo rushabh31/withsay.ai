@@ -720,31 +720,48 @@ fn g11_the_source_must_quote_the_claims_speaker_plainly() {
 }
 
 #[test]
-fn g14_trace_text() {
+fn g14_echoes_and_blockers() {
+    use GroundRule::*;
     let own = [
         "notes.md",
         "# Notes\nRevenue grew 12% this quarter.\n",
         "revenue grew 12% in Europe",
     ];
-    // A line the agent wrote, or one holding its query, is dropped; other lines stay.
-    let (t, cut) = trace_text(
-        "     1\t# Notes\n     2\tRevenue grew 12% this quarter.\nChurn was 3%.",
-        &own,
-    );
-    assert_eq!((t.as_str(), cut), ("     1\t# Notes\nChurn was 3%.", true));
-    let (t, cut) = trace_text("Query: revenue grew 12% in Europe\nNo results.", &own);
-    assert_eq!((t.as_str(), cut), ("No results.", true));
+    // A line the agent wrote, read back, or one holding its query; not an unrelated one.
+    let back = "     1\t# Notes\n     2\tRevenue grew 12% this quarter.";
+    assert!(echoes(back, &own));
+    assert!(echoes(
+        "Query: revenue grew 12% in Europe\nNo results.",
+        &own
+    ));
+    assert!(!echoes("# Notes\nChurn was 3%.", &own));
     // A marked or trailing cut.
-    assert!(trace_text("Revenue grew 8%.\n[output truncated]", &own).1);
-    assert!(trace_text("Revenue grew 8% …", &own).1);
+    assert!(looks_cut("Revenue grew 8%.\n[output truncated]"));
+    assert!(looks_cut("Revenue grew 8% …"));
+    assert!(!looks_cut("Revenue grew 8%."));
+    // Echoed text, an elided sentence or a fenced table never verifies, but blocks an app source's conflict.
+    let app = "Revenue grew 8% this quarter.";
+    let claim = "Revenue grew 12% this quarter.";
+    let echo = [(app, Origin::App), (back, Origin::Echo)];
+    assert_eq!(run_docs(claim, &echo)[0].1, Ambiguous);
+    assert_eq!(run_docs(claim, &[(back, Origin::Echo)])[0].1, Ambiguous);
     assert_eq!(
-        trace_text("Revenue grew 8%.", &own),
-        ("Revenue grew 8%.".into(), false)
+        one(claim, &format!("{app}\n… revenue grew 11% this quarter …")),
+        Ambiguous
     );
-    // An elided sentence (a search snippet) is no evidence either way.
+    assert_eq!(one(claim, "… revenue grew 12% this quarter …"), Ambiguous);
+    let two = "Open incidents\n| Incident |\n|---|\n| A |\n| B |";
+    let fenced =
+        format!("{two}\n\n```\nOpen incidents\n| Incident |\n|---|\n| A |\n| B |\n| C |\n```");
+    assert_eq!(one("There were 3 open incidents.", two), RowsConflict);
+    assert_eq!(one("There were 3 open incidents.", &fenced), Absent);
+    // A quote in echoed text blocks a misquote and never verifies.
+    let said = "The CEO said \"we will cut costs sharply next year\".";
+    let near = "The CEO said \"we will cut costs slightly next year\".";
+    assert_eq!(run_docs(said, &[(said, Origin::Echo)])[0].1, Absent);
     assert_eq!(
-        one("Revenue grew 12%.", "… revenue grew 12% …"),
-        GroundRule::Absent
+        run_docs(near, &[(said, Origin::App), (near, Origin::Echo)])[0].1,
+        Absent
     );
 }
 

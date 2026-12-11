@@ -28,6 +28,10 @@ pub enum Origin {
     /// A string result of a trace call. `conflicts` = the trace's effective coverage is `full` and no call is
     /// truncated, so its clauses may be conflict evidence; `cut` = this call's result was truncated.
     Trace { conflicts: bool, cut: bool },
+    /// A trace result that may hold the agent's own words (a tool that is not a read, a line echoing its arguments,
+    /// a result that is not a string): it never verifies or contradicts, but it blocks a contradiction as any
+    /// source does.
+    Echo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,6 +173,8 @@ struct Clause {
     tail: BTreeSet<String>,
     dir: Dir,
     hedged: bool,
+    /// Blocks a contradiction but is no evidence for one or for a verdict of found (an elided sentence, an echo).
+    blocks: bool,
 }
 
 /// One groundable value in the agent's text.
@@ -253,8 +259,9 @@ pub struct Index {
     flat: Vec<String>,
     /// Normalised sentences per source, for G11.
     sents: Vec<Vec<String>>,
-    /// Per source: may it be conflict evidence (G14)?
+    /// Per source: may it be conflict evidence, or evidence of a verdict of found (G14)?
     conflicts: Vec<bool>,
+    verifies: Vec<bool>,
     tables: Vec<Table>,
     /// Cell counts of piped lines outside any table, in every source (G10).
     strays: Vec<usize>,
@@ -295,19 +302,18 @@ pub fn index(docs: &[Doc]) -> Index {
                 let (rest, quotes) = take_quotes(&s);
                 all.extend(quotes.into_iter().map(|q| q.0));
                 // An elided sentence ("… revenue grew 12% …", a search snippet) may have lost its scope or hedge.
-                let elided = s.contains('…') || s.contains("...");
-                for c in clauses(&rest) {
+                let blocks = d.origin == Origin::Echo || s.contains('…') || s.contains("...");
+                for mut c in clauses(&rest) {
                     all.extend(c.vals.iter().cloned());
-                    if !elided {
-                        found.push((si as u32, ti, c));
-                    }
+                    c.blocks = blocks;
+                    found.push((si as u32, ti, c));
                 }
             }
         }
         let (t, s) = find_tables(d.text, si as u32, &first_sent);
         strays.extend(s);
         // A cut trace result may end inside a table, so its row count says nothing; it still names the table.
-        let cut = matches!(d.origin, Origin::Trace { cut: true, .. });
+        let cut = matches!(d.origin, Origin::Trace { cut: true, .. } | Origin::Echo);
         tables.extend(t.into_iter().map(|t| Table {
             rows: t.rows.filter(|_| !cut),
             ..t
@@ -320,6 +326,7 @@ pub fn index(docs: &[Doc]) -> Index {
         all,
         flat,
         sents,
+        verifies: docs.iter().map(|d| d.origin != Origin::Echo).collect(),
         conflicts: docs
             .iter()
             .map(|d| {
@@ -340,9 +347,10 @@ pub fn index(docs: &[Doc]) -> Index {
     }
 }
 
-/// G14: a trace result without the lines that echo the agent's own words (`own`: every string it passed as an
-/// argument, up to and including this call), and whether it lost any or looks cut ("[truncated]", a trailing "…").
-pub fn trace_text(result: &str, own: &[&str]) -> (String, bool) {
+/// G14: some line of a trace result echoes the agent's own words (`own`: every string it passed as an argument, up
+/// to and including this call): a line of three or more words found in one of them ("Saved: …", a file it wrote read
+/// back), or one holding a line of one (a search that repeats its query).
+pub fn echoes(result: &str, own: &[&str]) -> bool {
     let words = |s: &str| quote_norm(s).split(' ').filter(|w| !w.is_empty()).count();
     let padded = |s: &str| format!(" {} ", quote_norm(s));
     let whole: Vec<String> = own.iter().map(|s| padded(s)).collect();
@@ -352,23 +360,16 @@ pub fn trace_text(result: &str, own: &[&str]) -> (String, bool) {
         .filter(|l| words(l) >= 3)
         .map(padded)
         .collect();
-    let mut cut = false;
-    let mut kept = Vec::new();
-    for l in result.lines() {
+    result.lines().filter(|l| words(l) >= 3).any(|l| {
         let n = padded(l);
-        // A line the agent wrote ("Saved: …", a file it wrote read back), or one holding its query or command.
-        if words(l) >= 3
-            && (whole.iter().any(|w| w.contains(&n))
-                || lines.iter().any(|o| n.contains(o.as_str())))
-        {
-            cut = true;
-        } else {
-            kept.push(l);
-        }
-    }
+        whole.iter().any(|w| w.contains(&n)) || lines.iter().any(|o| n.contains(o.as_str()))
+    })
+}
+
+/// G14: a trace result that says it was cut ("[output truncated]") or ends in an ellipsis.
+pub fn looks_cut(result: &str) -> bool {
     let t = result.trim_end();
-    cut |= result.to_lowercase().contains("truncat") || t.ends_with('…') || t.ends_with("...");
-    (kept.join("\n"), cut)
+    result.to_lowercase().contains("truncat") || t.ends_with('…') || t.ends_with("...")
 }
 
 /// `inputs` of a grounding observation: each source's name, hash and size, never its text (G6).
@@ -379,7 +380,7 @@ pub fn inputs(docs: &[Doc], privacy: &Privacy) -> Value {
             "sha256": sha256_hex(d.text.as_bytes()),
             "bytes": d.text.len(),
         });
-        if matches!(d.origin, Origin::Trace { .. }) {
+        if d.origin != Origin::App {
             s["from"] = "trace".into();
         }
         s
@@ -433,7 +434,7 @@ fn decide(c: &GroundClaim, ix: &Index) -> Decided {
                 .iter()
                 .any(|s| padded(s).contains(&needle) && said(s, c))
         };
-        return match (0..ix.flat.len()).find(|&si| plain(si) || quoted(si)) {
+        return match (0..ix.flat.len()).find(|&si| ix.verifies[si] && (plain(si) || quoted(si))) {
             Some(i) => (Found, None, Some(i as u32), vec![]),
             None => match misquote(c, ix) {
                 Some((si, ti)) => (Misquote, None, Some(si), vec![[si, ti]]),
@@ -501,7 +502,10 @@ fn decide(c: &GroundClaim, ix: &Index) -> Decided {
     };
     // Row 4. A clause giving several different candidates ("$3.9M in Q2 versus $4.2M in Q3") cannot say which is meant.
     if let Some((e, _)) = with.iter().find(|(e, v)| {
-        !narrowed(&e.2) && v.iter().all(|x| x.same(v[0])) && v.iter().any(|v| v.supports(&c.val))
+        !e.2.blocks
+            && !narrowed(&e.2)
+            && v.iter().all(|x| x.same(v[0]))
+            && v.iter().any(|v| v.supports(&c.val))
     }) {
         return (Found, None, Some(e.0), pairs(&with));
     }
@@ -510,7 +514,10 @@ fn decide(c: &GroundClaim, ix: &Index) -> Decided {
         return rows(c, ix).unwrap_or((Absent, None, None, vec![]));
     }
     // Row 6. A clause from a partial trace may block a conflict but never supplies one (G14).
-    let Some(&(first, ref v)) = with.iter().find(|(e, _)| ix.conflicts[e.0 as usize]) else {
+    let Some(&(first, ref v)) = with
+        .iter()
+        .find(|(e, _)| ix.conflicts[e.0 as usize] && !e.2.blocks)
+    else {
         return (Ambiguous, None, None, pairs(&with));
     };
     let v0 = v[0];
@@ -701,7 +708,7 @@ fn cells(line: &str) -> Vec<String> {
 /// after a page break). `first_sent[l]` = index of line `l`'s first sentence.
 fn find_tables(text: &str, src: u32, first_sent: &[u32]) -> (Vec<Table>, Vec<usize>) {
     let lines: Vec<&str> = text.lines().collect();
-    // A table inside a code fence is an example or a template, not data.
+    // A table inside a code fence is an example or a template, not data: it is named but never counted.
     let mut fenced = false;
     let in_fence: Vec<bool> = lines
         .iter()
@@ -714,7 +721,7 @@ fn find_tables(text: &str, src: u32, first_sent: &[u32]) -> (Vec<Table>, Vec<usi
         .collect();
     let piped = |k: usize| {
         let t = lines[k].trim();
-        !in_fence[k] && t.len() >= 2 && t.starts_with('|') && t.ends_with('|')
+        t.len() >= 2 && t.starts_with('|') && t.ends_with('|')
     };
     let mut strays = Vec::new();
     let sep = |l: &str| {
@@ -763,6 +770,7 @@ fn find_tables(text: &str, src: u32, first_sent: &[u32]) -> (Vec<Table>, Vec<usi
                         .split(' ')
                         .any(|w| COUNTISH.contains(&w) || AGGREGATE.contains(&w))
             });
+        ok &= !in_fence[i];
         // A line just below that says only some rows are shown ("Showing first 20", "continued on page 2").
         ok &= !(end..(end + 2).min(lines.len())).any(|k| {
             let l = lines[k];
@@ -1056,7 +1064,7 @@ fn said(s: &Span, c: &GroundClaim) -> bool {
 /// outside quotes only.
 fn quote_spans(text: &str) -> Vec<Span> {
     let mut out = Vec::new();
-    let mut prev = BTreeSet::new();
+    let mut prev = (false, BTreeSet::new());
     let mut buf = String::new();
     let mut lines = text.lines().peekable();
     while let Some(line) = lines.next() {
@@ -1071,8 +1079,11 @@ fn quote_spans(text: &str) -> Vec<Span> {
         }
         for s in quoted_sentences(&buf) {
             let (rest, quotes) = take_quotes(&s);
-            let (hedged, own) = frame(&rest);
-            let frame = if own.is_empty() { prev.clone() } else { own };
+            // A bare "He added" takes the sentence before's speaker, and its hedge ("Imagine the CEO saying this.").
+            let (hedged, frame) = match frame(&rest) {
+                (h, own) if own.is_empty() => (h || prev.0, prev.1.clone()),
+                own => own,
+            };
             let shared = quotes.len() > 1;
             for q in quotes {
                 out.push(Span {
@@ -1082,7 +1093,7 @@ fn quote_spans(text: &str) -> Vec<Span> {
                     shared,
                 });
             }
-            prev = frame;
+            prev = (hedged, frame);
         }
         buf.clear();
     }
@@ -1970,6 +1981,7 @@ fn clause(text: &str, first: bool) -> Option<Clause> {
         tail,
         dir,
         hedged,
+        blocks: false,
     })
 }
 

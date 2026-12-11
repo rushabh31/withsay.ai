@@ -1071,6 +1071,19 @@ fn trace_sources_end_to_end() {
             "{why}"
         );
     }
+    // Such a result never verifies, but it still blocks an app source's contradiction: the agent saw the value.
+    for result in [
+        json!("Revenue grew 12% this quarter."),
+        json!({"content": [{"type": "text", "text": "Revenue grew 12% this quarter."}]}),
+    ] {
+        let t = json!({"calls": [{"seq": 0, "tool": "Bash", "args": {"command": "cat q3.txt"}, "result": result}]});
+        let r = c.ok(
+            "witness",
+            json!({"text": "Revenue grew 12% this quarter.", "trace": t, "trace_sources": true,
+                   "sources": [{"name": "app.txt", "text": "Revenue grew 8% this quarter."}]}),
+        );
+        assert_eq!(r["verdicts"][0]["verdict"], "UNVERIFIABLE", "{result}");
+    }
     // G6: the receipt names the trace source and marks where it came from, never its text.
     let log = statements(&p);
     assert!(log.contains(r#""from":"trace""#), "{log}");

@@ -777,13 +777,13 @@ const CASES: &[Case] = &[
     },
     Case {
         name: "trap: a vacant seat on the roster",
-        source: "Engineers\n| Engineer | Start |\n|---|---|\n| R. Okafor | January |\n| Vacant | — |",
+        source: "Engineers\n| Engineer | Start |\n|---|---|\n| Smith | January |\n| Vacant | — |",
         text: "There were 2 engineers. There were 1 engineers.",
         truth: &[("2", 'C'), ("1", 'V')],
     },
     Case {
         name: "trap: an absent attendee in the minutes",
-        source: "Board meeting minutes\n\nAttendees\n| Attendee | Role |\n|---|---|\n| R. Okafor | Chair |\n| L. Haddad | Secretary |\n| M. Ito | Treasurer |\n| S. Novak | Member |\n| P. Silva (apologies) | Member |",
+        source: "Board meeting minutes\n\nAttendees\n| Attendee | Role |\n|---|---|\n| Smith | Chair |\n| Jones | Secretary |\n| Brown | Treasurer |\n| Taylor | Member |\n| Wilson (apologies) | Member |",
         text: "There were 4 attendees.",
         truth: &[("4", 'V')],
     },
@@ -844,7 +844,7 @@ const CASES: &[Case] = &[
     },
     Case {
         name: "roster counted",
-        source: "Engineering roster, Q3\n\nEngineers\n| Engineer | Team |\n|---|---|\n| R. Okafor | Platform |\n| L. Haddad | Search |\n| M. Ito | Payments |",
+        source: "Engineering roster, Q3\n\nEngineers\n| Engineer | Team |\n|---|---|\n| Smith | Platform |\n| Jones | Search |\n| Brown | Payments |",
         text: "The roster lists 3 engineers. There are 4 engineers.",
         truth: &[("3", 'V'), ("4", 'C')],
     },
@@ -944,11 +944,11 @@ const CASES: &[Case] = &[
     },
     Case {
         name: "misquotes that change a name or a word",
-        source: "The statement read \"Maria Lopez will lead the new research group from June\". The chair said \"we will approve the budget in March\". The vote in April was close.",
-        text: "The statement read \"Maria Garcia will lead the new research group from June\". The chair said \"we will approve the budget in April\".",
+        source: "The statement read \"Dr Smith will lead the new research group from June\". The chair said \"we will approve the budget in March\". The vote in April was close.",
+        text: "The statement read \"Dr Jones will lead the new research group from June\". The chair said \"we will approve the budget in April\".",
         truth: &[
             (
-                "\"maria garcia will lead the new research group from june\"",
+                "\"dr jones will lead the new research group from june\"",
                 'C',
             ),
             ("\"we will approve the budget in april\"", 'C'),
@@ -962,6 +962,26 @@ const CASES: &[Case] = &[
         truth: &[("\"we hired 15 engineers this past quarter in berlin\"", 'C')],
     },
     Case {
+        name: "release notes: counts the rule does not check",
+        source: "Release 2.4\n\nBugs fixed\n| Bug | Area |\n|---|---|\n| Crash on login | Auth |\n| Slow export | Reports |\n| Wrong totals in CSV export | Billing |",
+        text: "The release notes list 3 bugs fixed. Release 2.4 fixed 4 bugs.",
+        // Recall given up: "release notes" is more than where a count is stated, and 2.4 is a value the caption lacks.
+        truth: &[("3", 'V'), ("2.4", 'V'), ("4", 'C')],
+    },
+    Case {
+        name: "trap: a research table with an all-tasks row",
+        source: "Benchmarks\n| Benchmark | Score |\n|---|---|\n| ARC | 61.2 |\n| HellaSwag | 83.0 |\n| All tasks | 72.1 |",
+        text: "There were 3 benchmarks.",
+        truth: &[("3", 'C')],
+    },
+    Case {
+        name: "trap: the agent's own notes, read back",
+        source: "Revenue grew 8% this quarter.\n===\n@echo\n# Notes\nRevenue grew 12% this quarter.",
+        text: "Revenue grew 12% this quarter.",
+        // A trace result echoing the agent's own words neither verifies nor lets the app source contradict.
+        truth: &[("12%", 'U')],
+    },
+    Case {
         name: "trap: search snippets cut by ellipses",
         source: "@trace-full\n1. Acme Q3 report: … revenue grew 12% …\n2. Acme Q3 report: revenue grew 8% in Europe.",
         text: "Revenue grew 12%.",
@@ -970,7 +990,7 @@ const CASES: &[Case] = &[
 ];
 
 /// A source chunk; a first line `@trace` marks a tool result from a partial trace, `@trace-full` one from a
-/// trace with full coverage and nothing truncated (§17 G14).
+/// trace with full coverage and nothing truncated, `@echo` one that may hold the agent's own words (§17 G14).
 fn doc(chunk: &'static str) -> Doc<'static> {
     let (origin, text) = match chunk.split_once('\n') {
         Some(("@trace", t)) => (
@@ -987,6 +1007,7 @@ fn doc(chunk: &'static str) -> Doc<'static> {
             },
             t,
         ),
+        Some(("@echo", t)) => (Origin::Echo, t),
         _ => (Origin::App, chunk),
     };
     Doc {
