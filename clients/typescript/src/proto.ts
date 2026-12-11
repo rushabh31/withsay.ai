@@ -1,0 +1,283 @@
+// Wire protocol of `withsay serve` (frameworks.md §5): discovery, framing, result types, errors.
+import { existsSync, readFileSync } from 'node:fs';
+import { connect, type Socket } from 'node:net';
+import { dirname, join, resolve } from 'node:path';
+
+export const PROTOCOL = 1;
+
+export type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
+
+/** `serve.json` as written by the daemon (§5.2). */
+export interface ServeInfo {
+  v: number;
+  transport: 'unix' | 'tcp';
+  path?: string;
+  addr?: string;
+  token?: string;
+  pid?: number;
+  version?: string;
+}
+
+export class WithsayError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message);
+    this.name = new.target.name;
+  }
+}
+
+/** No endpoint, connect/read failure or timeout. */
+export class WithsayUnavailable extends WithsayError {
+  constructor(message: string) {
+    super('unavailable', message);
+  }
+}
+
+/** Raised by adapters with `onExhausted: "raise"`. */
+export class WithsayContradicted extends WithsayError {
+  constructor(readonly result: WitnessResult) {
+    super('contradicted', result.instruction ?? 'withsay: a claim was contradicted');
+  }
+}
+
+export interface Verdict {
+  readonly claimId: string;
+  readonly type: string;
+  readonly excerpt: string;
+  readonly verdict: string;
+  readonly reason: string;
+  readonly rule: string | null;
+  readonly tier: number;
+  readonly probe: string | null;
+  readonly receipt: string | null;
+  readonly index: number | null;
+  readonly display: string | null;
+  readonly erratumId: string | null;
+  readonly repeat: boolean;
+}
+
+export interface Erratum {
+  readonly erratumId: string;
+  readonly claimId: string;
+  readonly excerpt: string;
+  readonly reason: string;
+  readonly date: string;
+  readonly receipt: string;
+  readonly display: string;
+  readonly text: string;
+}
+
+type Wire = Record<string, any>;
+
+export class WitnessResult {
+  readonly verdicts: readonly Verdict[];
+  readonly contradicted: boolean;
+  readonly instruction: string | null;
+  readonly recorded: boolean;
+  readonly claimsSource: string;
+  readonly traceSha256: string | null;
+  readonly #wire: string;
+
+  constructor(wire: Wire) {
+    this.#wire = JSON.stringify(wire);
+    this.verdicts = Object.freeze(
+      (wire.verdicts ?? []).map((v: Wire): Verdict =>
+        Object.freeze({
+          claimId: v.claim_id,
+          type: v.type,
+          excerpt: v.excerpt,
+          verdict: v.verdict,
+          reason: v.reason,
+          rule: v.rule ?? null,
+          tier: v.tier,
+          probe: v.probe ?? null,
+          receipt: v.receipt ?? null,
+          index: v.index ?? null,
+          display: v.display ?? null,
+          erratumId: v.erratum_id ?? null,
+          repeat: Boolean(v.repeat),
+        }),
+      ),
+    );
+    this.contradicted = Boolean(wire.contradicted);
+    this.instruction = wire.instruction ?? null;
+    this.recorded = Boolean(wire.recorded);
+    this.claimsSource = wire.claims_source;
+    this.traceSha256 = wire.trace_sha256 ?? null;
+  }
+
+  /** The wire result, as the daemon sent it. */
+  toDict(): Wire {
+    return JSON.parse(this.#wire);
+  }
+}
+
+export function toErratum(e: Wire): Erratum {
+  return Object.freeze({
+    erratumId: e.erratum_id,
+    claimId: e.claim_id,
+    excerpt: e.excerpt,
+    reason: e.reason,
+    date: e.date,
+    receipt: e.receipt,
+    display: e.display,
+    text: e.text,
+  });
+}
+
+export class Errata {
+  readonly items: readonly Erratum[];
+  readonly text: string;
+  constructor(wire: Wire) {
+    this.items = Object.freeze((wire.errata ?? []).map(toErratum));
+    this.text = wire.text ?? '';
+  }
+  /** The injected-errata block; `""` when none. */
+  render(): string {
+    return this.text;
+  }
+}
+
+/** Endpoint discovery (§5.2): explicit path → `$WITHSAY_SERVE` → walk up from `cwd`. Returns the path of `serve.json`. */
+export function discover(explicit?: string, env = process.env, cwd = process.cwd()): string {
+  const given = explicit ?? env.WITHSAY_SERVE;
+  if (given) {
+    if (!existsSync(given)) throw new WithsayUnavailable(`withsay: no serve.json at ${given}`);
+    return resolve(given);
+  }
+  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    const p = join(dir, '.withsay', 'run', 'serve.json');
+    if (existsSync(p)) return p;
+    if (dirname(dir) === dir) throw new WithsayUnavailable('withsay: no daemon found (run `withsay serve`)');
+  }
+}
+
+export function readServeInfo(file: string): ServeInfo {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8')) as ServeInfo;
+  } catch (e) {
+    throw new WithsayUnavailable(`withsay: cannot read ${file}: ${(e as Error).message}`);
+  }
+}
+
+const broken = new WeakSet<Error>();
+function brokenPipe(message: string): WithsayUnavailable {
+  const e = new WithsayUnavailable(message);
+  broken.add(e);
+  return e;
+}
+/** True when the connection dropped without a reply (safe to resend once); false for timeouts and error replies. */
+export const isBrokenPipe = (e: unknown): boolean => e instanceof Error && broken.has(e);
+
+interface Pending {
+  resolve(v: unknown): void;
+  reject(e: Error): void;
+  timer: NodeJS.Timeout;
+}
+
+/** One newline-JSON connection. Replies are matched by echoed `id`. */
+export class Connection {
+  readonly #socket: Socket;
+  readonly #pending = new Map<string, Pending>();
+  readonly #token: string | undefined;
+  #buf = '';
+  #closed: Error | undefined;
+
+  private constructor(socket: Socket, token: string | undefined) {
+    this.#socket = socket;
+    this.#token = token;
+    socket.unref(); // an idle connection must not keep the process alive; pending requests hold a timer
+    socket.setEncoding('utf8');
+    socket.on('data', (chunk: string) => this.#onData(chunk));
+    socket.on('error', (e) => this.#fail(brokenPipe(`withsay: connection error: ${e.message}`)));
+    socket.on('close', () => this.#fail(brokenPipe('withsay: connection closed by the daemon')));
+  }
+
+  static open(info: ServeInfo, connectTimeoutMs: number): Promise<Connection> {
+    return new Promise((ok, fail) => {
+      let opts: { path: string } | { host: string; port: number };
+      if (info.transport === 'tcp') {
+        const m = /^\[?(.*?)\]?:(\d+)$/.exec(info.addr ?? '');
+        if (!m) return fail(new WithsayUnavailable(`withsay: bad tcp address ${info.addr}`));
+        opts = { host: m[1]!, port: Number(m[2]) };
+      } else {
+        if (!info.path) return fail(new WithsayUnavailable('withsay: serve.json has no socket path'));
+        opts = { path: info.path };
+      }
+      const socket = connect(opts);
+      const timer = setTimeout(() => {
+        socket.destroy();
+        fail(new WithsayUnavailable(`withsay: connect timed out after ${connectTimeoutMs} ms`));
+      }, connectTimeoutMs);
+      socket.once('error', (e) => {
+        clearTimeout(timer);
+        fail(new WithsayUnavailable(`withsay: cannot connect: ${e.message}`));
+      });
+      socket.once('connect', () => {
+        clearTimeout(timer);
+        socket.removeAllListeners('error');
+        ok(new Connection(socket, info.transport === 'tcp' ? info.token : undefined));
+      });
+    });
+  }
+
+  get closed(): boolean {
+    return this.#closed !== undefined;
+  }
+
+  /** Sends one request; resolves with `result` or rejects with `WithsayError`. */
+  request(id: string, op: string, params: unknown, timeoutMs: number): Promise<unknown> {
+    if (this.#closed) return Promise.reject(this.#closed);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        // The reply may still arrive and be recorded; never resend, drop the connection instead.
+        this.#fail(new WithsayUnavailable(`withsay: no reply to ${op} within ${timeoutMs} ms`));
+      }, timeoutMs);
+      this.#pending.set(id, { resolve, reject, timer });
+      const line = JSON.stringify({ v: PROTOCOL, id, op, token: this.#token, params }) + '\n';
+      this.#socket.write(line);
+    });
+  }
+
+  close(): void {
+    this.#fail(new WithsayUnavailable('withsay: client closed'));
+  }
+
+  #onData(chunk: string): void {
+    this.#buf += chunk;
+    let nl: number;
+    while ((nl = this.#buf.indexOf('\n')) >= 0) {
+      const line = this.#buf.slice(0, nl);
+      this.#buf = this.#buf.slice(nl + 1);
+      if (line.trim()) this.#onLine(line);
+    }
+  }
+
+  #onLine(line: string): void {
+    let msg: Wire;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      return this.#fail(new WithsayError('internal', `withsay: unparsable reply: ${line.slice(0, 80)}`));
+    }
+    const p = typeof msg.id === 'string' ? this.#pending.get(msg.id) : undefined;
+    const err = msg.ok ? undefined : new WithsayError(msg.error?.code ?? 'internal', msg.error?.message ?? 'withsay: error');
+    if (!p) {
+      // `id: null` or unknown id (e.g. `busy` before any request was read): fail everything with that code.
+      return this.#fail(err ?? new WithsayError('internal', 'withsay: reply to an unknown request'));
+    }
+    this.#pending.delete(msg.id);
+    clearTimeout(p.timer);
+    if (err) p.reject(err);
+    else p.resolve(msg.result);
+  }
+
+  #fail(e: Error): void {
+    this.#closed ??= e;
+    for (const p of this.#pending.values()) {
+      clearTimeout(p.timer);
+      p.reject(e);
+    }
+    this.#pending.clear();
+    this.#socket.destroy();
+  }
+}

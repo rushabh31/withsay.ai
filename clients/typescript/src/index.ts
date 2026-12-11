@@ -1,0 +1,124 @@
+// withsay: client for `withsay serve` (frameworks.md §7.2). Imports no agent framework.
+import { Connection, discover, Errata, isBrokenPipe, readServeInfo, toErratum, WithsayError, WitnessResult, type Erratum } from './proto.js';
+
+export * from './claims.js';
+export { TraceRecorder, type Call, type Coverage, type Effect, type Trace } from './trace.js';
+export {
+  discover,
+  Errata,
+  WithsayContradicted,
+  WithsayError,
+  WithsayUnavailable,
+  WitnessResult,
+  type Erratum,
+  type ServeInfo,
+  type Verdict,
+} from './proto.js';
+
+export const VERSION = '0.4.0';
+const CONNECT_TIMEOUT_MS = 200;
+
+export interface ClientOptions {
+  /** Path to a `serve.json`; else `$WITHSAY_SERVE`, else walk up from the cwd. */
+  endpoint?: string;
+  /** Read timeout in seconds (default 2, as in the Python client). */
+  timeout?: number;
+}
+
+export interface WitnessParams {
+  claims?: Record<string, unknown>[];
+  text?: string;
+  trace?: unknown;
+  tools?: Record<string, 'read' | 'write'>;
+  harness?: string;
+  session?: string | null;
+  turn?: string | null;
+  agentId?: string | null;
+  tiers?: readonly number[];
+}
+
+export class Client {
+  readonly #endpoint: string | undefined;
+  readonly #timeoutMs: number;
+  #conn: Promise<Connection> | undefined;
+  #seq = 0;
+
+  constructor(opts: ClientOptions = {}) {
+    this.#endpoint = opts.endpoint;
+    this.#timeoutMs = (opts.timeout ?? 2) * 1000;
+  }
+
+  async witness(p: WitnessParams = {}): Promise<WitnessResult> {
+    const context = { harness: p.harness ?? 'sdk', session: p.session, turn: p.turn, agent_id: p.agentId, tiers: p.tiers ?? [0] };
+    const r = await this.request('witness', { claims: p.claims, text: p.text, trace: p.trace, tools: p.tools, context });
+    return new WitnessResult(r as Record<string, unknown>);
+  }
+
+  async errata(session: string | null = null, opts: { snapshot?: boolean } = {}): Promise<Errata> {
+    return new Errata((await this.request('errata', { session, snapshot: opts.snapshot ?? false })) as object);
+  }
+
+  async reasserts(text: string, session: string | null = null): Promise<Erratum | null> {
+    const r = (await this.request('reasserts', { text, session })) as { erratum: Record<string, unknown> | null };
+    return r.erratum ? toErratum(r.erratum) : null;
+  }
+
+  async strike(claimId: string, opts: { receipt?: string | null; apply?: boolean } = {}): Promise<Record<string, any>> {
+    return (await this.request('strike', { claim_id: claimId, receipt: opts.receipt ?? null, apply: opts.apply ?? false })) as Record<string, any>;
+  }
+
+  async unstrike(claimId: string, reason: string): Promise<Record<string, any>> {
+    return (await this.request('unstrike', { claim_id: claimId, reason })) as Record<string, any>;
+  }
+
+  async trace(claimId: string): Promise<Record<string, any>[]> {
+    return ((await this.request('trace', { claim_id: claimId })) as { occurrences: Record<string, any>[] }).occurrences;
+  }
+
+  async health(): Promise<Record<string, any>> {
+    return (await this.request('health', {})) as Record<string, any>;
+  }
+
+  async close(): Promise<void> {
+    const c = this.#conn;
+    this.#conn = undefined;
+    if (c) (await c.catch(() => undefined))?.close();
+  }
+
+  /** Sends any op. The connection is opened lazily, reused, and reopened once when a reused one turns out broken. */
+  async request(op: string, params: unknown): Promise<unknown> {
+    const id = String(++this.#seq);
+    let fresh = false;
+    if (!this.#conn || (await this.#conn.catch(() => undefined))?.closed !== false) {
+      this.#conn = this.#open();
+      fresh = true;
+    }
+    const conn = await this.#conn.catch((e) => {
+      this.#conn = undefined;
+      throw e;
+    });
+    try {
+      return await conn.request(id, op, params, this.#timeoutMs);
+    } catch (e) {
+      if (fresh || !isBrokenPipe(e)) throw e;
+      this.#conn = this.#open();
+      return (await this.#conn).request(id, op, params, this.#timeoutMs);
+    }
+  }
+
+  #open(): Promise<Connection> {
+    return Promise.resolve().then(() => Connection.open(readServeInfo(discover(this.#endpoint)), CONNECT_TIMEOUT_MS));
+  }
+}
+
+let warned = false;
+/**
+ * Adapter failure policy (§7.3 rule 6): a `WithsayError` warns once per process and is swallowed,
+ * unless `strict`. Anything else is rethrown.
+ */
+export function failOpen(e: unknown, strict = false): void {
+  if (strict || !(e instanceof WithsayError)) throw e;
+  if (warned) return;
+  warned = true;
+  process.emitWarning(`${e.message}; continuing without verification`, { code: 'WITHSAY_FAIL_OPEN' });
+}
