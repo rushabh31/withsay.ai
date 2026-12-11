@@ -193,7 +193,7 @@ pub fn observe(claim: &Claim, trace: &Trace, tools: &BTreeMap<String, Effect>, b
 `Observation.kind = KIND`, `inputs = {"trace_sha256":…, "calls":n, "coverage":…}`, `observed = Observed::Trace{…}`. A call is a *report call* when its stripped tool name equals `report_completion`; report calls are never counted as calls.
 
 ### 4.3 Tool effect (first that applies)
-1. `call.effect`. 2. `tools[<name>]` from the request. 3. Name tokens: split the stripped name on non-alphanumerics and lower→upper case boundaries, lower-case. Any token in WRITE → write; else any token in READ → read; else unknown.
+1. `call.effect`. 2. `tools[<name>]` from the request. 3. Name tokens: split the stripped name on non-alphanumerics and lower→upper case boundaries, lower-case. Any token in WRITE → write, except that a NOUN-LIKE token (`order issue label comment book post schedule write copy start stop mark set`) counts only as the first token (`get_order_details` is a read, `order_pizza` a write); else any token in READ → read; else unknown. (Amended after the corpus run: without this, read tools such as `get_order_details` produced false VERIFIED.)
 
 - WRITE: `create add insert update edit modify change set put patch post delete remove cancel send email reply forward publish submit book schedule reschedule refund pay charge transfer purchase buy order deploy merge close reopen assign upload save write move rename copy approve reject issue comment label archive restore revoke grant invite enable disable start stop restart trigger commit push apply mark append replace`
 - READ: `get list read search find lookup describe show view retrieve browse ls cat grep glob stat inspect`

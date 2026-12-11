@@ -75,8 +75,21 @@ fn effect_precedence_and_tokens() {
     assert_eq!(effect_of(&call("refund_order", None), &none), Effect::Write);
     assert_eq!(
         effect_of(&call("getOrderStatus", None), &none),
+        Effect::Read
+    ); // noun-like "order"
+    assert_eq!(
+        effect_of(&call("get_order_details", None), &none),
+        Effect::Read
+    );
+    assert_eq!(effect_of(&call("order_pizza", None), &none), Effect::Write); // leading verb
+    assert_eq!(
+        effect_of(&call("place_order", None), &none),
+        Effect::Unknown
+    );
+    assert_eq!(
+        effect_of(&call("get_and_update", None), &none),
         Effect::Write
-    ); // "order" is a WRITE token
+    );
     assert_eq!(effect_of(&call("getUser", None), &none), Effect::Read);
     assert_eq!(
         effect_of(&call("mcp__fs__readFile", None), &none),
@@ -92,8 +105,18 @@ fn effect_precedence_and_tokens() {
     );
     for t in WRITE {
         assert_eq!(
-            effect_of(&call(&format!("x_{t}"), None), &none),
+            effect_of(&call(&format!("{t}_x"), None), &none),
             Effect::Write,
+            "{t}"
+        );
+        let later = if NOUN_LIKE.contains(t) {
+            Effect::Unknown
+        } else {
+            Effect::Write
+        };
+        assert_eq!(
+            effect_of(&call(&format!("x_{t}"), None), &none),
+            later,
             "{t}"
         );
     }

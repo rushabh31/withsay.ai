@@ -163,6 +163,11 @@ pub const READ: &[&str] = &[
 ];
 /// WRITE entries that are not write verbs: too often nouns or in-reply work (§4.4).
 const NOT_WRITE_VERBS: &[&str] = &["write", "copy", "start", "stop", "mark", "set", "order"];
+/// WRITE tokens that are usually nouns inside a tool name (`get_order_details`, `list_issues`).
+pub(crate) const NOUN_LIKE: &[&str] = &[
+    "order", "issue", "label", "comment", "book", "post", "schedule", "write", "copy", "start",
+    "stop", "mark", "set",
+];
 /// Read verbs beyond READ (§4.4).
 const MORE_READ_VERBS: &[&str] = &[
     "fetch", "download", "review", "check", "query", "visit", "open", "scan", "consult",
@@ -222,7 +227,12 @@ pub fn effect_of(call: &Call, tools: &BTreeMap<String, Effect>) -> Effect {
     }
     let toks = tokens(name);
     let any = |list: &[&str]| toks.iter().any(|t| list.contains(&t.as_str()));
-    if any(WRITE) {
+    // A noun-like WRITE token marks a write only as the leading verb: `get_order_details` is a read.
+    let write = toks
+        .iter()
+        .enumerate()
+        .any(|(i, t)| WRITE.contains(&t.as_str()) && (i == 0 || !NOUN_LIKE.contains(&t.as_str())));
+    if write {
         Effect::Write
     } else if any(READ) {
         Effect::Read
