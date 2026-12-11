@@ -66,3 +66,13 @@ all checks passed
   to. Against a daemon for a different ledger root, that is all of them, so pass `erratum_id` when unsure.
 - Mem0's `memory.update(...)`, called directly, is not guarded. Only `Mem0Connector.add` is.
 - `mem0.MemoryClient` (the platform) works too: the connector detects it and pages through `get_all`.
+
+## Optional: check against the real mem0ai package
+
+`real_mem0.py` runs the same strike, refusal and undo against mem0's own `Memory` (local Qdrant in a temp
+directory). It is not run in CI: it needs the network and an OpenAI key for embeddings (`add` uses `infer=False`, so
+no LLM call is made).
+
+```sh
+OPENAI_API_KEY=... WITHSAY_BIN=../../target/debug/withsay uv run --with 'mem0ai==2.2.1' real_mem0.py
+```

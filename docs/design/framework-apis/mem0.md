@@ -70,6 +70,6 @@ batch_update(self, memories: list[dict]) -> dict
 
 Nothing in this section was run against the platform: the (u) items above need a live call with an API key, which this round does not allow.
 
-## TypeScript (`mem0ai`, `mem0ai/oss`): not installed, (u)
+## TypeScript (`mem0ai`, `mem0ai/oss`)
 
-Docs page only: `import { Memory } from "mem0ai/oss"`; `await memory.update(id, { text, metadata, expirationDate })`; a bare string is shorthand for `{ text }`. `getAll`/`add` shapes were not checked. No TypeScript connector this round.
+Verified separately for v0.6 against `mem0ai` 3.3.1: see `mem0-js.md` (`frameworks.md` §15.3).

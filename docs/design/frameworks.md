@@ -29,7 +29,7 @@ Supersessions:
 | F15 | **Errata scope defaults to the session** in framework adapters (`errata_scope="session"`); `"all"` is opt-in. | A multi-tenant agent must not leak one user's struck claim into another's prompt. |
 | F16 | **MCP proxy is in scope:** `crates/withsay-mcp` + `withsay mcp -- <server cmd>`, stdio only, std-only, spec 2026-07-28 with legacy pass-through. It is byte-transparent except for one injected tool (`report_completion`), which it answers itself by running the same engine as `serve`. Streamable HTTP: later. | Receipts are about claims (no new predicate kind, no signed-format change); a tool call alone is not a claim. |
 | F17 | **OTel ingest/emission: out of scope in v0.4. Superseded by §14 (F24–F29), v0.5.** | Audit-only (cannot gate); GenAI semconv broke at v0.1.0 (2026-11-21) and is still Development. Both reasons still shape §14: ingest cannot contradict by default, and the mapping is pinned. |
-| F18 | **Memory connectors (Graphiti, pgvector, Deep Agents backend strike, LangGraph Store): out of scope.** `strike` acts on the files `withsay-trace` already finds under the root. **Mem0 is superseded by §14 (F30–F33), v0.5:** a client-side connector; the `strike` op itself is unchanged. | Per-store maintenance cost; report stage 5. |
+| F18 | **Memory connectors (Graphiti, pgvector, Deep Agents backend strike, LangGraph Store): out of scope.** `strike` acts on the files `withsay-trace` already finds under the root. **Mem0 is superseded by §14 (F30–F33), v0.5:** a client-side connector; the `strike` op itself is unchanged. **Graphiti, LangGraph Store and pgvector are superseded by §15 (F34–F41), v0.6**, on the same terms; the Deep Agents backend strike stays out. | Per-store maintenance cost; report stage 5. |
 | F19 | **Do not build:** LLM-gateway plugins, PyO3/napi bindings, hosted credentials, A2A witness, LLM claim extraction, Stripe/Zendesk probes. | Report. |
 | F20 | **Clients:** `clients/python` (package `withsay`, stdlib-only core, adapters as extras with lazy imports) and `clients/typescript` (package `withsay`, zero runtime dependencies, adapters as subpath exports with optional peers). Nothing is published; the names are unreserved (**flagged**). | Brief. |
 | F21 | **Adapter order and surface:** Claude Agent SDK (Py+TS) → LangChain 1.x middleware (Py+JS) → OpenAI Agents SDK (Py+JS) → Google ADK (Py). **Flagged, from the notes:** the LangChain middleware covers `create_agent` and Deep Agents graphs only, not hand-built LangGraph `StateGraph`s (§8.3); ADK uses the deprecated `LoopAgent` as a bridge (§8.5). | Report order. |
@@ -753,7 +753,7 @@ Add one section, "In your framework", after "Who runs it, and when?", with a tab
 Required copy, verbatim in meaning: (1) "Tier 0 compares the agent's structured claims with its own tool calls. It needs no credentials and uses no model." (2) "At tier 0, VERIFIED means consistent with the run's own tool calls. It is not an observation of the world; a tool that reports success falsely passes." (3) "UNVERIFIABLE claims are never struck." (4) the three tier-0 catches in plain words: claimed a write but only read; claimed success after a tool error; claimed N sources but fetched fewer. Do not use "any agent"; use "coding agents and agent frameworks". No compliance claims. TypeScript variants may be shown as a language toggle where an adapter exists (not ADK).
 
 ## 13. Out of scope this round
-OTel ingest and emission (F17; **now in scope, §14**); memory connectors and Deep Agents backend strikes (F18; **Mem0 now in scope, §14**; the rest still out, §14.9); MCP Streamable HTTP; an ADK `Workflow` gate; ADK TypeScript; Microsoft Agent Framework, CrewAI and the other frameworks in the report's table; tier-1 probes for `action.*` claims (the custom-probe protocol is not wired to them yet); auto-spawning the daemon from clients; a `require_report` policy that forces the tool call; publishing to PyPI, npm or crates.io; everything in F19.
+OTel ingest and emission (F17; **now in scope, §14**); memory connectors and Deep Agents backend strikes (F18; **Mem0 now in scope, §14; a TypeScript Mem0 connector, Graphiti, LangGraph Store and pgvector now in scope, §15**; Deep Agents backend strikes still out, §15.10); MCP Streamable HTTP; an ADK `Workflow` gate; ADK TypeScript; Microsoft Agent Framework, CrewAI and the other frameworks in the report's table; tier-1 probes for `action.*` claims (the custom-probe protocol is not wired to them yet); auto-spawning the daemon from clients; a `require_report` policy that forces the tool call; publishing to PyPI, npm or crates.io; everything in F19.
 
 ## 14. v0.5 additions: OTel GenAI and Mem0
 Requested by the maintainer on 2026-12-11 (both features, this round); supersedes F17 and, for Mem0 only, F18. The **flagged** decisions (F26, F29, F32) are the designer's and await the maintainer's approval. Everything in §1–§12 still holds. Notes: `framework-apis/otel-genai.md`, `framework-apis/mem0.md` (✔ = verified there on 2026-12-11; **(u)** as in §8.1). No new op, no protocol version change, no core change, no new workspace dependency, no client-core change.
@@ -771,7 +771,7 @@ Requested by the maintainer on 2026-12-11 (both features, this round); supersede
 | F30 | **Mem0 connector = `withsay.mem0` in the Python client, duck-typed.** It never imports `mem0` (the import writes `~/.mem0` and enables telemetry ✔). It needs no daemon change: a memory "matches an active erratum" when `reasserts(<memory text>, session)` returns one. | The matcher is Rust-only (F5); `reasserts` already exposes it. |
 | F31 | **Strike = `update(text, metadata)`, never `delete`.** The text takes the `contract.md` §9.1 marker form, on every line, so the struck memory does not re-assert itself. Undo restores the text byte-identical from metadata and sets the flag false (Mem0 metadata keys cannot be removed ✔). UNVERIFIABLE claims have no erratum, so they are never struck. | Report §Mem0; `delete` hides the memory and loses the audit trail. |
 | F32 | **A Mem0 strike is not a ledger receipt this round.** The trail is Mem0's own `history()` (an `UPDATE` row with old and new text ✔) plus `withsay_erratum` / `withsay_receipt` in metadata. `policy.strike` is not consulted; `apply=True` is the caller's consent. **Flagged.** | Recording needs a new op with external locations; that is a daemon change for a later round. |
-| F33 | **No TypeScript Mem0 connector, no async classes.** | Not trivial: the TS shapes are unverified (u). |
+| F33 | **No TypeScript Mem0 connector, no async classes.** (The TypeScript half is superseded by F36, §15, v0.6.) | Not trivial: the TS shapes are unverified (u). |
 
 ### 14.2 OTel ingest (agent OI; wiring by OE)
 Request: §5.4 unchanged, except that `trace` may be:
@@ -989,4 +989,217 @@ Fakes (`clients/python/tests/mem0/conftest.py`; no network, no key, no `mem0` im
 6. Each agent's report lists every (u) it resolved or could not, and the notes files are updated accordingly.
 
 ### 14.9 Still out of scope
-OTLP protobuf and gRPC, gzip, auth headers, retries, batching; honouring `OTEL_*` variables; a config key for emission; emission from one-shot hooks and `withsay check`; ingest of OTel logs or metrics, of calls embedded in `gen_ai.*.messages`, and of the OpenInference / OpenLLMetry dialects (detected only, to lower coverage); a `withsay` CLI command for OTLP files; an `otel` harness value; ledger-recorded Mem0 strikes and a `policy.strike` check for them (F32); a guard on direct `memory.update`; a search-time filter wrapper; `AsyncMemory` / `AsyncMemoryClient`; a TypeScript Mem0 connector (F33); Graphiti, pgvector, LangGraph Store and Deep Agents backend strikes (F18 stands for these). (Amended at merge: `examples/otel-python` and `examples/mem0-python` exist and run in CI; the clients' `WitnessResult` carries `otel` (Python `otel`, TypeScript `otel`, `null` for native traces, omitted from Python `to_dict` then), and the test `Daemon` takes extra `serve` flags (Python `serve_args`, TypeScript `serveArgs`).)
+OTLP protobuf and gRPC, gzip, auth headers, retries, batching; honouring `OTEL_*` variables; a config key for emission; emission from one-shot hooks and `withsay check`; ingest of OTel logs or metrics, of calls embedded in `gen_ai.*.messages`, and of the OpenInference / OpenLLMetry dialects (detected only, to lower coverage); a `withsay` CLI command for OTLP files; an `otel` harness value; ledger-recorded Mem0 strikes and a `policy.strike` check for them (F32); a guard on direct `memory.update`; a search-time filter wrapper; `AsyncMemory` / `AsyncMemoryClient`; a TypeScript Mem0 connector (F33); Graphiti, pgvector, LangGraph Store and Deep Agents backend strikes (F18 stands for these). **v0.6: the TypeScript Mem0 connector and the Graphiti, LangGraph Store and pgvector connectors are now in scope, §15; what remains out is listed in §15.10.** (Amended at merge: `examples/otel-python` and `examples/mem0-python` exist and run in CI; the clients' `WitnessResult` carries `otel` (Python `otel`, TypeScript `otel`, `null` for native traces, omitted from Python `to_dict` then), and the test `Daemon` takes extra `serve` flags (Python `serve_args`, TypeScript `serveArgs`).)
+
+## 15. v0.6 additions: more memory connectors
+Requested by the maintainer on 2026-12-11: a TypeScript Mem0 connector, and Graphiti, LangGraph Store and pgvector connectors. Supersedes F33, and F18 for these three stores (Deep Agents backend strikes stay out). The **flagged** decisions (F37, F39, F40) are the designer's and await the maintainer's approval. Everything in §1–§14 still holds. Notes: `framework-apis/mem0-js.md`, `graphiti.md`, `langgraph-store.md`, `pgvector.md` (✔ = verified there on 2026-12-11, **read in package source, nothing installed, imported or run**; **(u)** as in §8.1). No new op, no protocol version change, no daemon or core change, no new dependency in either client, no new extra.
+
+### 15.1 Decisions
+
+| # | Decision | Why |
+| --- | --- | --- |
+| F34 | **Four connectors, one contract: §14.5's.** A stored text "matches an active erratum" when `reasserts(<text>, session)` returns one. Strike = rewrite the text in place to the `contract.md` §9.1 marker form and set four flags; never delete; UNVERIFIABLE has no erratum, so it is never struck; undo restores the text byte-identical; the store's write path refuses a re-assertion with `WithsayStruck`; writes fail open unless `strict`, `strike` / `undo` always raise on a daemon failure. Duck-typed: no connector module imports its store's package. F32 holds for all four (not a ledger receipt; `policy.strike` is not consulted; `apply=True` is the caller's consent). | F30–F32. |
+| F35 | **One shared strike core per client, landed by the orchestrator before the agents start (§15.2).** The marker text, the four flag keys, the report types and the refusal are defined once; `withsay.mem0` keeps every public name it has. Undo is uniform: flag false, original cleared, `withsay_erratum` / `withsay_receipt` stay as the trail, **also where the store could remove the keys** (all three new stores can ✔). | Four copies of a text format that the Rust matcher must keep ignoring would drift. The trail is the only record (F32). |
+| F36 | **TypeScript Mem0 connector = a port of §14.5 to `mem0ai` 3.3.1 ✔**, `withsay/mem0`. Async only (the SDK is). The differences from Python are the table in §15.3, nothing else. | F33's blocker is resolved: the shapes are read in the package. |
+| F37 | **Graphiti: facts (`EntityEdge.fact`) only, changed in place, temporal fields untouched.** The brief expected "invalidate + re-add"; the source shows a save is `MERGE … SET e = $edge_data` ✔, so the text can be rewritten on the same edge and undo is exact. `invalid_at` / `expired_at` are left alone: they say when a fact stopped being true, a struck claim never was, and an expired edge would hide the marker from readers that filter on it. **Flagged:** (a) **episodes are not struck**: `EpisodicNode.content` holds the claim verbatim, but an episode has no persisted metadata slot ✔, so there is nowhere to keep the original; (b) entity and community summaries are not struck; (c) a consumer that wants struck facts out of "current" results must filter on the `withsay_struck` attribute itself. | Byte-identical undo needs a place for the original. |
+| F38 | **Graphiti writes go `edge.generate_embedding(graphiti.embedder)` then `edge.save(graphiti.driver)`.** `graphiti.edges.entity.save` drops `reference_time` on Neo4j and FalkorDB ✔; a bare `edge.save` on a listed edge writes a null embedding ✔. Cost: one call to the **caller's** embedder per struck or restored edge; withsay itself calls no model. Async class over `AsyncClient` (Graphiti is async only ✔). | The only route read that loses nothing. |
+| F39 | **LangGraph Store: Python, sync, the caller names the text key.** An item is a free-form dict with no text field and no metadata ✔, so `text_key` is a required argument and the four flags live at the top level of the value. **Flagged:** (a) no TypeScript connector (the JS `BaseStore` is recorded ✔ so it is a port); (b) a re-`put` cannot reproduce the `index` or TTL the item was first stored with (§15.5); (c) only `connector.put` is guarded: a store injected into a graph (`compile(store=…)`) is the raw one, and wrapping it would mean subclassing `BaseStore`, i.e. importing LangGraph; (d) **`withsay_original` holds the unmarked claim inside the value itself**, the dict an application may render to the model whole and the store may index: there is no other place to keep it. Applications must render `text_key`, not the whole value, and stores with an index should list their fields (so the flag keys are not embedded). | The maintainer asked for one connector; Python is where `withsay.mem0` lives. |
+| F40 | **pgvector: a DB-API 2.0 connection plus a caller-given column mapping; not `langchain_postgres`.** LangChain's vector store has no listing API ✔ and its write path is an upsert of freshly embedded texts (the upsert ✔, the re-embedding (u)), so raw SQL is needed either way; LangChain's table is then one mapping. **The vector column is never read or written**: no model call, and the struck row stays retrievable by similarity, now showing the marker. A JSON metadata column is required. Identifiers are allow-listed and always quoted; values are always parameters; the three statements of §15.6 are the only SQL. The connector commits its own writes. **Flagged:** (a) the tests run the SQL on `sqlite3`, which proves shape and binding, not PostgreSQL typing (`framework-apis/pgvector.md`); (b) tables without a JSON column are out of scope (add one: `ALTER TABLE … ADD COLUMN withsay jsonb`). | Smallest sound surface; nothing to import. |
+| F41 | **One offline example per connector**, the `examples/mem0-python` pattern (in-file fake, own daemon in a temp root, lettered self-checking lines). | §10. |
+
+### 15.2 Shared strike core (orchestrator, phase 0)
+Moved out of `withsay/mem0.py` unchanged in behaviour; `mem0.py` imports from it and keeps its `__all__` (`Mem0Change` / `Mem0Report` stay as they are). The new connectors import **only** this module and the client core.
+```python
+# clients/python/src/withsay/_strike.py      imports ._proto and .client only
+META_STRUCK, META_ERRATUM, META_RECEIPT, META_ORIGINAL = "withsay_struck", "withsay_erratum", "withsay_receipt", "withsay_original"
+class WithsayStruck(WithsayError): erratum: Erratum                      # code "struck"; message = erratum.text
+@dataclass(frozen=True)
+class Change: id: str; erratum_id: str; receipt: str; before: str; after: str; applied: bool; skipped: str | None
+@dataclass(frozen=True)
+class Report: changes: tuple[Change, ...]; scanned: int; complete: bool  # complete is False when `limit` cut the scan
+def struck_text(text: str, e: Erratum) -> str                            # §14.5 step 3, byte for byte
+def intact(text: str, meta: Mapping[str, Any]) -> bool                   # flag is True and text starts with "STRUCK <meta erratum>: "
+def struck_meta(meta: Mapping[str, Any], original: str, e: Erratum) -> dict[str, Any]   # {**meta, struck: True, erratum, receipt, original}
+def restored_meta(meta: Mapping[str, Any]) -> dict[str, Any]             # {**meta, struck: False, original: ""}
+def refuse(client: Client, texts: Iterable[str], session: str | None, *, strict: bool) -> None
+    # first text that reasserts -> raise WithsayStruck; a WithsayError -> fail_open(e, strict=strict)
+```
+```ts
+// clients/typescript/src/strike.ts           imports './index.js' only; exported as `withsay/strike`, re-exported by connector modules, not by index.ts
+export const META = { struck: 'withsay_struck', erratum: 'withsay_erratum', receipt: 'withsay_receipt', original: 'withsay_original' } as const;
+export class WithsayStruck extends WithsayError { readonly erratum: Erratum }
+export interface Change { id: string; erratumId: string; receipt: string; before: string; after: string; applied: boolean; skipped: string | null }
+export interface Report { changes: readonly Change[]; scanned: number; complete: boolean }
+export function struckText(text: string, e: Erratum): string;
+export function intact(text: string, meta: Record<string, unknown>): boolean;
+export function struckMeta(meta: Record<string, unknown>, original: string, e: Erratum): Record<string, unknown>;
+export function restoredMeta(meta: Record<string, unknown>): Record<string, unknown>;
+export function refuse(client: Client, texts: Iterable<string>, session: string | null, strict: boolean): Promise<void>;
+```
+- **Line rule (both languages):** lines are split as Python's `str.splitlines()` does: at `\r\n`, `\n`, `\r`, `\v`, `\f`, `\x1c`, `\x1d`, `\x1e`, `\x85`, ` `, ` `; a trailing terminator adds no empty line; the struck lines and the one `ERRATUM` line are joined with `\n`; line breaks in the erratum reason become single spaces. TypeScript has no `splitlines`, so `strike.ts` spells the set out. `spec/conformance/strike/marker.json` (new: `[{text, erratum, struck}]`, synthetic text only) is read by both clients' tests.
+- Rules every connector follows with these: **strike** skips an item when `intact`, else asks `reasserts`, else writes `struck_text` + `struck_meta`; **undo** takes items whose flag is `True` and whose erratum is `erratum_id` (when given) or is **not** in `client.errata(None)` (when not), restores only if `intact` and the stored original is a `str`, else `skipped: "changed"`; a store error on one item is `skipped` = its message (≤ 200 chars) and the run continues; `limit < 1` → `ValueError`; **every item is read before the first write.**
+- **Scan rule (Graphiti, LangGraph Store, pgvector; Mem0 keeps §14.5's):** ask for pages of n = `min(<page size>, limit - seen)` items; stop with `complete = True` on a page shorter than n (an empty one included), and with `complete = False` once `seen == limit`. `scanned` counts every item read, with or without text. So a scope of exactly `limit` items reports `complete = False`: it was not shown to be all.
+- `session` is a required keyword everywhere, `None` = every active erratum of the ledger root (§14.5). The §14.5 flag stands for all four: `undo()` against a daemon for another ledger root restores everything.
+
+### 15.3 Mem0, TypeScript (agent MJ)
+`clients/typescript/src/mem0.ts`; imports `./index.js` and `./strike.js` only; `memory` is `any`. Works with `Memory` (`mem0ai/oss`) and `MemoryClient` (`mem0ai`) 3.3.1 ✔.
+```ts
+export const TESTED_WITH = 'mem0ai 3.3.1';
+export { META, WithsayStruck, type Change, type Report } from './strike.js';
+export interface Mem0Options { filters: Record<string, unknown>; session: string | null; client?: Client; platform?: boolean; limit?: number /* 10000 */; strict?: boolean }
+export class Mem0Connector {
+  constructor(memory: any, opts: Mem0Options);
+  strike(opts?: { apply?: boolean }): Promise<Report>;
+  undo(erratumId?: string): Promise<Report>;
+  add(messages: unknown, options?: Record<string, unknown>): Promise<unknown>;
+}
+```
+Semantics are §14.5 line for line. What differs from Python, all ✔:
+
+| | Python (`mem0ai` 2.2.1) | TypeScript (`mem0ai` 3.3.1) |
+| --- | --- | --- |
+| Platform detection | `type(memory).__module__` | `typeof memory.batchUpdate === 'function'` (`MemoryClient` has it, OSS `Memory` does not) |
+| OSS scan | `get_all(filters=…, top_k=limit)` | `getAll({ filters, topK: limit })` → `.results`. `filters` is passed unchanged and must use **snake-case** identity keys (`{ user_id: 'u1' }`): that is what `getAll` reads, although `add` takes camel-case `userId` |
+| Platform scan | `get_all(filters=…, page=n, page_size=100)` | `getAll({ filters, page: n, pageSize: 100 })` → `{ count, next, previous, results }` |
+| Item | `metadata` absent when empty | OSS: `metadata` always an object. Platform: `any \| null`. Response keys are camel-cased by the SDK **except inside `metadata`**, so the flags come back verbatim |
+| Write | `update(id, text=…, metadata=…)` | `update(id, { text, metadata })` on both classes (never the bare-string form). The full merged metadata is sent, as in Python: OSS merges flat into the payload, the platform may replace (u) |
+| `add` texts | `str`, `dict`, `list` | a string; each string `content` of an array, skipping `role === 'system'`; a single `{ role, content }` object is treated as a one-element array. Then `memory.add(messages, options)` untouched |
+| Errors | `Exception` → `skipped` | any thrown value → `skipped` = its `message` (≤ 200 chars) |
+| Report | `Mem0Report` / `Mem0Change` (`memory_id`, `erratum_id`) | §15.2's `Report` / `Change` (`id`, `erratumId`) |
+
+Limits: §14.5's seven, unchanged, in the module comment and the example README.
+
+### 15.4 Graphiti (agent GR)
+`clients/python/src/withsay/graphiti.py`; imports `._strike` and the client core only; `graphiti` is typed `Any`. Works with `graphiti_core.Graphiti` 0.32.1 ✔ (Neo4j and FalkorDB save paths read; others (u)).
+```python
+TESTED_WITH = "graphiti-core 0.32.1"
+class GraphitiConnector:
+    def __init__(self, graphiti: Any, *, group_ids: list[str], session: str | None, client: AsyncClient | None = None,
+                 limit: int = 10_000, strict: bool = False): ...
+    async def strike(self, *, apply: bool = False) -> Report: ...
+    async def undo(self, erratum_id: str | None = None) -> Report: ...
+    async def add_episode(self, *args: Any, **kwargs: Any) -> Any: ...
+    async def add_episode_bulk(self, bulk_episodes: Any, **kwargs: Any) -> Any: ...
+    async def add_triplet(self, source_node: Any, edge: Any, target_node: Any, **kwargs: Any) -> Any: ...
+```
+- `group_ids` is required and non-empty (`ValueError`): Graphiti's own partition key, and what bounds a strike.
+
+| Step | Call ✔ | Notes |
+| --- | --- | --- |
+| Scan | `await graphiti.edges.entity.get_by_group_ids(group_ids, limit=n, uuid_cursor=c)`, n = `min(100, limit - seen)`, c = the last edge's `uuid` (first page: `None`) | pages come in `uuid` descending order; stop on a page shorter than n (`complete`) or at `limit` (not complete). Edges arrive without `fact_embedding` |
+| Item | `Change.id` = `edge.uuid`, text = `edge.fact` (skipped unless a non-empty `str`), meta = `edge.attributes or {}` | attributes are stored as flat edge properties: the four flags are a `bool` and three `str` |
+| Write | `edge.fact = <text>`; `edge.attributes = <meta>`; `await edge.generate_embedding(graphiti.embedder)`; `await edge.save(graphiti.driver)` (F38) | nothing else on the edge is assigned: `name`, `episodes`, `valid_at`, `invalid_at`, `expired_at`, `reference_time` and the endpoints are written back as read |
+| `add_episode` | text = `kwargs["episode_body"]`, else `args[1]` | then `graphiti.add_episode(*args, **kwargs)` untouched |
+| `add_episode_bulk` | texts = each item's `.content` | then `graphiti.add_episode_bulk(bulk_episodes, **kwargs)` |
+| `add_triplet` | text = `edge.fact` | then `graphiti.add_triplet(source_node, edge, target_node, **kwargs)` |
+
+Non-`str` texts are not checked. The refusal is §15.2's `refuse`, written with `await` (`AsyncClient.reasserts`, then `fail_open`).
+
+What undo restores: `fact` byte-identical; flags per F35; every other property as it was. The embedding is **recomputed** from the restored text, not put back (equal only if the caller's embedder is deterministic).
+
+Limits (module docstring and README): (1) F37: episodes and summaries keep the claim; `retrieve_episodes` and episode search still return it; (2) `add_episode` lets an LLM rewrite the text into facts, so a stored fact is often a paraphrase that `reasserts` does not match: the strike catches facts that kept the claim's wording, such as those given to `add_triplet` (whether it stores `edge.fact` unchanged: (u)); (3) one embedder call per written edge (F38); (4) a later `add_episode` may resolve against a struck edge and rewrite it or drop its attributes (u): re-run `strike`; an edge whose flags were dropped is no longer seen by `undo`; (5) `graphiti.edges.entity.save` and `graphiti.add_*` called directly are not guarded; (6) temporal fields are untouched (F37); (7) §14.5 limits 3, 5, 6, 7 apply as written.
+
+### 15.5 LangGraph Store (agent LS)
+`clients/python/src/withsay/langgraph_store.py`; imports `._strike` and the client core only; `store` is typed `Any`. Works with any `langgraph.store.base.BaseStore` (`langgraph-checkpoint` 4.3.2 ✔) through its sync methods.
+```python
+TESTED_WITH = "langgraph-checkpoint 4.3.2"
+class LangGraphStoreConnector:
+    def __init__(self, store: Any, *, namespace: tuple[str, ...], text_key: str, session: str | None, client: Client | None = None,
+                 index: Any = None, limit: int = 10_000, strict: bool = False): ...
+    def strike(self, *, apply: bool = False) -> Report: ...
+    def undo(self, erratum_id: str | None = None) -> Report: ...
+    def put(self, namespace: tuple[str, ...], key: str, value: Any, *args: Any, **kwargs: Any) -> None: ...
+```
+- `namespace` is a required, non-empty prefix (`ValueError`): it bounds what a strike can touch.
+- `text_key` names where the memory text is in an item's value: a top-level key (`"text"`), or a dotted path through nested dicts (`"content.content"`). No list indexing, no wildcard; a key that itself contains `.` cannot be addressed.
+- `index` is passed as the fourth argument of every `put` the connector makes (`None` = the store's configured fields ✔, `False` = not indexed, or a list of fields).
+
+| Step | Call ✔ | Notes |
+| --- | --- | --- |
+| Scan | `store.search(namespace, limit=n, offset=o)`, n = `min(100, limit - seen)`; no `query`, no `filter`; the prefix positionally (it is positional-only) | never a bare `search` (default 10 ✔). **All pages are read before the first `put`**: a store may order by update time (u), and then a write shifts the pages |
+| Item | `Change.id` = `".".join(item.namespace) + "/" + item.key`; text = the `str` at `text_key` in `item.value` (items without one are skipped); meta = the four flag keys read from the **top level** of `item.value` | an item has nothing but `value` ✔ |
+| Write | `store.put(item.namespace, item.key, <value>, index)` where `<value>` = a deep copy of `item.value` with the text replaced and the four flags set at the top level | `ttl` is **never passed** (its default is a sentinel that cannot be named without importing LangGraph ✔) |
+| `put` | text = the `str` at `text_key` in `value` | then `store.put(namespace, key, value, *args, **kwargs)` untouched; the connector's `namespace` and `index` do not apply |
+
+What undo restores: the text byte-identical; flags per F35 (they stay in the value as the trail); every other key of the value as it was. The store sets `updated_at`; Python's `InMemoryStore` also resets `created_at` on any `put` ✔.
+
+Limits: (0) F39 (d): while an item is struck its value carries the original claim under `withsay_original`; and on a store with an index, each connector `put` re-embeds the item through the **store's own** embedder (the parallel of F38; withsay calls no model); (1) F39 (c): only `connector.put` is guarded; `aput`, `batch` and the store handed to a graph are not; (2) F39 (b): an item first stored with its own `index` argument is re-indexed with the connector's `index`, and on a store with TTL the re-`put` may restart the clock (u); (3) sync only: `asearch` / `aput` are not used, and calling this from inside a running event loop on an async-only store is (u); (4) the flags are ordinary value keys: they show up in `filter` matches and to anything that reads the value; (5) one `text_key` per connector; make one connector per value shape; (6) §14.5 limits 3, 5, 6, 7 apply as written.
+
+### 15.6 pgvector (agent PG)
+`clients/python/src/withsay/pgvector.py`; imports `._strike`, the client core and the standard library only; `conn` is typed `Any`. Works with a PEP 249 connection whose placeholder is `%s` and whose rows are sequences: psycopg 3 and psycopg2 by their docs' examples ✔, not run (u).
+```python
+TESTED_WITH = "DB-API 2.0, %s placeholders (psycopg 3, psycopg2); not run against PostgreSQL"
+class PgvectorConnector:
+    def __init__(self, conn: Any, *, table: str, id_column: str, text_column: str, metadata_column: str,
+                 where: dict[str, Any] | None, session: str | None, client: Client | None = None, schema: str | None = None,
+                 to_json: Callable[[dict[str, Any]], Any] = json.dumps, limit: int = 10_000, strict: bool = False): ...
+    def strike(self, *, apply: bool = False) -> Report: ...
+    def undo(self, erratum_id: str | None = None) -> Report: ...
+    def check(self, text: str) -> None: ...
+    def insert(self, values: dict[str, Any]) -> None: ...
+```
+- **Identifiers** (`table`, `schema`, the three columns, every key of `where` and of `insert`'s `values`): must match `[A-Za-z_][A-Za-z0-9_]{0,62}`, else `ValueError` before any SQL is sent; then always written `"name"`. Names are therefore case-sensitive, exactly as stored.
+- **`where`** is a required keyword: `None` = the whole table, the caller's explicit choice; else equality on those columns, `AND`-ed, values as parameters (a `None` value → `ValueError`). There is no way to pass an SQL fragment.
+- **`to_json`** turns the metadata dict into the parameter for the metadata column; pass `psycopg.types.json.Jsonb` or `psycopg2.extras.Json` if the driver refuses a string (u).
+- **Mapping for LangChain's table ✔:** `table="langchain_pg_embedding", id_column="id", text_column="document", metadata_column="cmetadata", where={"collection_id": <uuid>}`.
+
+The only SQL, built from quoted identifiers and `%s`; T = `"schema"."table"` or `"table"`:
+
+| | Statement | Parameters |
+| --- | --- | --- |
+| Scan | `SELECT "id", "text", "meta" FROM T` + `W` + ` ORDER BY "id" LIMIT %s`, where the conditions are one `"k" = %s` per `where` key in the dict's order, then `"id" > %s` on every page after the first, and `W` is empty with no condition, else ` WHERE ` + the conditions joined by ` AND ` | `where` values, then the last id of the previous page, then n = `min(500, limit - seen)` |
+| Write | `UPDATE T SET "text" = %s, "meta" = %s WHERE "id" = %s AND "text" = %s` + one ` AND "k" = %s` per `where` key | new text, `to_json(meta)`, id, **the text that was read**, `where` values |
+| Insert | `INSERT INTO T ("c1", "c2", …) VALUES (%s, %s, …)` | `values`, in the dict's order |
+
+- **Scan:** keyset pages by id; `cursor.fetchall()`; then `conn.commit()` to end the read transaction. Row: `Change.id` = `str(id)` (the raw id is what goes back as a parameter); text skipped unless a non-empty `str`; metadata `None` → `{}`, a `dict` as is, a `str` → `json.loads`; anything that is not an object afterwards → the row can only be reported, `skipped: "metadata"`.
+- **Write:** compare-and-set on the old text. `cursor.rowcount == 1` → `conn.commit()`, applied. `0` → `skipped: "changed"` (edited, deleted or moved out of scope since the scan). An exception → `conn.rollback()`, `skipped` = its message. One commit per row, because a failed statement poisons a PostgreSQL transaction (u).
+- **The connector owns the connection's transaction state.** Give it a dedicated connection with nothing uncommitted on it. Stated first in the docstring.
+- **`check(text)`** = `refuse(client, [text], session, strict=…)`: for write paths the connector does not own (an ORM, `PGVector.add_texts`). **`insert(values)`** = `check(values[text_column])` when that is a `str`, then the insert statement and `conn.commit()`. The vector value is whatever the caller's driver adapts; the connector does not look at it.
+
+What undo restores: the text column byte-identical; flags per F35 in the metadata column; no other column is written, ever. The stored vector still encodes the original text throughout.
+
+Limits: (1) F40 (a); (2) the vector column is untouched, so similarity search still finds a struck row (the marker is what the model then reads), and a row is **not** re-embedded on undo either; (3) the metadata column is written whole: a concurrent change to other metadata keys between scan and write is overwritten (the compare-and-set covers the text only); (4) rows inserted by any path other than `insert`, or without `check`, are not guarded; (5) `asyncpg` and other non-`%s` drivers, dict row factories, composite keys and non-orderable id types are not supported; (6) §14.5 limits 3, 5, 6, 7 apply as written.
+
+### 15.7 Work packages
+**Phase 0 (orchestrator, before the agents start):** land §15.2 (`_strike.py`, `strike.ts`, `spec/conformance/strike/marker.json`, `mem0.py` importing from `_strike` with its public names and tests unchanged) and the `"./mem0"` and `"./strike"` entries in `clients/typescript/package.json` `exports` (`dist/mem0.js`, `dist/strike.js` and their `.d.ts`; tests import through the package, so without `./strike` test 42 cannot reach `struckText`), with test 42 in `clients/python/tests/test_strike.py` and `clients/typescript/test/strike.test.ts`. Then MJ, GR, LS and PG run in parallel; no file is shared.
+
+| Package | Agent | Owns (may create/edit) |
+| --- | --- | --- |
+| `mem0-ts` | MJ | `clients/typescript/src/mem0.ts`, `clients/typescript/test/mem0/**`, `examples/mem0-typescript/**`, `docs/design/framework-apis/mem0-js.md` (resolving (u) items) |
+| `graphiti` | GR | `clients/python/src/withsay/graphiti.py`, `clients/python/tests/graphiti/**`, `examples/graphiti-python/**`, `docs/design/framework-apis/graphiti.md` |
+| `langgraph-store` | LS | `clients/python/src/withsay/langgraph_store.py`, `clients/python/tests/langgraph_store/**`, `examples/langgraph-store-python/**`, `docs/design/framework-apis/langgraph-store.md` |
+| `pgvector` | PG | `clients/python/src/withsay/pgvector.py`, `clients/python/tests/pgvector/**`, `examples/pgvector-python/**`, `docs/design/framework-apis/pgvector.md` |
+| — | orchestrator | phase 0 files and test 42 (`clients/python/tests/test_strike.py`, `clients/typescript/test/strike.test.ts`, `spec/conformance/strike/**`); `clients/python/src/withsay/__init__.py` (unchanged unless the maintainer wants `WithsayStruck` exported from the top level; each connector module re-exports it), `_strike.py`, `mem0.py`; `clients/typescript/src/index.ts`, `strike.ts`; `clients/python/pyproject.toml` (**no new extra**, as for Mem0: none of the modules imports a package) and `clients/typescript/package.json` (the two exports; **no new peer dependency**); `.github/workflows/ci.yml` (four new entries in the `examples` matrix; the new tests run inside the existing client jobs, on every Python and Node version, since they need no package); `examples/README.md`; `README.md` and `website/**` copy (the limits of F37, F39, F40); `docs/design/frameworks.md`; version `0.6.0` at release, not before |
+
+Not touched by anyone: every Rust crate, `spec/schemas/**`, the client cores (`_proto.py`, `client.py`, `proto.ts`), the existing adapters and their tests. An agent that needs a change in `_strike.py` / `strike.ts` reports it; it does not edit them.
+
+Safety (adds to §2.4 and §14.6): 8. No test, example or connector imports `mem0ai`, `graphiti_core`, `langgraph`, `psycopg`, `psycopg2`, `pgvector` or `langchain_postgres`; tests assert it (`sys.modules` in Python; in TypeScript a source check that `mem0.ts` has no import outside `./index.js` and `./strike.js`). 9. An agent resolving a (u) may install a package **only under `target/`**, with `HOME` and the package's own directory (`MEM0_DIR`) at a tempdir and telemetry off (`MEM0_TELEMETRY=false`, `GRAPHITI_TELEMETRY_ENABLED=false`) before the import, and deletes it afterwards; no model, hosted API, graph database or PostgreSQL server is ever contacted. 10. Fakes and fixtures hold synthetic text and ids only.
+
+### 15.8 Required tests
+Numbering continues §14.7. Every connector test uses `withsay.testing.Daemon` (fail, not skip, without `WITHSAY_BIN`) with an erratum planted by `witness` as in scenario 19, and the fakes below. The fakes must be as strict as the real classes ✔, or the tests prove nothing.
+
+| # | Test | Owner |
+| --- | --- | --- |
+| 42 | **Shared core.** Every existing Mem0 test passes unchanged; `withsay.mem0.WithsayStruck is withsay._strike.WithsayStruck`; for every case of `spec/conformance/strike/marker.json` (multi-line text, `\r\n`, a trailing newline, ` `, a multi-line reason) Python `struck_text` and TypeScript `struckText` both equal the file's `struck`, and `reasserts(struck)` is `None` on a real daemon; `intact`, `struck_meta`, `restored_meta` per §15.2; `refuse` raises `WithsayStruck`, fails open with one warning, re-raises under `strict`. | orchestrator |
+| 43 | **Mem0 TS.** Test 41, case for case, against `FakeMemory` and `FakePlatform` (TS): dry run; exact text and metadata; second `strike` makes zero `update` calls; multi-line; `undo(id)` byte-identical with other metadata intact; `undo()` waits for withdrawal; `skipped: "changed"`; UNVERIFIABLE never struck; session A vs B; `add` refuses a string, an array and a single message object and never calls the fake's `add`, lets the struck copy and unrelated text through with `options` unchanged, skips `system`; daemon down (`add` proceeds with one warning, `strict` rejects, `strike` rejects); platform pages, replaced metadata keeps a pre-existing key, the immutable memory is `skipped`; default detection picks the platform by `batchUpdate`; `mem0.ts` imports nothing outside the client; `tsc` strict passes. | MJ |
+| 44 | **Graphiti.** The test-41 list (dry run; exact `fact` and attributes; idempotent; multi-line; `undo(id)`; `undo()` after withdrawal; `"changed"`; UNVERIFIABLE; sessions; daemon down) plus: 250 edges over three pages with the match on the last page is struck; `limit` cuts the scan with `complete` false; after a strike and after an undo the stored edge has a **non-null embedding** and **the same `reference_time`, `valid_at`, `invalid_at`, `expired_at`, `name` and `episodes`** as before; exactly one embedder call per written edge and none in a dry run; edges of another `group_id` are untouched; `add_episode` (body positional and as keyword), `add_episode_bulk` and `add_triplet` each refuse with `WithsayStruck` and never reach the fake, and pass everything else through with arguments unchanged; an edge whose `save` raises is `skipped` and the rest are struck; empty `group_ids` → `ValueError`; `import withsay.graphiti` leaves no `graphiti_core` in `sys.modules`; `mypy --strict` and `ruff` pass. | GR |
+| 45 | **LangGraph Store.** The test-41 list plus: 25 items with the match at position 23 is struck (default page 10 would miss it); a store that orders by update time loses no item (all pages read first); top-level and dotted `text_key`; items without the key or with a non-`str` there are skipped; the written value equals the old one except the text and the four top-level flags, and after undo except the flags; `index` is forwarded on every connector `put` and `ttl` is never passed; items under another namespace are untouched; `put` refuses a value whose text re-asserts and never reaches the fake, passes others with `*args` / `**kwargs` unchanged; empty `namespace` → `ValueError`; a `put` that raises is `skipped`; no `langgraph` in `sys.modules`; `mypy --strict` and `ruff` pass. | LS |
+| 46 | **pgvector.** The test-41 list plus: 1200 rows over three pages; `where` restricts scan and write (a matching row outside the scope is untouched); `schema` given and not; metadata arriving as `dict`, as JSON `str` and as `NULL`; a non-object metadata → `skipped: "metadata"`; a row edited between scan and write → `"changed"`, and the edit survives; a failing `UPDATE` → `skipped`, `rollback` called, the rows before and after it are struck and committed; **the vector column's bytes are identical** before the strike, after it and after undo; every statement the fake saw matches one of the three shapes of §15.6 and carries no literal; hostile identifiers (`x"; DROP TABLE t; --`, a name with a space, 64 characters, empty) for the table, a column, a `where` key and an `insert` key raise `ValueError` with **zero statements sent**; a claim text holding `'; DROP TABLE t; --` round-trips as data; `insert` refuses a re-assertion with zero statements sent, inserts and commits otherwise; `check` raises, passes, fails open, is strict; `to_json` is used for the metadata parameter; no `psycopg*`, `pgvector` or `langchain_postgres` in `sys.modules`; `mypy --strict` and `ruff` pass. | PG |
+| 47 | **Examples.** `examples/mem0-typescript` (`npm ci && npm start`), `examples/graphiti-python`, `examples/langgraph-store-python`, `examples/pgvector-python` (`uv run --locked main.py`) each exit 0 offline with `WITHSAY_BIN` set, print the lettered lines A–G of `examples/mem0-python` adapted to the store (A erratum planted; B dry run; C applied, marker printed; D UNVERIFIABLE never struck; E write-back refused; F VERIFIED re-run withdraws; G undo byte-identical), and exit 1 when a check fails. Each has a README in the `mem0-python` form (snippet, run, expected output, step table, notes with the connector's limits) and its lock file. | each agent |
+
+Fakes (in each package's test directory; the examples carry their own smaller in-file copy):
+- **TS `FakeMemory` / `FakePlatform`** (`clients/typescript/test/mem0/fakes.ts`): §14.7's two fakes in the JS shapes of §15.3. `FakeMemory.getAll(config)` throws on a top-level `userId` / `agentId` / `runId` and without a snake-case identity key in `filters`, returns at most `topK` (default 20; 45 memories with the match at position 40 must still be struck), always includes `metadata`; `update(id, config)` accepts a string or an options object, **merges** metadata, throws on an unknown id or nothing to update, appends an `UPDATE` history row; `add(messages, config)` needs a camel-case identity; `delete` / `deleteAll` throw. `FakePlatform` has a `batchUpdate` that throws if called; `getAll(options)` rejects top-level entity params and pages by `page` / `pageSize` with `{ count, next, previous, results }`; `update(id, { text, metadata })` **replaces** metadata; `metadata` is `null` when empty; one immutable memory throws; `delete` throws.
+- **`FakeGraphiti`** (`tests/graphiti/conftest.py`): `.driver`, `.embedder` (counts `create(input_data=[…])`), `.edges.entity.get_by_group_ids(group_ids, limit=None, uuid_cursor=None)` returning **copies without `fact_embedding`** in `uuid` descending order with the `uuid < cursor` rule; `FakeEdge` with every `EntityEdge` field of the notes, `async generate_embedding(embedder)` and `async save(driver)` that **replaces the stored property map** with the edge's fields plus its flattened attributes (so a `None` embedding or a dropped attribute is stored as such) and rejects a non-scalar attribute value; `add_episode`, `add_episode_bulk`, `add_triplet` with the real signatures, recording calls; `.edges.entity.save`, every `delete*` and `remove_episode` raise `AssertionError`.
+- **`FakeStore`** (`tests/langgraph_store/conftest.py`): `search(namespace_prefix, /, *, query=None, filter=None, limit=10, offset=0, refresh_ttl=None)` returning copies ordered by `updated_at` descending; `put(namespace, key, value, index=None, *, ttl=<sentinel>)` validating the namespace as LangGraph does (not empty, no `.` in a label, root not `langgraph`), replacing the value whole, recording `index` and whether `ttl` was passed, treating `value=None` as an `AssertionError`; `get`; `delete`, `aput`, `batch` raise `AssertionError`.
+- **`FakePg`** (`tests/pgvector/conftest.py`): a PEP 249 connection over the standard library's `sqlite3` in memory. `cursor().execute(sql, params)` first asserts that the statement matches one of the three shapes, has no quote character other than `"` and no literal, and has as many `%s` as parameters; then runs it with `%s` → `?`. It counts commits and rollbacks, discards uncommitted work on `rollback`, can make the `UPDATE` of one id raise, refuses every statement after an error until `rollback` (as PostgreSQL does), and can return the metadata column as a `dict` (as a `jsonb` reader would) or as a `str`. The table has a BLOB `embedding` column the connector must never name.
+
+### 15.9 Acceptance
+1. Every existing Rust, Python and TypeScript test, all conformance scenarios and all existing examples pass unchanged; no Rust file, schema, client core or `[workspace.dependencies]` entry changes; `clients/python/pyproject.toml` gains no extra and `clients/typescript/package.json` no dependency.
+2. Tests 42–47 pass with the temp env of §1.2 / §2.4; none uses the network beyond `127.0.0.1`, a database server, a model, an API key or the real HOME.
+3. No connector code path calls a delete of any kind (`delete`, `deleteAll`, `remove_episode`, `DELETE`); UNVERIFIABLE is never struck; strike → undo is byte-identical for the text in all four (tests 43–46).
+4. No connector module imports its store's package (the `sys.modules` / source checks of tests 43–46).
+5. pgvector: no accepted input can put anything but an allow-listed, quoted identifier or a `%s` into a statement (test 46).
+6. Each agent's report lists every (u) it resolved or could not, with the notes file updated; and says plainly which behaviours were shown only against a fake.
+
+### 15.10 Still out of scope
+Ledger-recorded strikes and a `policy.strike` check for any connector (F32); a guard on direct store writes (`memory.update`, `edge.save`, `store.put` / `aput` / `batch`, raw SQL); a search-time filter wrapper; Mem0 async classes in Python; Graphiti episode, entity-summary and community-summary strikes (F37), setting `invalid_at` / `expired_at` on a strike, drivers other than those read; a TypeScript LangGraph Store connector, the async `BaseStore` methods, a `BaseStore` wrapper for `compile(store=…)`, per-item `index` / TTL preservation (F39); pgvector over `asyncpg` or a SQLAlchemy session, tables without a JSON metadata column, re-embedding, a test run against a real PostgreSQL (F40); Deep Agents backend strikes (F18 stands for these); matching paraphrases (the matcher is `reasserts`, F30).
