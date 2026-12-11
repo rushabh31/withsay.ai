@@ -9,6 +9,7 @@ fn user_config(e: &Env, text: &str) {
     std::fs::write(dir.join("config.toml"), text).unwrap();
 }
 
+#[cfg(unix)]
 fn suite(e: &Env, failing: bool) {
     let case = if failing {
         "<testcase name=\\\"b\\\"><failure/></testcase>"
@@ -18,6 +19,7 @@ fn suite(e: &Env, failing: bool) {
     suite_xml(e, case);
 }
 
+#[cfg(unix)]
 /// A test command that writes a JUnit report with testcase `a` passing plus `case`.
 fn suite_xml(e: &Env, case: &str) {
     user_config(
@@ -28,6 +30,7 @@ fn suite_xml(e: &Env, case: &str) {
     );
 }
 
+#[cfg(unix)] // the test re-run probe runs `/bin/sh`; Windows is build-and-test only (TSD decision 6)
 #[cfg(unix)] // the test re-run probe runs `/bin/sh`; Windows is build-and-test only (TSD decision 6)
 #[test]
 fn row13_slow_stop_exits_2_only_on_contradiction() {
@@ -60,6 +63,7 @@ fn row13_slow_stop_exits_2_only_on_contradiction() {
     assert_eq!((out.status.code(), stdout(&out).as_str()), (Some(0), ""));
 }
 
+#[cfg(unix)] // the test re-run probe runs `/bin/sh`; Windows is build-and-test only (TSD decision 6)
 #[test]
 fn slow_contradiction_exits_2_only_for_claude_code_main_stop() {
     let e = Env::new();
@@ -212,6 +216,7 @@ fn row20_init_codex_prints_trust_instruction() {
     assert!(!repo.join(".claude/settings.json").exists());
 }
 
+#[cfg(unix)] // the test re-run probe runs `/bin/sh`; Windows is build-and-test only (TSD decision 6)
 #[cfg(unix)] // the test re-run probe runs `/bin/sh`; Windows is build-and-test only (TSD decision 6)
 #[test]
 fn row11_skipped_tests_contradict_all_tests_pass() {
