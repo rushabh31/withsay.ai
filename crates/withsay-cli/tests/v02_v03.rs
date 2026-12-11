@@ -28,6 +28,7 @@ fn suite_xml(e: &Env, case: &str) {
     );
 }
 
+#[cfg(unix)] // the test re-run probe runs `/bin/sh`; Windows is build-and-test only (TSD decision 6)
 #[test]
 fn row13_slow_stop_exits_2_only_on_contradiction() {
     let e = Env::new();
@@ -211,6 +212,7 @@ fn row20_init_codex_prints_trust_instruction() {
     assert!(!repo.join(".claude/settings.json").exists());
 }
 
+#[cfg(unix)] // the test re-run probe runs `/bin/sh`; Windows is build-and-test only (TSD decision 6)
 #[test]
 fn row11_skipped_tests_contradict_all_tests_pass() {
     let e = Env::new();

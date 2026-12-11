@@ -22,6 +22,7 @@ const AUTH: Duration = Duration::from_secs(3);
 /// TCP peers not yet authenticated; bounded so they cannot exhaust file descriptors.
 const MAX_PENDING: usize = 2 * MAX_CONNS;
 /// sockaddr_un holds ~104 bytes on macOS; leave room for the terminator.
+#[cfg(unix)]
 const MAX_SOCKET_PATH: usize = 100;
 
 fn fatal(msg: impl Into<String>) -> Fail {

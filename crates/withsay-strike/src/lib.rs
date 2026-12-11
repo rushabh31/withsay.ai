@@ -5,7 +5,7 @@ use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use withsay_core::git::{self, GitCmd};
@@ -331,8 +331,8 @@ fn apply_edit(
     let path = repo_root.join(&e.path);
     let path_str = path.to_string_lossy().to_string();
     let file = File::open(&path).map_err(|_| StrikeError::Changed(path.clone()))?;
-    file.lock().map_err(io)?; // advisory; released when `file` drops after the rename
-    let bytes = fs::read(&path).map_err(io)?;
+    file.lock().map_err(io)?; // released when `file` drops after the rename
+    let bytes = read_locked(&file).map_err(io)?;
     // A later edit in the same file checks against the previous step's result (§9.1).
     let expected = read_journal(&journal_path(journal_dir, erratum_id))?
         .iter()
@@ -354,6 +354,7 @@ fn apply_edit(
         json!({ "path": path_str, "byte_range": e.byte_range, "before": B64.encode(&e.before),
                 "after": B64.encode(&e.after), "pre_sha256": pre, "post_sha256": post }),
     )?;
+    let _held = held_across_replace(file);
     write_atomic(&path, &new)?;
     Ok(Location {
         path: e.path.to_string_lossy().to_string(),
@@ -485,7 +486,7 @@ fn undo_file_step(path: &Path, step: &Value) -> Result<bool, String> {
     let (before, after) = (decode("before")?, decode("after")?);
     let file = File::open(path).map_err(|e| format!("cannot open: {e}"))?;
     file.lock().map_err(|e| e.to_string())?;
-    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    let bytes = read_locked(&file).map_err(|e| e.to_string())?;
     let hash = sha256_hex(&bytes);
     if Some(hash.as_str()) == step["pre_sha256"].as_str() {
         return Ok(false);
@@ -499,8 +500,22 @@ fn undo_file_step(path: &Path, step: &Value) -> Result<bool, String> {
         return Err("file changed since the strike and the struck text is no longer intact".into());
     };
     let new = [&bytes[..at], &before[..], &bytes[at + after.len()..]].concat();
+    let _held = held_across_replace(file);
     write_atomic(path, &new).map_err(|e| e.to_string())?;
     Ok(true)
+}
+
+/// Read through the locking handle: on Windows the lock is mandatory, so a second handle cannot read.
+fn read_locked(mut file: &File) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Unix keeps the advisory lock until the rename has replaced the file. Windows cannot replace a file
+/// that is still open and locked, so there the lock ends just before the replace.
+fn held_across_replace(file: File) -> Option<File> {
+    cfg!(unix).then_some(file)
 }
 
 fn find_unique(hay: &[u8], needle: &[u8]) -> Option<usize> {
