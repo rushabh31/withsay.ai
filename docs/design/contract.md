@@ -27,7 +27,7 @@ The TSD leaves these open or contradicts itself. Each is the simplest reading th
 | D16 | Dependencies designed out: no regex, glob, XML, tantivy, tree-sitter, fastembed, octocrab, tokio. GitHub uses `ureq` (sync). JUnit is read with a tag scanner. Trace scans files directly (no full-text index). **Code-comment tracing is deferred** (needs tree-sitter); `artifact_kind = 'code'` stays in the schema, unused. Embedding stage: off, not implemented. | Only the orchestrator edits root deps; none of these is needed for the acceptance criteria. |
 | D17 | Config "tighten" rules per field: §2.7. `policy.strike` from the repo layer may only turn `auto` into `propose`. `token_cmd`, `allow_unsandboxed`, key dir are never repo-settable. | TSD: repo can tighten, never loosen. |
 | D18 | New config keys, the minimum needed: `probes.test.allow_unsandboxed`, `probes.test.format`, `probes.test.report`. | The background handler takes no flags; the report location is otherwise unknowable. |
-| D19 | `init --scope` defaults to `project`; init prints a hint to also install at user scope. `--anchor` is stored in config and has no effect before v0.5. `verify --against`, `watch`, `export`, `trace --embeddings` exit 64 "not available in this version". | Least invasive default; these belong to no in-scope milestone. |
+| D19 | `init --scope` defaults to `project`; init prints a hint to also install at user scope. `--anchor` is stored in config and has no effect before v0.5. `verify --against`, `trace --embeddings` exit 64 "not available in this version". `watch` and `export` exist from v0.8 (frameworks.md §18 A7, A8). | Least invasive default; these belong to no in-scope milestone. |
 | D20 | Strike writes the journal line **before** the rename (write-ahead), reversing TSD steps 3–4. | A crash between rename and journal would leave a strike that cannot be undone. |
 | D21 | `occurrence.derived_from` stays NULL through v0.3. | TSD allows NULL when order is unknown. |
 | D22 | `check` works without `withsay init`: it probes and prints, footer `unsigned · not recorded`. It never creates a key or `.withsay/`. | Key generation must never be a side effect. |
@@ -1192,8 +1192,8 @@ Global flags: `--json`, `--no-color`, `--no-banner`, `-q`, `-v`. Parsing follows
 | `withsay errata` | `--list` (default), `--inject <harness>`, `--withdraw <id>` | v0.1 (`--list`, `--inject claude-code`, `--withdraw`); v0.3 (inject codex, opencode) |
 | `withsay trace <claim>` | `--paths <glob>` (repeatable, added to `trace.paths`), `--embeddings` (refused), `--json` | v0.3 |
 | `withsay strike <claim>` | `--apply`, `--dry-run` (default), `--undo <erratum>` | v0.3 |
-| `withsay watch` | `--session <id>` | not in scope: exit 64 |
-| `withsay export` | `--redact`, `--since <date>` | not in scope: exit 64 |
+| `withsay watch` | `--session <id>`, `--no-follow` | v0.8 (frameworks.md §18 A7) |
+| `withsay export` | `--redact`, `--since <YYYY-MM-DD>`, `--out <path>` | v0.8 (frameworks.md §18 A8) |
 
 - **`init`**: `Paths::resolve`; requires a repo root (else exit 64). `Ledger::init`; write `.withsay/config.toml` (commented defaults) if absent; `Signer::load` or, if missing, `Signer::generate` + `save`; install hooks (§7.3). Prints the banner `withsay <version>` to stderr unless `--no-banner`, the key id, and the user-scope hint. Idempotent.
 - **`check TEXT`**: `-` reads TEXT from stdin. `--probe <kind>` keeps only registry probes whose `kind()` equals it (other claims come out UNVERIFIABLE, `no probe covers <type>`). Source `{harness: cli, session: None}`. Runs fast and slow probes synchronously, deadline = 5 s for fast probes, `timeout_s + 30 s` for slow. Exit: 2 if any CONTRADICTED; else 3 if any UNVERIFIABLE; else 0 (also when no claim was found: prints `no claims found`).

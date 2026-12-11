@@ -2,11 +2,13 @@
 
 mod cmd;
 mod engine;
+mod export;
 mod install;
 mod otel;
 mod pipeline;
 mod render;
 mod serve;
+mod watch;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use std::io::Write;
@@ -146,17 +148,26 @@ pub enum Cmd {
         #[arg(last = true, required = true, value_name = "CMD")]
         upstream: Vec<String>,
     },
-    /// Not available in this version.
+    /// Print one session's receipts as they are appended (read-only; polls the log).
     Watch {
+        /// Session id (default: the session of the newest receipt).
         #[arg(long)]
         session: Option<String>,
+        /// Print the receipts already recorded and exit.
+        #[arg(long)]
+        no_follow: bool,
     },
-    /// Not available in this version.
+    /// Write every receipt and erratum as one JSON line each; never overwrites.
     Export {
+        /// Keep only claim type, verdict, rule, tier, probe, harness, day and hashes.
         #[arg(long)]
         redact: bool,
-        #[arg(long)]
+        /// Only receipts dated this day or later (UTC).
+        #[arg(long, value_name = "YYYY-MM-DD")]
         since: Option<String>,
+        /// Output file (default: withsay-export-<date>.jsonl in the current directory).
+        #[arg(long, value_name = "PATH")]
+        out: Option<PathBuf>,
     },
 }
 

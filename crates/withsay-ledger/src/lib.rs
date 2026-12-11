@@ -11,6 +11,7 @@ pub mod merkle;
 mod verify;
 
 pub use checkpoint::{Checkpoint, note_key_id, vkey};
+pub use dsse::open_unverified;
 pub use dsse::{PAYLOAD_TYPE, pae, receipt_hash};
 pub use index::{ErratumRow, Index, ReceiptRow};
 pub use keys::{KeyError, PublicKey, Signer};

@@ -10,7 +10,7 @@ withsay is pre-release. This page lists what does not exist, what is known to go
 | Item | State |
 | --- | --- |
 | Release binaries, `cargo install withsay`, PyPI and npm packages | None. Install from source. |
-| `withsay watch`, `withsay export` | Exit 64, "not available in this version" |
+| `withsay watch` on Windows | Ctrl-C ends it with the console's exit code, not 0; signal handling is Unix only |
 | `verify --against git-remote\|rekor`, checkpoint anchoring | Exit 64; `--anchor` and `ledger.anchor` are stored with no effect before v0.5 |
 | `trace --embeddings`, paraphrase matching | Exit 64; `trace.embeddings` is parsed and unused |
 | Tracing claims in code comments | Not implemented |

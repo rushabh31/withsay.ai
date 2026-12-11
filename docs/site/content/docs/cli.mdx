@@ -18,8 +18,8 @@ withsay [OPTIONS] <COMMAND>
 | [`strike`](#withsay-strike) | Plan, show and apply strikes |
 | [`serve`](#withsay-serve) | Run the local witness daemon (newline JSON over a Unix socket or loopback TCP) |
 | [`mcp`](#withsay-mcp) | Stdio MCP proxy that answers `report_completion` itself |
-| `watch` | Not available in this version (exit 64) |
-| `export` | Not available in this version (exit 64) |
+| [`watch`](#withsay-watch) | Print one session's receipts as they are recorded |
+| [`export`](#withsay-export) | Write the receipts and errata as JSON lines, optionally redacted |
 
 ## Global options
 
@@ -152,6 +152,25 @@ withsay mcp [--session <SESSION>] [--read <TOOL>]... [--write <TOOL>]... [--otel
 ```
 
 A stdio MCP proxy in front of the server started by `<CMD>`. See [MCP proxy](/frameworks/mcp).
+
+## `withsay watch`
+
+```text
+withsay watch [--session <ID>] [--no-follow]
+```
+
+Prints the verdict receipts of one session, one line each, as they are recorded: receipt id, time, the claim row of `check`'s output, and the excerpt. The default session is that of the newest receipt that has one; on an empty ledger, the session of the first receipt to arrive. It polls the log every 250 ms, reads it directly, takes no lock and never writes. `--no-follow` prints what is there and exits 0. It exits 0 on Ctrl-C, SIGTERM or a closed stdout. `--json` prints one JSON object per receipt.
+
+## `withsay export`
+
+```text
+withsay export [--redact] [--since <YYYY-MM-DD>] [--out <PATH>]
+```
+
+Writes one JSON line per log entry (receipts and errata) to `withsay-export-<date>.jsonl` in the current directory, or `--out`. It never overwrites: an existing file exits 64. Before it creates the file it prints a summary to stderr: counts per claim type and verdict, the date range and, with `--redact`, what was removed (`--json`: the summary as one JSON object).
+
+- `--since`: only entries dated that day (UTC) or later. An invalid date exits 64.
+- `--redact`: each line keeps only the entry kind, claim type, verdict, erratum action, tier-0 rule, tier, probe kind, harness, the day and two hashes (`text_sha256` and the receipt hash). Excerpts, objects (paths, URLs, refs, remotes, values), reasons, session ids, observations and erratum text are dropped, and any kept value that matches the email or secrets patterns is dropped too. `text_sha256` is the hash of the normalised sentence, so a short, guessable sentence can be confirmed by hashing a guess.
 
 ## Exit codes
 

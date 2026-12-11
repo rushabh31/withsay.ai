@@ -48,8 +48,8 @@ pub(crate) fn seal(payload: &[u8], signer: &Signer) -> Vec<u8> {
     serde_json::to_vec(&env).expect("envelope serialises")
 }
 
-/// Decodes the payload without checking the signature (index use).
-pub(crate) fn open_unverified(entry: &[u8]) -> Option<withsay_core::Statement> {
+/// Decodes the payload without checking the signature (index, `watch`, `export`).
+pub fn open_unverified(entry: &[u8]) -> Option<withsay_core::Statement> {
     let env: Envelope = serde_json::from_slice(entry).ok()?;
     serde_json::from_slice(&BASE64_STANDARD.decode(env.payload).ok()?).ok()
 }

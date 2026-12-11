@@ -6,7 +6,6 @@ This chapter lists what is known not to work, not to exist yet, or not to be con
 
 | Item | State |
 | --- | --- |
-| `withsay watch`, `withsay export` | Exit 64, "not available in this version" |
 | `verify --against git-remote\|rekor`, checkpoint anchoring | Exit 64; `--anchor` and `ledger.anchor` are stored with no effect before v0.5 |
 | `trace --embeddings`, paraphrase matching | Exit 64; `trace.embeddings` is parsed and unused |
 | Tracing claims in code comments | Deferred; it needs a parser this version does not include |
@@ -18,6 +17,7 @@ This chapter lists what is known not to work, not to exist yet, or not to be con
 | Native Linux sandbox without `bwrap`; Windows sandbox | Not implemented; the test re-run refuses unless unsandboxed runs are allowed |
 | Release binaries, `cargo install withsay`, package managers | None yet; install from source |
 | MCP proxy, OpenTelemetry events | v0.4, not started |
+| `withsay watch` on Windows | Ctrl-C ends it with the console's exit code, not 0; signal handling is Unix only |
 
 ## Known false-contradiction risk
 

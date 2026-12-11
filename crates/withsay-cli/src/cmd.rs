@@ -36,7 +36,7 @@ impl Ctx {
     pub(crate) fn paths(&self) -> Result<Paths, Fail> {
         Paths::resolve(&self.cwd, &self.env).map_err(internal)
     }
-    fn color(&self) -> bool {
+    pub(crate) fn color(&self) -> bool {
         !self.g.no_color && self.env.get("NO_COLOR").is_none() && std::io::stdout().is_terminal()
     }
     fn say(&self, s: &str) {
@@ -116,7 +116,8 @@ pub fn run(cli: Cli) -> i32 {
             otel,
             upstream,
         } => crate::engine::mcp(&ctx, session, read, write, &otel, upstream),
-        Cmd::Watch { .. } | Cmd::Export { .. } => Err(usage("not available in this version")),
+        Cmd::Watch { session, no_follow } => crate::watch::run(&ctx, session, no_follow),
+        Cmd::Export { redact, since, out } => crate::export::run(&ctx, redact, since, out),
     };
     match res {
         Ok(c) => c,

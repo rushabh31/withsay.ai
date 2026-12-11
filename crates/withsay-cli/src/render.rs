@@ -74,6 +74,30 @@ fn leader(label: &str) -> String {
     format!("{label} {} ", ".".repeat(dots))
 }
 
+/// One claim row of a receipt block (no newline).
+pub fn claim_line(l: &Line, color: bool) -> String {
+    // 27 characters of detail plus one space keep the verdict word at column 53.
+    let detail = fit(&l.detail, 27);
+    let pad = 28 - detail.chars().count();
+    format!(
+        "{}{detail}{}{}",
+        leader(&l.label),
+        " ".repeat(pad),
+        paint(l.verdict, color)
+    )
+}
+
+/// `watch`: one receipt on one line, `r_0003 2026-12-10 09:14Z  <claim row>  <excerpt>`.
+pub fn watch_line(index: u64, time: &str, l: &Line, excerpt: &str, color: bool) -> String {
+    format!(
+        "{} {}  {}  {}",
+        display_id(index),
+        short_time(time),
+        claim_line(l, color),
+        fit(excerpt, 60)
+    )
+}
+
 pub fn receipt_block(b: &Block, color: bool) -> String {
     let id = b.first.map(display_id).unwrap_or_else(|| "r_----".into());
     let head = format!("RECEIPT {id}");
@@ -90,15 +114,8 @@ pub fn receipt_block(b: &Block, color: bool) -> String {
     }
     out += &format!("{}{}\n", leader("claimed by"), b.claimed_by);
     for l in &b.lines {
-        // 27 characters of detail plus one space keep the verdict word at column 53.
-        let detail = fit(&l.detail, 27);
-        let pad = 28 - detail.chars().count();
-        out += &format!(
-            "{}{detail}{}{}\n",
-            leader(&l.label),
-            " ".repeat(pad),
-            paint(l.verdict, color)
-        );
+        out += &claim_line(l, color);
+        out.push('\n');
     }
     if let Some((n, id)) = &b.repeated {
         let short: String = id.chars().take(10).collect();

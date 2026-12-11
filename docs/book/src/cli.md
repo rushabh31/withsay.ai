@@ -27,8 +27,8 @@ Colour is used only on the verdict word: `VERIFIED` green, `CONTRADICTED` red, `
 | `withsay errata` | `--list` (default), `--inject <harness>`, `--withdraw <id>` | v0.1 (`--list`, `--inject claude-code`, `--withdraw`); v0.3 (inject codex, opencode) |
 | `withsay trace <claim>` | `--paths <glob>` (repeatable), `--embeddings` (refused), `--json` | v0.3 |
 | `withsay strike <claim>` | `--apply`, `--dry-run` (default), `--undo <erratum>` | v0.3 |
-| `withsay watch` | `--session <id>` | not available: exits 64 |
-| `withsay export` | `--redact`, `--since <date>` | not available: exits 64 |
+| `withsay watch` | `--session <id>`, `--no-follow` | v0.8 |
+| `withsay export` | `--redact`, `--since <YYYY-MM-DD>`, `--out <path>` | v0.8 |
 
 ### `withsay init`
 

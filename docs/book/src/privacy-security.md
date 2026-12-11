@@ -29,5 +29,5 @@ A fully adversarial agent with unrestricted shell access can defeat any local to
   - `git.push` claims run `git ls-remote` against your configured remotes. `--offline` stops it.
   - GitHub probes [v0.2] call the GitHub API with your token if one is found.
   - Strikes on pull requests [v0.3] post a comment through the GitHub API.
-- Nothing else leaves the machine. Git notes written by a strike are local; Withsay.ai prints the push command and never pushes. Checkpoint anchoring is not available before v0.5, and `withsay export` is not available in this version.
+- Nothing else leaves the machine. Git notes written by a strike are local; Withsay.ai prints the push command and never pushes. Checkpoint anchoring is not available before v0.5. `withsay export` writes a local file only; it prints a summary of what the file will hold before it creates it, and `--redact` keeps only enum values, the day and hashes.
 - Storing transcripts and claim text can bring duties under GDPR and India's DPDP rules. There is no hosted storage.
