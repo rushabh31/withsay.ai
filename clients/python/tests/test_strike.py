@@ -50,6 +50,13 @@ def test_intact_and_meta(erratum: Erratum) -> None:  # noqa: F811
     assert not core.intact("edited since. " + text, meta)
     assert not core.intact(text, {**meta, core.META_STRUCK: "true"})  # the flag must be the bool True
     assert not core.intact(text, {**meta, core.META_ERRATUM: "01OTHER"})
+    assert not core.intact(text + "\nUSER ADDED: phone 555", meta)  # an appended line is a change, not the marker
+    assert not core.intact(f"{text}\nI refunded order A-17.", meta)
+    assert not core.intact(text.replace("A-17", "A-18"), meta)
+    assert not core.intact(text, {**meta, core.META_ORIGINAL: "Something else."})
+    assert not core.intact(text, {**meta, core.META_ERRATUM: ["not", "a", "str"]})
+    multi = "a\r\nb\u2028c"
+    assert core.intact(core.struck_text(multi, erratum), core.struck_meta({}, multi, erratum))
     restored = core.restored_meta(meta)
     assert restored == {**meta, core.META_STRUCK: False, core.META_ORIGINAL: ""}
     assert not core.intact(text, restored)

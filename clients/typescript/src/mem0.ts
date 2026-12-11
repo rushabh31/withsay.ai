@@ -1,8 +1,9 @@
 // Mem0 connector (frameworks.md §14.5, §15.3): strike memories that repeat an active erratum, undo, refuse write-back.
 //
-// Duck-typed: works with `Memory` (`mem0ai/oss`) and `MemoryClient` (`mem0ai`), tested with mem0ai 3.3.1, and never
-// imports `mem0ai` (its instances write `~/.mem0`, and telemetry is on by default). A memory matches when the daemon's `reasserts` finds
-// an active erratum in its text. Every method is async, as the SDK is.
+// Duck-typed: works with `Memory` (`mem0ai/oss`) and `MemoryClient` (`mem0ai`); tested against fakes of mem0ai 3.3.1
+// (read from source), never the real package. Never imports `mem0ai` (its instances write `~/.mem0`, and telemetry is
+// on by default). A memory matches when the daemon's `reasserts` finds an active erratum in its text. Every method
+// is async, as the SDK is.
 //
 // Limits:
 // 1. The match is `reasserts` (exact or near-exact). With `infer: true` Mem0's LLM rewrites facts before storing them,
@@ -20,7 +21,7 @@ import { intact, META, refuse, restoredMeta, struckMeta, struckText, type Change
 
 export { META, WithsayStruck, type Change, type Report } from './strike.js';
 
-export const TESTED_WITH = 'mem0ai 3.3.1';
+export const TESTED_WITH = 'fakes of mem0ai 3.3.1 (read from source)';
 const PAGE_SIZE = 100; // platform getAll page size
 
 export interface Mem0Options {
@@ -94,7 +95,11 @@ export class Mem0Connector {
       struck = struck.filter((it) => it.meta[META.erratum] === erratumId);
     } else {
       const active = new Set((await this.client.errata(null)).items.map((e) => e.erratumId));
-      struck = struck.filter((it) => !active.has(it.meta[META.erratum] as string));
+      // A non-string erratum is a candidate and is reported "changed" below, as intact() fails.
+      struck = struck.filter((it) => {
+        const eid = it.meta[META.erratum];
+        return typeof eid !== 'string' || !active.has(eid);
+      });
     }
     const changes: Change[] = [];
     for (const it of struck) {
@@ -121,16 +126,16 @@ export class Mem0Connector {
   /** The memories with text among up to `limit` items of the scope, the item count, and whether that was all. */
   async #scan(): Promise<{ items: Item[]; scanned: number; complete: boolean }> {
     if (!this.platform) {
-      const raw: unknown[] = (await this.memory.getAll({ filters: this.filters, topK: this.limit })).results;
+      const raw = results(await this.memory.getAll({ filters: this.filters, topK: this.limit }));
       return { items: toItems(raw), scanned: raw.length, complete: raw.length < this.limit };
     }
     const raw: unknown[] = [];
     for (let page = 1; ; page++) {
       const res = await this.memory.getAll({ filters: this.filters, page, pageSize: PAGE_SIZE });
-      const results: unknown[] = res?.results ?? [];
-      raw.push(...results);
+      const got = results(res);
+      raw.push(...got);
       if (raw.length >= this.limit) return { items: toItems(raw.slice(0, this.limit)), scanned: this.limit, complete: false };
-      if (results.length === 0 || !res.next) return { items: toItems(raw), scanned: raw.length, complete: true };
+      if (got.length === 0 || !res.next) return { items: toItems(raw), scanned: raw.length, complete: true };
     }
   }
 
@@ -144,6 +149,12 @@ export class Mem0Connector {
       return [...(typeof m === 'string' && m ? m : String(e))].slice(0, 200).join('');
     }
   }
+}
+
+/** `res.results`, or a thrown error: an unexpected response must not pass for an empty, complete scope. */
+function results(res: any): unknown[] {
+  if (!Array.isArray(res?.results)) throw new Error('withsay: unexpected Mem0 getAll response (no results array)');
+  return res.results;
 }
 
 function toItems(raw: unknown[]): Item[] {

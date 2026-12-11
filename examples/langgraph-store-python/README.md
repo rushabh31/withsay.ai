@@ -73,7 +73,12 @@ These are the limits of the connector (`frameworks.md` §15.5, F39).
   configured fields): the `index` an item was first stored with cannot be read back, so it is not reproduced. On
   `InMemoryStore`, `index=False` keeps the item's old embedding, so the struck item is still found by a query that
   matches the claim.
-- `ttl` is never passed. On a store with TTL, a re-`put` may restart the item's clock.
+- `ttl` is never passed, which means the store's default TTL. On a store with a default TTL, an item stored with
+  `ttl=None` (never expires) gets that default when the connector strikes or undoes it, and the store may later
+  delete it. Do not strike on a store configured with a TTL until you have checked this for it.
+- Before each write the connector re-reads the item with `store.get` and skips it as `changed` if it is gone or its
+  value differs from what the scan read. `get` then `put` is not atomic: a write that lands between the two is
+  still overwritten.
 - Only `store_guard.put` is guarded. `store.put`, `aput` and `batch` called directly, and the store you hand to a
   graph (`compile(store=...)`), are not.
 - Sync only: `asearch` / `aput` are not used. Calling the connector from inside a running event loop on an

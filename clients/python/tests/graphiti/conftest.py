@@ -85,6 +85,7 @@ class FakeEntityEdges:
     def __init__(self, driver: FakeDriver) -> None:
         self.driver = driver
         self.calls: list[tuple[list[str], int | None, str | None]] = []
+        self.reads: list[list[str]] = []  # get_by_uuids calls
         self.on_list: Callable[[], None] = lambda: None
 
     async def get_by_group_ids(self, group_ids: list[str], limit: int | None = None,
@@ -95,6 +96,11 @@ class FakeEntityEdges:
         rows = sorted((p for p in rows if uuid_cursor is None or p["uuid"] < uuid_cursor), key=lambda p: str(p["uuid"]))
         rows.reverse()  # Neo4j: ORDER BY e.uuid DESC
         return [_listed(p) for p in (rows if limit is None else rows[:limit])]
+
+    async def get_by_uuids(self, uuids: list[str]) -> list[FakeEdge]:
+        """`WHERE e.uuid IN $uuids`: fresh edges as listed, a missing uuid simply absent (no error)."""
+        self.reads.append(list(uuids))
+        return [_listed(self.driver.props[u]) for u in uuids if u in self.driver.props]
 
     async def save(self, *args: Any, **kwargs: Any) -> Any:
         raise AssertionError("graphiti.edges.entity.save drops reference_time; withsay must use edge.save")

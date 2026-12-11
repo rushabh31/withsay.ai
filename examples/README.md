@@ -27,9 +27,9 @@ export WITHSAY_BIN=$PWD/target/debug/withsay
 | [`otel-python/`](otel-python/) | OpenTelemetry GenAI: claims checked against OTLP/JSON `execute_tool` spans (built in code, plus a real pydantic-ai export), and `serve --otel-file` emitting one `withsay.witness` span per call | `uv run main.py` |
 | [`mem0-python/`](mem0-python/) | `Mem0Connector` on an in-file fake of `mem0.Memory`: strike a memory that repeats an erratum, refuse its write-back, undo after a VERIFIED re-run | `uv run main.py` |
 | [`mem0-typescript/`](mem0-typescript/) | `Mem0Connector` from `withsay/mem0` on an in-file fake of the `mem0ai` `Memory`: the same strike, refusal and undo in TypeScript | `npm ci && npm start` |
-| [`graphiti-python/`](graphiti-python/) | `GraphitiConnector` on an in-file fake of a Graphiti graph: strike the fact of an edge in place, keeping its embedding and time fields, refuse `add_episode`, undo | `uv run main.py` |
-| [`langgraph-store-python/`](langgraph-store-python/) | `LangGraphStoreConnector` on an in-file fake `BaseStore`: strike an item's text under a namespace, refuse `put`, undo | `uv run main.py` |
-| [`pgvector-python/`](pgvector-python/) | `PgvectorConnector` on an in-file PEP 249 fake backed by `sqlite3`: compare-and-set strike of a text column, vector column untouched, refuse `insert`, undo | `uv run main.py` |
+| [`graphiti-python/`](graphiti-python/) | `GraphitiConnector` on an in-file fake of a Graphiti graph: strike the fact of an edge in place, re-embedding it and keeping its time fields, refuse `add_episode`, undo | `uv run --locked main.py` |
+| [`langgraph-store-python/`](langgraph-store-python/) | `LangGraphStoreConnector` on an in-file fake `BaseStore`: strike an item's text under a namespace, refuse `put`, undo | `uv run --locked main.py` |
+| [`pgvector-python/`](pgvector-python/) | `PgvectorConnector` on an in-file PEP 249 fake backed by `sqlite3`: compare-and-set strike of a text column, vector column untouched, refuse `insert`, undo | `uv run --locked main.py` |
 
 ## Scenarios
 

@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from tests.pgvector.conftest import FakePg, Jsonb
+from tests.pgvector.conftest import FakeCursor, FakePg, Jsonb
 from withsay import Client, Erratum, WithsayUnavailable
 from withsay.pgvector import (
     META_ERRATUM,
@@ -309,8 +309,8 @@ def test_hostile_identifiers_send_nothing(pg: FakePg, client: Client, bad: Any, 
     assert pg.statements == []
 
 
-@pytest.mark.parametrize("bad", HOSTILE[:-1], ids=repr)
-def test_hostile_insert_key_sends_nothing(pg: FakePg, client: Client, bad: str) -> None:
+@pytest.mark.parametrize("bad", HOSTILE, ids=repr)
+def test_hostile_insert_key_sends_nothing(pg: FakePg, client: Client, bad: Any) -> None:
     with pytest.raises(ValueError):
         connector(pg, client).insert({"id": "n1", bad: "x"})
     with pytest.raises(ValueError):
@@ -402,3 +402,77 @@ def test_import_loads_no_driver() -> None:
     code = ("import sys, withsay.pgvector\nbad = {'psycopg', 'psycopg2', 'pgvector', 'langchain_postgres'}\n"
             "assert not [m for m in sys.modules if m.split('.')[0] in bad], sorted(sys.modules)\n")  # fmt: skip
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_undo_skips_a_non_str_erratum_flag(pg: FakePg, client: Client, erratum: Erratum) -> None:
+    pg.seed("r1", HIT)
+    connector(pg, client).strike(apply=True)
+    pg.seed("r2", marked(HIT, erratum), {**flags(erratum, HIT), META_ERRATUM: [erratum.erratum_id]})
+    pg.seed("r3", marked(HIT, erratum), {**flags(erratum, HIT), META_ERRATUM: {"id": 1}})
+    pg.statements.clear()
+    report = connector(pg, client).undo()  # E-0001 is active: only the bad rows are taken, and reported
+    assert sorted((c.id, c.applied, c.skipped) for c in report.changes) == [("r2", False, "changed"),
+                                                                           ("r3", False, "changed")]  # fmt: skip
+    assert kinds(pg) == ["SELECT"]
+    assert only(connector(pg, client).undo(erratum.erratum_id)).id == "r1"  # a list never equals the id
+
+
+def test_appended_line_after_a_strike_makes_undo_report_changed(pg: FakePg, client: Client, erratum: Erratum) -> None:
+    pg.seed("r1", HIT)
+    connector(pg, client).strike(apply=True)
+    edited = marked(HIT, erratum) + "\nAdded later by the app."
+    pg.edit("r1", edited)
+    u = only(connector(pg, client).undo(erratum.erratum_id))
+    assert (u.applied, u.skipped, u.after) == (False, "changed", edited)
+    assert pg.row("r1")["text"] == edited and pg.row("r1")["meta"][META_STRUCK] is True
+
+
+@pytest.mark.parametrize("ids", [["r1", "r1", "r2"], [None, "r1"]], ids=["repeated", "null"])
+def test_non_unique_or_null_ids_raise_before_any_write(client: Client, erratum: Erratum, ids: list[Any]) -> None:
+    pg = FakePg(pk=False)
+    for rid in ids:
+        pg.seed(rid, HIT)
+    with pytest.raises(ValueError, match="unique and NOT NULL"):
+        connector(pg, client).strike(apply=True)
+    with pytest.raises(ValueError, match="unique and NOT NULL"):
+        connector(pg, client).undo()
+    assert set(kinds(pg)) == {"SELECT"}
+    assert all(r[0] == HIT for r in pg.db.execute("SELECT document FROM items"))
+
+
+def test_failed_scan_is_rolled_back_and_raised(pg: FakePg, client: Client, erratum: Erratum) -> None:
+    pg.seed("r1", HIT)
+    pg.fail_scan = True
+    with pytest.raises(Exception, match="simulated failure of the scan"):
+        connector(pg, client).strike(apply=True)
+    assert (pg.rollbacks, pg.poisoned) == (1, False)
+    pg.fail_scan = False
+    assert only(connector(pg, client).strike(apply=True)).applied  # the connection is usable again
+
+
+def test_non_finite_metadata_is_skipped_never_written(pg: FakePg, client: Client, erratum: Erratum) -> None:
+    pg.seed("big", HIT, '{"x": 1e400}')  # parses to inf; json.dumps would write Infinity, which is not JSON
+    pg.seed("nan", HIT, '{"x": NaN}')
+    pg.seed("inf", HIT, '{"x": -Infinity}')
+    by_id = {c.id: c for c in connector(pg, client).strike(apply=True).changes}
+    assert (by_id["big"].applied, by_id["big"].skipped) == (False, "Out of range float values are not JSON compliant")
+    for rid in ("nan", "inf"):
+        assert (by_id[rid].applied, by_id[rid].skipped) == (False, "metadata")
+    assert "UPDATE" not in kinds(pg)
+    assert [pg.row(r)["text"] for r in ("big", "nan", "inf")] == [HIT] * 3
+
+
+def test_unknown_rowcount_is_rolled_back(pg: FakePg, client: Client, erratum: Erratum,
+                                         monkeypatch: pytest.MonkeyPatch) -> None:  # fmt: skip
+    pg.seed("r1", HIT)
+    real = FakeCursor.execute
+
+    def execute(self: FakeCursor, sql: str, params: Any) -> None:
+        real(self, sql, params)
+        if sql.startswith("UPDATE"):
+            self.rowcount = -1
+
+    monkeypatch.setattr(FakeCursor, "execute", execute)
+    c = only(connector(pg, client).strike(apply=True))
+    assert (c.applied, c.skipped) == (False, "the driver did not report rowcount; rolled back, not written")
+    assert pg.rollbacks == 1 and pg.row("r1")["text"] == HIT

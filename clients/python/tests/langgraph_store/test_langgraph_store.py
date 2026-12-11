@@ -5,6 +5,7 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -160,7 +161,7 @@ def test_update_time_order_loses_no_item(store: FakeStore, client: Client, errat
     assert sorted(c.id for c in report.changes) == sorted(f"memories.u1/k{i:03d}" for i in hits)
     assert all(c.applied for c in report.changes)
     names = [n for n, _, _ in store.calls]
-    assert names == ["search"] * 3 + ["put"] * 4
+    assert names == ["search"] * 3 + ["get", "put"] * 4  # each write re-reads its item first
     assert [(k["limit"], k["offset"]) for _, k in store.calls_to("search")] == [(100, 0), (100, 100), (100, 200)]
     assert sum(store.value(NS, f"k{i:03d}")[META_STRUCK] is True for i in hits) == 4
 
@@ -255,6 +256,96 @@ def test_read_values_are_never_mutated(store: FakeStore, client: Client, erratum
     c = only(conn.strike(apply=True))
     assert (c.applied, c.skipped) == (False, "put failed for hit")
     assert store.value(NS, "hit") == old
+
+
+def mutate_before_get(store: FakeStore, monkeypatch: pytest.MonkeyPatch, change: Any) -> None:
+    """Run `change()` between the connector's scan and its write: at the re-read just before the put."""
+    real = store.get
+
+    def get(namespace: tuple[str, ...], key: str, *, refresh_ttl: bool | None = None) -> Any:
+        change()
+        return real(namespace, key, refresh_ttl=refresh_ttl)
+
+    monkeypatch.setattr(store, "get", get)
+
+
+def test_item_corrected_after_the_scan_is_not_overwritten(
+    store: FakeStore, client: Client, erratum: Erratum, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.seed(NS, "hit", {"text": HIT})
+    store.seed(NS, "gone", {"text": HIT})
+    corrected = {"text": "Order A-17 refund is pending."}
+
+    def change() -> None:
+        store.data[NS, "hit"].value = dict(corrected)
+        store.data.pop((NS, "gone"), None)
+
+    mutate_before_get(store, monkeypatch, change)
+    report = connector(store, client).strike(apply=True)
+    assert sorted((c.id, c.applied, c.skipped) for c in report.changes) == [
+        ("memories.u1/gone", False, "changed"),
+        ("memories.u1/hit", False, "changed"),
+    ]
+    assert store.calls_to("put") == []
+    assert store.value(NS, "hit") == corrected and (NS, "gone") not in store.data
+
+
+def test_undo_does_not_overwrite_a_change_after_the_scan(
+    store: FakeStore, client: Client, erratum: Erratum, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.seed(NS, "hit", {"text": HIT})
+    connector(store, client).strike(apply=True)
+    struck = store.value(NS, "hit")
+
+    def change() -> None:
+        store.data[NS, "hit"].value = {**struck, "note": "edited by the app"}
+
+    mutate_before_get(store, monkeypatch, change)
+    store.calls.clear()
+    u = only(connector(store, client).undo(erratum.erratum_id))
+    assert (u.applied, u.skipped) == (False, "changed")
+    assert store.calls_to("put") == []
+    assert store.value(NS, "hit") == {**struck, "note": "edited by the app"}
+
+
+def test_line_appended_after_strike_makes_undo_report_changed(
+    store: FakeStore, client: Client, erratum: Erratum
+) -> None:
+    store.seed(NS, "hit", {"text": HIT})
+    connector(store, client).strike(apply=True)
+    appended = store.value(NS, "hit")["text"] + "\nAppended by the agent later."
+    store.value(NS, "hit")["text"] = appended
+    store.calls.clear()
+    u = only(connector(store, client).undo(erratum.erratum_id))
+    assert (u.applied, u.skipped) == (False, "changed")
+    assert store.calls_to("put") == []
+    assert store.value(NS, "hit")["text"] == appended
+
+
+def test_non_str_erratum_flag_is_changed_not_a_crash(store: FakeStore, client: Client, erratum: Erratum) -> None:
+    """Values are agent-writable: an unhashable `withsay_erratum` must not abort undo for the whole scope."""
+    bad = {"text": "Some text.", META_STRUCK: True, META_ERRATUM: [erratum.erratum_id], META_ORIGINAL: "x"}
+    store.seed(NS, "bad", bad)
+    u = only(connector(store, client).undo())
+    assert (u.id, u.applied, u.skipped) == ("memories.u1/bad", False, "changed")
+    assert connector(store, client).undo(erratum.erratum_id).changes == ()
+    assert store.calls_to("put") == []
+    assert store.value(NS, "bad") == bad
+
+
+def test_value_that_cannot_be_copied_is_skipped_and_the_run_continues(
+    store: FakeStore, client: Client, erratum: Erratum
+) -> None:
+    store.seed(NS, "b", {"text": HIT})
+    store.seed(NS, "a", {"text": HIT})  # newest: written first, so "b" shows the run went on
+    proxy: Any = MappingProxyType({"text": HIT})
+    store.data[NS, "a"].value = proxy
+    store.alias = True  # search hands back the proxy itself, as InMemoryStore hands back its stored value
+    by_id = {c.id: c for c in connector(store, client).strike(apply=True).changes}
+    a, b = by_id["memories.u1/a"], by_id["memories.u1/b"]
+    assert not a.applied and a.skipped and a.skipped != "changed"
+    assert (b.applied, b.skipped) == (True, None)
+    assert store.data[NS, "a"].value is proxy and store.value(NS, "b")[META_STRUCK] is True
 
 
 @pytest.mark.parametrize("text_key", ["text", "content.content"])

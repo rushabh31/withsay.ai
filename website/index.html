@@ -616,7 +616,7 @@ for v in result.verdicts:
         </div>
       </div>
       <p class="f">Every snippet is cut from a runnable, offline example: <a href="https://github.com/rushabh31/withsay.ai/tree/main/examples">examples/</a> in the repository. The Python and TypeScript clients are not published yet, so installs use a path in the repository.</p>
-      <p class="f">Already exporting OpenTelemetry GenAI spans? Pass the OTLP/JSON document as the trace and skip the adapter; an export cannot prove it holds every call, so it verifies but never contradicts unless you vouch for its coverage. withsay serve --otel-file or --otel-endpoint exports one span per witness call, with an event per verdict, off by default. Memory connectors for Mem0 (Python and TypeScript), Graphiti, LangGraph Store and pgvector mark stored memories that restate a contradicted claim, never delete them, refuse to store a struck claim again, and restore the original text byte for byte once the claim is verified.</p>
+      <p class="f">Already exporting OpenTelemetry GenAI spans? Pass the OTLP/JSON document as the trace and skip the adapter; an export cannot prove it holds every call, so it verifies but never contradicts unless you vouch for its coverage. withsay serve --otel-file or --otel-endpoint exports one span per witness call, with an event per verdict, off by default. Memory connectors for Mem0 (Python and TypeScript), Graphiti, LangGraph Store and pgvector mark stored memories that restate a contradicted claim, never delete them, refuse to store a struck claim again, and, on undo after the claim is verified, restore the original text byte for byte.</p>
     </div>
   </section>
 </div></div>

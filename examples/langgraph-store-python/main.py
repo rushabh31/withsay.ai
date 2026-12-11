@@ -39,7 +39,7 @@ class Item:
 
 
 class FakeStore:
-    """The slice of `BaseStore` the connector uses: search and put. Never deletes."""
+    """The slice of `BaseStore` the connector uses: search, get and put. Never deletes."""
 
     def __init__(self) -> None:
         self.items: dict[tuple[tuple[str, ...], str], dict[str, Any]] = {}
@@ -55,6 +55,10 @@ class FakeStore:
     def search(self, prefix: tuple[str, ...], /, *, limit: int = 10, offset: int = 0) -> list[Item]:
         hits = [Item(ns, k, copy.deepcopy(v)) for (ns, k), v in self.items.items() if ns[: len(prefix)] == prefix]
         return hits[offset : offset + limit]
+
+    def get(self, namespace: tuple[str, ...], key: str, *, refresh_ttl: bool | None = None) -> Item | None:
+        v = self.items.get((namespace, key))
+        return None if v is None else Item(namespace, key, copy.deepcopy(v))
 
     def value(self, key: str) -> dict[str, Any]:
         return self.items[NS, key]

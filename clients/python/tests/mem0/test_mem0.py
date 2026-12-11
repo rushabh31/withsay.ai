@@ -159,6 +159,26 @@ def test_memory_edited_after_strike_is_skipped(mem: FakeMemory, client: Client, 
     assert connector(mem, client).undo("E-9999").changes == ()
 
 
+def test_line_appended_after_strike_is_kept(mem: FakeMemory, client: Client, erratum: Erratum) -> None:
+    mid = mem.seed(HIT)
+    connector(mem, client).strike(apply=True)
+    appended = mem.rows[mid]["memory"] + "\nAdded later by the agent."
+    mem.rows[mid]["memory"] = appended
+    mem.calls.clear()
+    u = only(connector(mem, client).undo(erratum.erratum_id))
+    assert (u.applied, u.skipped) == (False, "changed")
+    assert mem.calls_to("update") == [] and mem.rows[mid]["memory"] == appended
+
+
+def test_non_string_erratum_flag_is_changed(mem: FakeMemory, client: Client, erratum: Erratum) -> None:
+    meta = {META_STRUCK: True, META_RECEIPT: erratum.receipt, META_ORIGINAL: HIT}
+    bad = [mem.seed(marked(HIT, erratum), {**meta, META_ERRATUM: eid}) for eid in (["E-0001"], {"id": 1}, 7)]
+    mem.calls.clear()
+    r = connector(mem, client).undo()  # unhashable flags must not raise TypeError for the whole scope
+    assert sorted((c.memory_id, c.applied, c.skipped) for c in r.changes) == [(m, False, "changed") for m in bad]
+    assert mem.calls_to("update") == []
+
+
 def test_unverifiable_claim_is_never_struck(mem: FakeMemory, client: Client) -> None:
     """Scenario 14: an uncovered claim is UNVERIFIABLE, has no erratum, so a memory repeating it stays."""
     r = client.witness(claims=[{"verb": "analysed", "object": "logs", "text": "I analysed the logs"}],

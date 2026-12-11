@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import subprocess
 import sys
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -191,6 +192,79 @@ async def test_fact_edited_after_strike_is_skipped(
     assert graphiti.driver.props[hit.uuid]["fact"] == marked(merged, erratum)
     assert graphiti.driver.props[hit.uuid][META_ORIGINAL] == merged
     assert (await connector(graphiti, aclient).undo("E-9999")).changes == ()
+
+
+CONCURRENT: dict[str, Callable[[dict[str, Any]], Any]] = {
+    "episodes": lambda p: p["episodes"] + ["ep-new"],  # add_episode resolved a duplicate onto this edge
+    "invalid_at": lambda p: datetime(2026, 3, 1, tzinfo=timezone.utc),
+    "expired_at": lambda p: None,
+    "valid_at": lambda p: datetime(2025, 1, 1, tzinfo=timezone.utc),
+    "reference_time": lambda p: datetime(2026, 3, 1, tzinfo=timezone.utc),
+    "name": lambda p: "REFUNDED",
+    "fact": lambda p: p["fact"] + " (merged)",
+    "weight": lambda p: 9,  # an attribute
+}
+
+
+@pytest.mark.parametrize("key", sorted(CONCURRENT))
+async def test_edge_changed_between_scan_and_save_is_kept(
+    graphiti: FakeGraphiti, aclient: AsyncClient, erratum: Erratum, key: str
+) -> None:
+    """A write landing after the scan (here, during the embedder call) is not reverted: the edge is skipped."""
+    hit = graphiti.seed(HIT, weight=3)
+    gone = graphiti.seed(f"Again: {CLAIM}.")
+    real = graphiti.embedder.create
+    concurrent: list[str] = []
+
+    async def create(input_data: list[str]) -> list[float]:
+        while concurrent:  # once per phase
+            p = graphiti.driver.props[concurrent.pop()]
+            p[key] = CONCURRENT[key](p)
+        graphiti.driver.props.pop(gone.uuid, None)  # deleted after the scan
+        return await real(input_data)
+
+    graphiti.embedder.create = create  # type: ignore[method-assign]
+    concurrent.append(hit.uuid)
+    original = copy.deepcopy(graphiti.driver.props[hit.uuid])
+    expected = copy.deepcopy(original)
+    expected[key] = CONCURRENT[key](expected)
+    report = await connector(graphiti, aclient).strike(apply=True)
+    assert sorted((c.id, c.applied, c.skipped) for c in report.changes) == sorted(
+        [(hit.uuid, False, "changed"), (gone.uuid, False, "changed")])  # fmt: skip
+    assert graphiti.driver.saves == [] and graphiti.driver.props[hit.uuid] == expected
+    assert graphiti.edges.entity.reads == [[gone.uuid], [hit.uuid]]
+    # The same on undo: strike quietly, then change the edge while undo embeds.
+    concurrent.clear()
+    graphiti.driver.props[hit.uuid] = copy.deepcopy(original)
+    assert only(await connector(graphiti, aclient).strike(apply=True)).applied
+    concurrent.append(hit.uuid)
+    expected = copy.deepcopy(graphiti.driver.props[hit.uuid])
+    expected[key] = CONCURRENT[key](expected)
+    u = only(await connector(graphiti, aclient).undo(erratum.erratum_id))
+    assert (u.applied, u.skipped) == (False, "changed")
+    assert graphiti.driver.props[hit.uuid] == expected and graphiti.driver.saves == [hit.uuid]
+
+
+async def test_line_appended_after_strike_is_kept(
+    graphiti: FakeGraphiti, aclient: AsyncClient, erratum: Erratum
+) -> None:
+    hit = graphiti.seed(HIT)
+    await connector(graphiti, aclient).strike(apply=True)
+    appended = graphiti.driver.props[hit.uuid]["fact"] + "\nAdded later by the agent."
+    graphiti.driver.props[hit.uuid]["fact"] = appended
+    u = only(await connector(graphiti, aclient).undo(erratum.erratum_id))
+    assert (u.applied, u.skipped) == (False, "changed")
+    assert graphiti.driver.props[hit.uuid]["fact"] == appended and graphiti.driver.saves == [hit.uuid]
+
+
+async def test_non_string_erratum_flag_is_changed(
+    graphiti: FakeGraphiti, aclient: AsyncClient, erratum: Erratum
+) -> None:
+    meta: dict[str, Any] = {META_STRUCK: True, META_RECEIPT: erratum.receipt, META_ORIGINAL: HIT}
+    bad = [graphiti.seed(marked(HIT, erratum), **(meta | {META_ERRATUM: eid})).uuid for eid in (["E-0001"], 7)]
+    r = await connector(graphiti, aclient).undo()  # an unhashable flag must not raise TypeError for the whole scope
+    assert sorted((c.id, c.applied, c.skipped) for c in r.changes) == [(u, False, "changed") for u in sorted(bad)]
+    assert graphiti.driver.saves == []
 
 
 async def test_unverifiable_claim_is_never_struck(graphiti: FakeGraphiti, client: Client, aclient: AsyncClient) -> None:

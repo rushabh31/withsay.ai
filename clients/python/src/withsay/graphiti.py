@@ -23,6 +23,9 @@ Limits:
 7. A strike is not a ledger receipt and `policy.strike` is not consulted (`apply=True` is the caller's consent);
    errata with hashed excerpts never match; a fact restating two errata is struck under one, so withdrawing it lets
    `undo` restore text that still restates the other until the next `strike`; struck facts stay retrievable.
+8. Not atomic. Just before each save the edge is read again (`graphiti.edges.entity.get_by_uuids`) and skipped as
+   `"changed"` if any field the save writes back differs from the scan; a write landing between that read and the
+   save (`SET e = $edge_data` replaces the whole map) is still lost.
 """
 
 from __future__ import annotations
@@ -46,8 +49,9 @@ from ._strike import (
 )
 from .client import AsyncClient, fail_open
 
-TESTED_WITH = "graphiti-core 0.32.1"
+TESTED_WITH = "fakes of graphiti-core 0.32.1 (read from source)"
 PAGE_SIZE = 100  # get_by_group_ids page size
+WATCHED = ("fact", "episodes", "valid_at", "invalid_at", "expired_at", "reference_time", "name")  # + attributes
 
 
 class GraphitiConnector:
@@ -112,7 +116,10 @@ class GraphitiConnector:
             struck = [(edge, meta) for edge, meta in struck if meta.get(META_ERRATUM) == erratum_id]
         else:
             active = {e.erratum_id for e in (await self.client.errata(None)).items}
-            struck = [(edge, meta) for edge, meta in struck if meta.get(META_ERRATUM) not in active]
+            # A non-str erratum (possibly unhashable) is a candidate and is reported "changed" below, as intact() fails.
+            struck = [
+                (ed, m) for ed, m in struck if not isinstance(m.get(META_ERRATUM), str) or m[META_ERRATUM] not in active
+            ]
         changes: list[Change] = []
         for edge, meta in struck:
             text, eid, original = edge.fact, str(meta.get(META_ERRATUM)), meta.get(META_ORIGINAL)
@@ -160,11 +167,17 @@ class GraphitiConnector:
         return [edge for edge in seen if isinstance(edge.fact, str) and edge.fact], len(seen), complete
 
     async def _write(self, edge: Any, text: str, meta: dict[str, Any]) -> str | None:
-        """F38's route, nothing else assigned; the error message (≤ 200 chars) when it raises."""
+        """F38's route, nothing else assigned; `"changed"` when the edge moved since the scan; the error message
+        (≤ 200 chars) when it raises."""
         try:
+            read = _fields(edge)
             edge.fact = text
             edge.attributes = meta
             await edge.generate_embedding(self.graphiti.embedder)
+            # Re-read after the embedder call: the save replaces the whole map and would revert a concurrent change.
+            now = list(await self.graphiti.edges.entity.get_by_uuids([edge.uuid]))
+            if len(now) != 1 or _fields(now[0]) != read:
+                return "changed"
             await edge.save(self.graphiti.driver)
         except Exception as e:
             return (str(e) or type(e).__name__)[:200]
@@ -181,6 +194,11 @@ class GraphitiConnector:
             fail_open(e, strict=self.strict)
         if hit is not None:
             raise WithsayStruck(hit)
+
+
+def _fields(edge: Any) -> tuple[Any, ...]:
+    """What a save writes back as read: the watched fields and the attributes."""
+    return (*(getattr(edge, k) for k in WATCHED), dict(edge.attributes or {}))
 
 
 __all__ = [

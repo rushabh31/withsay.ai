@@ -50,9 +50,25 @@ export function struckText(text: string, e: Erratum): string {
   return [...lines, `ERRATUM ${e.erratumId}: ${reason}; receipt sha256:${hex12}…`].join('\n');
 }
 
-/** Struck by withsay, and the marker is still where the strike put it. */
+/**
+ * Struck by withsay and unchanged since: exactly the marker lines of the stored original, then the erratum line.
+ * Anything added, removed or edited after the strike makes it false, so undo reports it as changed.
+ */
 export function intact(text: string, meta: Record<string, unknown>): boolean {
-  return meta[META.struck] === true && text.startsWith(`STRUCK ${String(meta[META.erratum])}: `);
+  const eid = meta[META.erratum];
+  const original = meta[META.original];
+  const receipt = meta[META.receipt];
+  if (meta[META.struck] !== true || typeof eid !== 'string' || typeof original !== 'string' || typeof receipt !== 'string') return false;
+  const lines = text.split('\n');
+  const last = lines.pop() ?? '';
+  const want = splitlines(original).map((line) => `STRUCK ${eid}: ${line}`);
+  const hex12 = (receipt.startsWith('sha256:') ? receipt.slice(7) : receipt).slice(0, 12);
+  return (
+    lines.length === want.length &&
+    lines.every((line, i) => line === want[i]) &&
+    last.startsWith(`ERRATUM ${eid}: `) &&
+    last.endsWith(`; receipt sha256:${hex12}…`)
+  );
 }
 
 export function struckMeta(meta: Record<string, unknown>, original: string, e: Erratum): Record<string, unknown> {

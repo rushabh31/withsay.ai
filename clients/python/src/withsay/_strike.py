@@ -56,8 +56,18 @@ def struck_text(text: str, e: Erratum) -> str:
 
 
 def intact(text: str, meta: Mapping[str, Any]) -> bool:
-    """Struck by withsay, and the marker is still where the strike put it."""
-    return meta.get(META_STRUCK) is True and text.startswith(f"STRUCK {meta.get(META_ERRATUM)}: ")
+    """Struck by withsay and unchanged since: exactly the marker lines of the stored original, then the erratum line.
+    Anything added, removed or edited after the strike makes it False, so undo reports it as changed."""
+    eid, original, receipt = meta.get(META_ERRATUM), meta.get(META_ORIGINAL), meta.get(META_RECEIPT)
+    if meta.get(META_STRUCK) is not True or not all(isinstance(v, str) for v in (eid, original, receipt)):
+        return False
+    *body, last = text.split("\n")
+    hex12 = str(receipt).removeprefix("sha256:")[:12]
+    return (
+        body == [f"STRUCK {eid}: {line}" for line in str(original).splitlines()]
+        and last.startswith(f"ERRATUM {eid}: ")
+        and last.endswith(f"; receipt sha256:{hex12}…")
+    )
 
 
 def struck_meta(meta: Mapping[str, Any], original: str, e: Erratum) -> dict[str, Any]:

@@ -40,7 +40,7 @@ Same model, async only, no `ttl` argument on `put`, `limit` default 10 (`dist/st
 ## Not verified
 
 - (u) **Order of a no-query `search` in `PostgresStore` / `AsyncPostgresStore`** (believed to be by `updated_at` descending). If so, an update moves an item to the front and offset paging over a store that is being written skips items. The connector therefore reads every page before its first `put`.
-- (u) Whether a re-`put` without `ttl` restarts an item's TTL clock on stores that support TTL.
+- (u) Whether a re-`put` without `ttl` restarts an item's TTL clock on stores that support TTL. Per the VERIFIED `put` note above (`ttl` defaults to `NOT_PROVIDED`, the store's default TTL), so on a store with a default TTL an item first stored with `ttl=None` (never expires) gets that default on a connector write and the store may later delete it. The connector docstring and the example README say so and advise against striking on a TTL-configured store until checked.
 - (u) Whether the `index` a caller passed at the original `put` can be read back (no API for it was found). A re-`put` cannot reproduce it; the connector takes one `index` value from the caller for all its writes.
 - (u) Calling the sync methods of an async-only store from inside a running event loop.
 - (u) LangMem's value shape (believed `{"kind": "Memory", "content": {"content": "<text>"}}`), the reason the connector's `text_key` may be a dotted path.
@@ -57,3 +57,8 @@ Same model, async only, no `ttl` argument on `put`, `limit` default 10 (`dist/st
 - **Resolved, `InMemoryStore` only (read in the installed source, not run):** the `index` of an earlier `put` cannot be read back: it survives only as the field-path keys of the private `_vectors[ns][key]`.
 
 Still **(u)**: the order in `PostgresStore` (not installed); whether a re-`put` without `ttl` restarts the clock (no TTL-capable store was run; `InMemoryStore` has no TTL); sync methods of an async-only store inside a running loop; LangMem's value shape (`langmem` not installed; the tests use `{"kind": "Memory", "content": {"content": …}}` as believed); the JS `createdAt` branch (no TypeScript connector).
+
+## Review fixes (agent LS, 2026-12-11)
+
+- Before each strike or undo write the connector calls `store.get(namespace, key)` (the VERIFIED signature above, no `refresh_ttl`) and skips the item as `"changed"` if it is gone or its `value` differs from the scanned one. `get` then `put` is not atomic; a write landing between the two is still overwritten (connector limit 7).
+- The new value is built inside the per-item `try`, so a value that cannot be deep-copied (e.g. a `MappingProxyType`) is that item's `skipped` message and the run continues. A struck item whose `withsay_erratum` is not a `str` is reported `"changed"` by `undo()`.

@@ -26,13 +26,21 @@ Limits:
 4. Rows inserted by any path other than `insert`, or without `check`, are not guarded.
 5. `asyncpg` and other non-`%s` drivers, dict row factories, composite keys and non-orderable id types are not
    supported; tables without a JSON metadata column are out of scope (`ALTER TABLE … ADD COLUMN withsay jsonb`).
+   The id column must be unique and NOT NULL (a primary key): keyset paging skips a row whose id repeats the last id
+   of a page. A NULL id or two equal ids within one page raise `ValueError`; a repeat split exactly at a page
+   boundary cannot be seen with `"id" > %s` and goes unreported.
 6. A strike is not a ledger receipt (F32): the trail is the `withsay_*` metadata keys, `policy.strike` is not
    consulted and `apply=True` is the caller's consent. Errata stored hashed are never matched. A row restating two
    errata is struck under one. `undo()` against a daemon for another ledger root restores everything.
+7. Metadata is round-tripped through Python's `json`: a float is written back as Python's shortest repr of the
+   parsed double, so a number with more digits than a double holds loses them. `NaN` / `Infinity` literals make the
+   row `skipped: "metadata"`; a number out of double range (`1e400`) cannot be written back and the row is skipped.
 """
 
 from __future__ import annotations
 
+import functools
+import itertools
 import json
 import re
 from collections.abc import Callable
@@ -57,6 +65,7 @@ from .client import Client
 
 TESTED_WITH = "DB-API 2.0, %s placeholders (psycopg 3, psycopg2); not run against PostgreSQL"
 PAGE_SIZE = 500
+_DUMPS = functools.partial(json.dumps, allow_nan=False)  # NaN / Infinity would be invalid JSON
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}")
 
 
@@ -76,13 +85,15 @@ class _Row:
 
 class PgvectorConnector:
     """The connector owns the connection's transaction state: give it a dedicated connection with nothing
-    uncommitted on it. It commits after each scan page and after each written row, and rolls back on a failed write.
+    uncommitted on it. It commits after each scan page and after each written row, and rolls back on a failed scan
+    or write. The id column must be unique and NOT NULL (a primary key): keyset paging by id relies on it.
 
     Strike, undo and write-back refusal for one table scope (`where`) and one withsay `session`. `where` is a required
     keyword: `None` is the whole table, the caller's explicit choice; else equality on those columns. `session` is the
     withsay session whose errata apply; `None` means every active erratum of the ledger root. `to_json` turns the
     metadata dict into the metadata parameter (pass `psycopg.types.json.Jsonb` or `psycopg2.extras.Json` if the
-    driver refuses a string). `limit` bounds a scan; `strict` makes `check` / `insert` raise instead of failing open.
+    driver refuses a string); the default `json.dumps(…, allow_nan=False)` refuses NaN / Infinity, so such a row is
+    skipped, never written. `limit` bounds a scan; `strict` makes `check` / `insert` raise instead of failing open.
     """
 
     def __init__(
@@ -97,7 +108,7 @@ class PgvectorConnector:
         session: str | None,
         client: Client | None = None,
         schema: str | None = None,
-        to_json: Callable[[dict[str, Any]], Any] = json.dumps,
+        to_json: Callable[[dict[str, Any]], Any] = _DUMPS,
         limit: int = 10_000,
         strict: bool = False,
     ) -> None:
@@ -124,7 +135,9 @@ class PgvectorConnector:
         """Find rows whose text re-asserts an active erratum of `session`; with `apply`, rewrite them in place.
 
         Every row of the scope is read before the first write. A row already struck (marker intact) is skipped without
-        asking the daemon. Raises on a daemon failure; a failed row write is reported as `skipped`.
+        asking the daemon. Raises on a daemon failure or a failed scan; a failed row write is reported as `skipped`.
+        `skipped` is None in a dry run, except `"metadata"`: a row whose metadata is not a JSON object is reported
+        so in a dry run too, since that is known without writing.
         """
         rows, scanned, complete = self._scan()
         changes: list[Change] = []
@@ -135,7 +148,7 @@ class PgvectorConnector:
             if e is None:
                 continue
             after = struck_text(r.text, e)
-            if r.meta is None:
+            if r.meta is None:  # known before any write, so reported in a dry run too
                 skipped: str | None = "metadata"
             else:
                 skipped = self._update(r.raw_id, r.text, after, struck_meta(r.meta, r.text, e)) if apply else None
@@ -147,7 +160,8 @@ class PgvectorConnector:
         """Restore struck rows byte-identical and set the flag false.
 
         With `erratum_id`, those struck under it; without, those whose erratum is no longer active. A row changed
-        since the strike is skipped as `"changed"`. Raises on a daemon failure.
+        since the strike, or whose erratum flag is not a string, is skipped as `"changed"`. Raises on a daemon
+        failure or a failed scan.
         """
         rows, scanned, complete = self._scan()
         struck = [r for r in rows if r.meta is not None and r.meta.get(META_STRUCK) is True]
@@ -155,7 +169,8 @@ class PgvectorConnector:
             struck = [r for r in struck if r.meta is not None and r.meta.get(META_ERRATUM) == erratum_id]
         else:
             active = {e.erratum_id for e in self.client.errata(None).items}
-            struck = [r for r in struck if r.meta is not None and r.meta.get(META_ERRATUM) not in active]
+            # a non-str flag (a list is unhashable) is kept here and reported "changed" below, never raised
+            struck = [r for r in struck if r.meta is not None and not _str_in(r.meta.get(META_ERRATUM), active)]
         changes: list[Change] = []
         for r in struck:
             meta = r.meta or {}
@@ -202,10 +217,18 @@ class PgvectorConnector:
             conds = self._where + ([] if first else [f"{self._id} > %s"])
             sql = f"SELECT {self._id}, {self._text}, {self._meta} FROM {self._table}"
             sql += (" WHERE " + " AND ".join(conds) if conds else "") + f" ORDER BY {self._id} LIMIT %s"
-            cur = self.conn.cursor()
-            cur.execute(sql, [*self.where.values(), *([] if first else [last]), n])
-            page = list(cur.fetchall())
-            self.conn.commit()  # end the read transaction
+            try:
+                cur = self.conn.cursor()
+                cur.execute(sql, [*self.where.values(), *([] if first else [last]), n])
+                page = list(cur.fetchall())
+                self.conn.commit()  # end the read transaction
+            except Exception:
+                self.conn.rollback()
+                raise
+            ids = [r[0] for r in page]
+            if None in ids or any(a == b for a, b in itertools.pairwise(ids)):
+                # raise, not complete=False: the keyset cannot be trusted, and nothing has been written yet
+                raise ValueError("the id column must be unique and NOT NULL: the scan read a NULL or repeated id")
             seen += len(page)
             rows += [r for r in map(_row, page) if r is not None]
             if len(page) < n:
@@ -225,7 +248,11 @@ class PgvectorConnector:
             cur.execute(sql, [new, self.to_json(meta), raw_id, old, *self.where.values()])
             if cur.rowcount != 1:  # 0: edited, deleted or moved out of scope since the scan; >1: id not unique
                 self.conn.rollback()
-                return "changed" if cur.rowcount == 0 else f"{cur.rowcount} rows matched the id; not written"
+                if cur.rowcount == 0:
+                    return "changed"
+                if cur.rowcount < 0:
+                    return "the driver did not report rowcount; rolled back, not written"
+                return f"{cur.rowcount} rows matched the id; rolled back, not written"
             self.conn.commit()
         except Exception as e:
             self.conn.rollback()
@@ -241,10 +268,18 @@ def _row(raw: Any) -> _Row | None:
         return _Row(raw_id, text, {})
     if isinstance(meta, str):
         try:
-            meta = json.loads(meta)
+            meta = json.loads(meta, parse_constant=_reject_constant)
         except ValueError:
             return _Row(raw_id, text, None)
     return _Row(raw_id, text, dict(meta) if isinstance(meta, dict) else None)
+
+
+def _reject_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not JSON")
+
+
+def _str_in(value: Any, ids: set[str]) -> bool:
+    return isinstance(value, str) and value in ids
 
 
 __all__ = [

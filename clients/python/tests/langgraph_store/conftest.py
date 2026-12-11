@@ -112,7 +112,7 @@ class FakeStore:
         raise AssertionError("the connector is sync only")
 
     def batch(self, *args: Any, **kwargs: Any) -> None:
-        raise AssertionError("the connector uses search and put only")
+        raise AssertionError("the connector uses search, get and put only")
 
 
 @pytest.fixture

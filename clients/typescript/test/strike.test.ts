@@ -73,6 +73,13 @@ describe('shared core against a real daemon', () => {
     assert.ok(!intact(`edited since. ${text}`, meta));
     assert.ok(!intact(text, { ...meta, [META.struck]: 'true' }));
     assert.ok(!intact(text, { ...meta, [META.erratum]: '01OTHER' }));
+    assert.ok(!intact(`${text}\nUSER ADDED: phone 555`, meta)); // an appended line is a change, not the marker
+    assert.ok(!intact(`${text}\nI refunded order A-17.`, meta));
+    assert.ok(!intact(text.replace('A-17', 'A-18'), meta));
+    assert.ok(!intact(text, { ...meta, [META.original]: 'Something else.' }));
+    assert.ok(!intact(text, { ...meta, [META.erratum]: ['not', 'a', 'str'] }));
+    const multi = 'a\r\nb\u2028c';
+    assert.ok(intact(struckText(multi, erratum), struckMeta({}, multi, erratum)));
     const restored = restoredMeta(meta);
     assert.deepEqual(restored, { ...meta, [META.struck]: false, [META.original]: '' });
     assert.ok(!intact(text, restored));

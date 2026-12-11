@@ -64,6 +64,9 @@ class FakeCursor:
         if kind == "update" and pg.before_update is not None:
             hook, pg.before_update = pg.before_update, None
             hook()
+        if kind == "scan" and pg.fail_scan:
+            pg.poisoned = True
+            raise sqlite3.OperationalError("simulated failure of the scan")
         if kind == "update" and params[2] in pg.fail_ids:
             pg.poisoned = True
             raise sqlite3.OperationalError(f"simulated failure updating {params[2]}")
@@ -88,13 +91,13 @@ class FakeCursor:
 class FakePg:
     """The six PEP 249 calls the connector may use; nothing else (no context manager, no `close`)."""
 
-    def __init__(self, table: str = "items", *, int_ids: bool = False, meta_as: str = "str") -> None:
+    def __init__(self, table: str = "items", *, int_ids: bool = False, meta_as: str = "str", pk: bool = True) -> None:
         self.db = sqlite3.connect(":memory:")
         self.db.execute("ATTACH DATABASE ':memory:' AS app")
         self.table = table
-        idtype = "INTEGER" if int_ids else "TEXT"
+        idtype = ("INTEGER" if int_ids else "TEXT") + (" PRIMARY KEY" if pk else "")
         for schema in ("main", "app"):
-            self.db.execute(f'CREATE TABLE "{schema}"."{table}" (id {idtype} PRIMARY KEY, document TEXT, '
+            self.db.execute(f'CREATE TABLE "{schema}"."{table}" (id {idtype}, document TEXT, '
                             f'cmetadata TEXT, collection_id TEXT, tenant TEXT, {VECTOR} BLOB)')  # fmt: skip
         self.db.commit()
         self.meta_as = meta_as
@@ -103,6 +106,7 @@ class FakePg:
         self.rollbacks = 0
         self.poisoned = False
         self.fail_ids: set[Any] = set()
+        self.fail_scan = False
         self.before_update: Callable[[], None] | None = None
 
     def cursor(self) -> FakeCursor:

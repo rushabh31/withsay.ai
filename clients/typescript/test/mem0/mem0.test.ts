@@ -202,6 +202,42 @@ test('a memory edited after the strike is skipped as "changed"', async (t) => {
   assert.deepEqual((await connector(mem, client).undo('E-9999')).changes, []);
 });
 
+test('a line appended to a struck memory makes undo report "changed" and keeps it', async (t) => {
+  const { client, erratum } = await setup(t);
+  const mem = new FakeMemory();
+  const mid = mem.seed(HIT);
+  await connector(mem, client).strike({ apply: true });
+  const appended = `${mem.row(mid).memory}\nAdded later by the agent.`;
+  mem.row(mid).memory = appended;
+  mem.calls.length = 0;
+  const u = only(await connector(mem, client).undo(erratum.erratumId));
+  assert.deepEqual([u.applied, u.skipped], [false, 'changed']);
+  assert.deepEqual(mem.callsTo('update'), []);
+  assert.equal(mem.row(mid).memory, appended);
+});
+
+test('a non-string erratum flag is skipped as "changed"', async (t) => {
+  const { client, erratum } = await setup(t);
+  const mem = new FakeMemory();
+  const bad = [['E-0001'], 7, { id: erratum.erratumId }].map((eid) =>
+    mem.seed(marked(HIT, erratum), { ...fullMeta(erratum, HIT), [META.erratum]: eid }),
+  );
+  mem.calls.length = 0;
+  const r = await connector(mem, client).undo();
+  assert.deepEqual(r.changes.map((c) => [c.id, c.applied, c.skipped]), bad.map((id) => [id, false, 'changed']));
+  assert.deepEqual(mem.callsTo('update'), []);
+});
+
+test('an unexpected getAll response rejects instead of scanning nothing', async () => {
+  const client = new Client();
+  const odd = [{ count: 0 }, null, { results: 'none' }];
+  for (const res of odd) {
+    const plat = { getAll: async () => res, batchUpdate: () => {}, update: () => assert.fail('no write') };
+    await assert.rejects(connector(plat, client).strike(), /unexpected Mem0 getAll response/);
+    await assert.rejects(connector({ ...plat, batchUpdate: undefined }, client).undo('E-0001'), /unexpected Mem0 getAll response/);
+  }
+});
+
 test('a memory repeating an UNVERIFIABLE claim is never struck (scenario 14)', async (t) => {
   const client = await daemon(t);
   const r = await client.witness({
@@ -350,5 +386,5 @@ test('mem0.ts imports nothing outside the client; the shared names are the strik
   assert.doesNotMatch(src, /\bimport\s*\(|\brequire\s*\(|mem0ai['"]/);
   assert.equal(WithsayStruck, strike.WithsayStruck);
   assert.equal(META, strike.META);
-  assert.equal(TESTED_WITH, 'mem0ai 3.3.1');
+  assert.equal(TESTED_WITH, 'fakes of mem0ai 3.3.1 (read from source)');
 });

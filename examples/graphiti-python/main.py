@@ -83,9 +83,17 @@ class EntityEdges:
                                uuid_cursor: str | None = None) -> list[Edge]:  # fmt: skip
         rows = sorted((p for p in self.driver.props.values() if p["group_id"] in group_ids
                        and (uuid_cursor is None or p["uuid"] < uuid_cursor)), key=lambda p: p["uuid"])  # fmt: skip
-        rows = rows[::-1][:limit]  # ORDER BY e.uuid DESC LIMIT $limit; no embedding returned
-        return [Edge(**{k: copy.copy(p[k]) for k in BUILTIN if k != "fact_embedding"},
-                     attributes={k: v for k, v in p.items() if k not in BUILTIN}) for p in rows]  # fmt: skip
+        return [_listed(p) for p in rows[::-1][:limit]]  # ORDER BY e.uuid DESC LIMIT $limit
+
+    async def get_by_uuids(self, uuids: list[str]) -> list[Edge]:
+        """The re-read before each save; a missing uuid is simply absent."""
+        return [_listed(self.driver.props[u]) for u in uuids if u in self.driver.props]
+
+
+def _listed(p: dict[str, Any]) -> Edge:
+    """A listed edge: no embedding returned, attributes = properties minus built-ins."""
+    return Edge(**{k: copy.copy(p[k]) for k in BUILTIN if k != "fact_embedding"},
+                attributes={k: v for k, v in p.items() if k not in BUILTIN})  # fmt: skip
 
 
 class FakeGraphiti:

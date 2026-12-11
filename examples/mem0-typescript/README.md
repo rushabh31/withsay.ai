@@ -12,7 +12,7 @@ await memoryGuard.add(messages, { userId: 'u1' });  // memory.add, or WithsayStr
 await memoryGuard.undo();                           // restore memories whose erratum has since been withdrawn
 ```
 
-`memory` is a `Memory` from `mem0ai/oss` or a `MemoryClient` from `mem0ai` (3.3.1). The connector tells them apart
+`memory` is a `Memory` from `mem0ai/oss` or a `MemoryClient` from `mem0ai` (3.3.1; the connector is tested against fakes read from that source, not the real package). The connector tells them apart
 by `batchUpdate`, which only `MemoryClient` has; pass `platform` to override. `filters` goes to `getAll` unchanged
 and uses Mem0's **snake-case** identity keys (`{ user_id: 'u1' }`), although `add` takes camel-case `userId`.
 

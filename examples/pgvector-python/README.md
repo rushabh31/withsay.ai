@@ -71,11 +71,15 @@ UPDATE T SET "text" = %s, "meta" = %s WHERE "id" = %s AND "text" = %s [AND "k" =
 INSERT INTO T ("c1", …) VALUES (%s, …)
 ```
 
+- **The id column must be unique and NOT NULL** (a primary key, as LangChain's `id` is). The scan pages by
+  `"id" > <last id of the previous page>`, so a row whose id repeats the last id of a page would never be read. A
+  NULL id, or two equal ids within one page, raise `ValueError` before anything is written; a repeat split exactly
+  at a page boundary cannot be seen and goes unreported.
 - `where` is required. `None` means the whole table. A dict means equality on those columns. No SQL fragment can be
   passed. `session=None` means every active erratum of the ledger root.
 - `undo()` without an erratum id restores every struck row whose erratum is not active on the daemon it talks to.
   Against a daemon for a different ledger root, that is all of them, so pass `erratum_id` when unsure.
-- `to_json` (default `json.dumps`) builds the metadata parameter. Pass `psycopg.types.json.Jsonb` or
+- `to_json` (default `json.dumps` with `allow_nan=False`) builds the metadata parameter. Pass `psycopg.types.json.Jsonb` or
   `psycopg2.extras.Json` if your driver refuses a string for a `jsonb` column.
 
 Limits (frameworks.md §15.6):
@@ -94,3 +98,6 @@ Limits (frameworks.md §15.6):
 6. The match is `reasserts` (exact or near-exact), so a paraphrase is not caught. A strike is not a ledger receipt,
    and `policy.strike` is not consulted. Errata stored hashed are never matched. A row restating two errata is
    struck under one.
+7. Metadata is round-tripped through Python's `json`. A float comes back as the shortest repr of the parsed double,
+   so digits beyond a double's precision are lost. A `NaN` / `Infinity` literal makes the row `skipped: "metadata"`,
+   and a number out of double range (`1e400`) cannot be written back, so that row is skipped too, never written.

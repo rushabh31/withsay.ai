@@ -91,3 +91,7 @@ Limits:
    still restates the other until the next `strike`.
 8. Tested against fakes of `graphiti-core` 0.32.1 read in its source (Neo4j and FalkorDB save paths); other drivers
    are unverified.
+9. Not atomic. Just before each save the edge is read again (`graphiti.edges.entity.get_by_uuids`) and skipped as
+   `"changed"` if its fact, attributes, episodes, name or temporal fields moved since the scan (a concurrent
+   `add_episode`, say); a write landing between that read and the save is still lost, because the save replaces the
+   edge's whole property map. Avoid running `strike` / `undo` while episodes are being added to the same groups.

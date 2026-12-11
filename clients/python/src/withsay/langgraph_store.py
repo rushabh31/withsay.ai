@@ -14,13 +14,17 @@ Limits:
 1. Only `LangGraphStoreConnector.put` is guarded: `store.put` / `aput` / `batch` called directly, and the store
    handed to a graph (`compile(store=...)`), are not (F39 c).
 2. A re-`put` cannot reproduce the `index` an item was first stored with: every connector write uses the
-   connector's `index`. On a store with TTL, the re-`put` (which never passes `ttl`) may restart the clock (F39 b).
+   connector's `index` (F39 b). Every connector `put` omits `ttl`, which means the store's default TTL: on a store
+   with a default TTL, an item stored with `ttl=None` (never expires) gets that default on a strike or undo, and the
+   store may later delete it. Do not strike on a store configured with a TTL until you have checked this for it.
 3. Sync only: `asearch` / `aput` are not used; calling this from inside a running event loop on an async-only store
    is untested. With `index=False`, `InMemoryStore` keeps the item's earlier vectors (read in its source).
 4. The flags are ordinary value keys: they show up in `filter` matches and to anything that reads the value.
 5. One `text_key` per connector; make one connector per value shape.
 6. Struck items stay retrievable on purpose; a strike is not a ledger receipt (F32); errata with hashed excerpts
    never match; an item restating two errata is struck under one (§14.5 limits 3, 5, 6, 7).
+7. Each write first re-reads the item with `store.get` and skips it as `"changed"` if it is gone or its value
+   differs from the scan. `get` then `put` is not atomic: a write landing between the two is still overwritten.
 """
 
 from __future__ import annotations
@@ -102,7 +106,8 @@ class LangGraphStoreConnector:
     def strike(self, *, apply: bool = False) -> Report:
         """Mark every item whose text repeats an active erratum. A dry run (`apply=False`) only reports.
 
-        Never deletes. Raises on a daemon failure; an item whose `put` raises is reported as skipped.
+        Never deletes. Raises on a daemon failure; an item whose write raises is reported as skipped, one changed
+        since the scan as skipped `"changed"`.
         """
         items, scanned, complete = self._scan()
         changes: list[Change] = []
@@ -113,7 +118,7 @@ class LangGraphStoreConnector:
             if e is None:
                 continue
             after = struck_text(it.text, e)
-            skipped = self._put(it, struck_meta(self._with_text(it.value, after), it.text, e)) if apply else None
+            skipped = self._put(it, after, struck_meta({}, it.text, e)) if apply else None
             changes.append(Change(it.id, e.erratum_id, e.receipt, it.text, after, apply and skipped is None, skipped))
         return Report(tuple(changes), scanned, complete)
 
@@ -121,7 +126,7 @@ class LangGraphStoreConnector:
         """Restore struck items' text byte-identical and set the flag false; the rest of the value is kept.
 
         With `erratum_id`, those struck under it; without, those whose erratum is no longer active. An item changed
-        since the strike is skipped as `"changed"`. Raises on a daemon failure.
+        since the strike, or since the scan, is skipped as `"changed"`. Raises on a daemon failure.
         """
         items, scanned, complete = self._scan()
         struck = [it for it in items if it.value.get(META_STRUCK) is True]
@@ -129,7 +134,8 @@ class LangGraphStoreConnector:
             struck = [it for it in struck if it.value.get(META_ERRATUM) == erratum_id]
         else:
             active = {e.erratum_id for e in self.client.errata(None).items}
-            struck = [it for it in struck if it.value.get(META_ERRATUM) not in active]
+            # A non-str erratum (the value is agent-writable) is unhashable or foreign: kept, reported "changed" below.
+            struck = [it for it in struck if not isinstance(e := it.value.get(META_ERRATUM), str) or e not in active]
         changes: list[Change] = []
         for it in struck:
             eid, original = str(it.value.get(META_ERRATUM)), it.value.get(META_ORIGINAL)
@@ -137,7 +143,7 @@ class LangGraphStoreConnector:
             if not isinstance(original, str) or not intact(it.text, it.value):
                 changes.append(Change(it.id, eid, receipt, it.text, it.text, False, "changed"))
                 continue
-            skipped = self._put(it, restored_meta(self._with_text(it.value, original)))
+            skipped = self._put(it, original, restored_meta({}))
             changes.append(Change(it.id, eid, receipt, it.text, original, skipped is None, skipped))
         return Report(tuple(changes), scanned, complete)
 
@@ -190,9 +196,15 @@ class LangGraphStoreConnector:
         node[self._path[-1]] = text
         return out
 
-    def _put(self, it: _Item, value: dict[str, Any]) -> str | None:
-        """`store.put` with the connector's `index` and never `ttl`; the error message (≤ 200 chars) if it raises."""
+    def _put(self, it: _Item, text: str, flags: dict[str, Any]) -> str | None:
+        """`store.put` of a copy of the value with `text` at `text_key` and `flags` at the top level, with the
+        connector's `index` and never `ttl`, only if `store.get` still returns the value scanned (else `"changed"`);
+        the error message (≤ 200 chars) if building, reading or writing raises."""
         try:
+            value = {**self._with_text(it.value, text), **flags}
+            now = self.store.get(it.namespace, it.key)
+            if now is None or now.value != it.value:
+                return "changed"
             self.store.put(it.namespace, it.key, value, self.index)
         except Exception as e:
             return (str(e) or type(e).__name__)[:200]

@@ -126,7 +126,12 @@ class Mem0Connector:
             struck = [it for it in struck if it.meta.get(META_ERRATUM) == erratum_id]
         else:
             active = {e.erratum_id for e in self.client.errata(None).items}
-            struck = [it for it in struck if it.meta.get(META_ERRATUM) not in active]
+            # A non-str erratum (possibly unhashable) is a candidate and is reported "changed" below, as intact() fails.
+            struck = [
+                it
+                for it in struck
+                if not isinstance(it.meta.get(META_ERRATUM), str) or it.meta[META_ERRATUM] not in active
+            ]
         changes: list[Mem0Change] = []
         for it in struck:
             eid, original = str(it.meta.get(META_ERRATUM)), it.meta.get(META_ORIGINAL)

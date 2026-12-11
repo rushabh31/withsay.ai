@@ -58,6 +58,7 @@ interface Memory { id: string; memory?: string; metadata?: any | null; event?; d
 ```
 
 - **`update(id, { text, metadata })` is valid on both classes.** The platform sends `PUT /v1/memories/{id}/` with the given `text` and `metadata` (`index.mjs:625`); throws when no field is given.
+- **Connector (fix after review):** a `getAll` response without a `results` array (either class) makes `strike` / `undo` throw, instead of reading as an empty, complete scope. `TESTED_WITH` is `'fakes of mem0ai 3.3.1 (read from source)'`: nothing was run against the real package.
 - **`getAll({ filters, page, pageSize })`** (`index.mjs:662`): rejects top-level entity params; `filters` goes into the body **unchanged**, `page` / `pageSize` become the query parameters `page` / `page_size` of `POST /v3/memories/`.
 - **Key conversion** (`index.mjs:228-268`): every response is passed through `snakeToCamelKeys`, **except the values under the opaque keys** `metadata`, `structuredDataSchema`, `customCategories`, `profile`. So the item is `{ id, memory, metadata, createdAt, … }` and **the `withsay_*` keys inside `metadata` come back verbatim**. Requests are snake-cased the same way, `metadata` again untouched.
 - **`add`** is typed array-only (DIFFERS-FROM-PYTHON); the body is `{ messages, …snake-cased options }` (`index.mjs:608`), so a bare string is sent as is. (u) Whether the server accepts it.
