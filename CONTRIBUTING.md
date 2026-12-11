@@ -52,7 +52,7 @@ cargo deny check
 cargo +1.95 check --workspace
 ```
 
-- `serve_p95` measures the daemon's latency budget, so it runs on its own: other tests' disk syncs would skew it. CI skips it, and `fmt` and `clippy`, on Windows; Windows is build-and-test only.
+- `serve_p95` measures the daemon's latency budget, so it runs on its own (in CI, its own `latency` job on a fresh runner): other tests' disk syncs would skew it. CI skips it, and `fmt` and `clippy`, on Windows; Windows is build-and-test only.
 - Snapshot tests use `insta`. To accept new snapshots, run `cargo xtask golden`, then review every changed `.snap` file before you commit it.
 - Code style is `rustfmt` with the settings in [`rustfmt.toml`](rustfmt.toml). Clippy warnings fail CI.
 

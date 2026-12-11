@@ -44,17 +44,31 @@ jobs:
           bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all true
       - name: Tests
         run: cargo nextest run --workspace --no-fail-fast -E 'not test(=serve_p95)'
-      # The latency budget (frameworks.md §5.6) is measured alone: other tests' fsyncs would skew it.
-      - name: Latency
-        if: runner.os != 'Windows'
-        # sync first: the build leaves ~700 MB of dirty pages, and every fsync of the measured request queued
-        # behind their writeback (ubuntu p95 80-180 ms before, 23-37 ms after).
-        run: |
-          cargo nextest run -p withsay-cli --test serve_p95 --no-run
-          sync
-          cargo nextest run -p withsay-cli --test serve_p95 --no-capture
       - name: Doc tests
         run: cargo test --doc --workspace
+
+  # The latency budget (frameworks.md §5.6), on a runner of its own: the workspace build and test run leave the
+  # disk busy, and every fsync of a measured request queues behind that writeback.
+  latency:
+    name: latency (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest] # the test drives the daemon over a Unix socket
+    steps:
+      - shell: bash
+        run: echo "WITHSAY_HOME=$RUNNER_TEMP/withsay-home" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo test -p withsay-cli --test serve_p95 --no-run
+      # Flush the build's own writes before measuring (ubuntu p95 80-180 ms without, 23-37 ms with).
+      - name: Latency
+        run: |
+          sync
+          cargo test -p withsay-cli --test serve_p95 -- --nocapture
 
   supply-chain:
     runs-on: ubuntu-latest
