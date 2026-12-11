@@ -1,0 +1,200 @@
+/**
+ * withsay middleware for LangChain JS 1.x `createAgent` and Deep Agents' `createDeepAgent` (frameworks.md §8.3).
+ *
+ *   const agent = createAgent({ model, tools, middleware: [withsayMiddleware({ tools: { refund_order: 'write' } })] });
+ *   await agent.invoke({ messages }, { configurable: { thread_id: 't1' }, recursionLimit: 100 });
+ *
+ * Put it first in `middleware`. Pass `recursionLimit: 100` to `createAgent` runs: the default of 25 counts every
+ * hook as a step (`createDeepAgent` sets its own). Hand-built LangGraph graphs get no middleware.
+ *
+ * Checked against langchain 1.6.11, @langchain/core 1.5.4, @langchain/langgraph 1.7.8, deepagents 1.17.3, zod 4.6.7:
+ * - `tool(fn, { name, description, schema })` accepts a plain JSON schema (overload `JsonSchema7Type`), so the
+ *   `report_completion` schema is used as is; `createMiddleware({ tools })` tools are registered by `createAgent`.
+ * - Private state: `_`-prefixed keys stay out of the input/output schema; `stateSchema` needs the zod peer.
+ * - A tool that throws makes `handler` throw, and with any `wrapToolCall` present the ToolNode then treats it as
+ *   fatal (ToolNode.js `#handleError`); this middleware records it and returns the error `ToolMessage` the ToolNode
+ *   would have produced without middleware.
+ * - LangChain wraps an error thrown by middleware in `MiddlewareError` with the original as `cause`: with
+ *   `strict` or `onExhausted: "raise"`, look for `WithsayUnavailable` / `WithsayContradicted` at `error.cause`.
+ * - Deep Agents (JS bundle, `mergeMiddlewareStack`/forked specs, as in Python) gives user middleware to no sub-agent
+ *   unless the spec is `mode: "fork"` or lists it; other sub-agent work shows up only as the `task` call.
+ */
+import type { AgentMiddleware, ToolMessage as ToolMessageT } from 'langchain';
+import { Client, failOpen, REPORT_COMPLETION_DESCRIPTION, REPORT_COMPLETION_NAME, REPORT_COMPLETION_SCHEMA, reportCompletionAck, TraceRecorder, WithsayContradicted, type Erratum, type WitnessResult } from './index.js';
+
+const need = (pkg: string) => (e: unknown): never => {
+  throw new Error(`withsay/langchain needs the optional peer dependency ${pkg}: npm install ${pkg}`, { cause: e });
+};
+const lc = await import('langchain').catch(need('langchain'));
+const { z } = await import('zod').catch(need('zod'));
+
+export const TESTED_WITH = 'langchain 1.6.11, @langchain/core 1.5.4, @langchain/langgraph 1.7.8, deepagents 1.17.3, zod 4.6.7';
+export const CAPABILITIES = Object.freeze(['send_back', 'errata_inject', 'writeback'] as const);
+export const HARNESS = 'langchain';
+
+export interface Options {
+  client?: Client;
+  /** withsay session label; defaults to the run's `configurable.thread_id`, else a fresh id per run. */
+  session?: string;
+  tiers?: readonly number[];
+  maxRetries?: number;
+  onExhausted?: 'allow' | 'raise';
+  strict?: boolean;
+  errataScope?: 'session' | 'all';
+  tools?: Record<string, 'read' | 'write'>;
+  /** Tools whose written text is checked against active errata (Deep Agents' file tools by default). */
+  writeTools?: string[];
+  /** Argument holding the written text: the first one present is used. */
+  writeArgs?: string[];
+}
+
+/** `report_completion`: only acknowledges; the gate reads the call's arguments from the trace. */
+export const reportCompletion = lc.tool(
+  async (input: { claims?: unknown[] }) => reportCompletionAck(Array.isArray(input?.claims) ? input.claims.length : 0),
+  // A copy: the JSON-schema validator annotates the schema object, and the original is frozen.
+  { name: REPORT_COMPLETION_NAME, description: REPORT_COMPLETION_DESCRIPTION, schema: structuredClone(REPORT_COMPLETION_SCHEMA) as any },
+);
+
+const results = new Map<string, WitnessResult>();
+let latest: WitnessResult | undefined;
+
+/** The last gate result of a session (thread id or `session` option), or of any session. */
+export function lastResult(session?: string): WitnessResult | undefined {
+  return session === undefined ? latest : results.get(session);
+}
+
+interface WState {
+  messages: any[];
+  _withsay_retries?: number;
+  _withsay_session?: string;
+  _withsay_turn?: string;
+}
+
+export function withsayMiddleware(opts: Options = {}): AgentMiddleware {
+  const client = opts.client ?? new Client();
+  const maxRetries = opts.maxRetries ?? 2;
+  const strict = opts.strict ?? false;
+  const writeTools = new Set(opts.writeTools ?? ['write_file', 'edit_file']);
+  const writeArgs = opts.writeArgs ?? ['content', 'new_string'];
+  const recorders = new Map<string, TraceRecorder>();
+  const generated = new Set<string>(); // sessions with no thread id: dropped once their run is released
+  const scope = (s: WState) => (opts.errataScope === 'all' ? null : (s._withsay_session ?? null));
+  const recorder = (s: WState) => {
+    const sid = s._withsay_session ?? '';
+    let r = recorders.get(sid);
+    if (!r) {
+      recorders.set(sid, (r = new TraceRecorder()));
+      r.markPartial(); // state from before this middleware was attached
+    }
+    return r;
+  };
+  /** A daemon call that fails open (§7.3.6): null means "no opinion". */
+  const call = async <T>(fn: () => Promise<T>): Promise<T | null> => {
+    try {
+      return await fn();
+    } catch (e) {
+      failOpen(e, strict);
+      return null;
+    }
+  };
+  const release = (sid: string) => {
+    if (generated.delete(sid)) recorders.delete(sid);
+  };
+
+  return lc.createMiddleware({
+    name: 'withsay',
+    stateSchema: z.object({
+      _withsay_retries: z.number().optional(),
+      _withsay_session: z.string().optional(),
+      _withsay_turn: z.string().optional(),
+    }),
+    tools: [reportCompletion],
+
+    // Once per run: session, turn, retry budget (state persists per thread with a checkpointer).
+    beforeAgent: (state, runtime) => {
+      let sid = opts.session ?? (runtime.configurable?.thread_id as string | undefined);
+      if (sid == null) generated.add((sid = `langchain-${crypto.randomUUID()}`));
+      if (!recorders.has(sid)) {
+        const r = new TraceRecorder();
+        // History this recorder never saw.
+        if (state.messages.some((m: unknown) => lc.AIMessage.isInstance(m) || lc.ToolMessage.isInstance(m))) r.markPartial();
+        recorders.set(sid, r);
+      }
+      return { _withsay_retries: 0, _withsay_session: sid, _withsay_turn: crypto.randomUUID() };
+    },
+
+    // Every model call, including after a jump (JS skips beforeModel then): errata for this call only.
+    wrapModelCall: async (request, handler) => {
+      const errata = await call(() => client.errata(scope(request.state as WState)));
+      if (!errata?.text) return handler(request);
+      const base = request.systemMessage.text;
+      return handler({ ...request, systemMessage: base ? request.systemMessage.concat(`\n\n${errata.text}`) : new lc.SystemMessage(errata.text) });
+    },
+
+    // Every tool call: recorded; a write re-asserting a struck claim is refused before it runs.
+    wrapToolCall: async (request, handler) => {
+      const state = request.state as WState;
+      const { name, args, id } = request.toolCall;
+      const callId = id ?? crypto.randomUUID();
+      const rec = recorder(state);
+      rec.start(callId, name, args);
+      const a = (args ?? {}) as Record<string, unknown>;
+      const text = writeArgs.map((k) => a[k]).find((v): v is string => typeof v === 'string' && v !== '');
+      if (writeTools.has(name) && text !== undefined) {
+        const hit: Erratum | null = await call(() => client.reasserts(text, scope(state)));
+        if (hit) {
+          rec.end(callId, { error: hit.text });
+          return new lc.ToolMessage({ content: hit.text, tool_call_id: id ?? '', name, status: 'error' });
+        }
+      }
+      let out: ToolMessageT | unknown;
+      try {
+        out = await handler(request);
+      } catch (e) {
+        const interrupted = (e as any)?.is_bubble_up === true || request.runtime?.signal?.aborted === true;
+        // An interrupt or abort leaves the outcome unknown: pending, not failed.
+        rec.end(callId, interrupted ? { pending: true } : { error: e instanceof Error ? e.message : String(e) });
+        // Any wrapToolCall makes the ToolNode treat a plain tool error as fatal; keep its no-middleware default
+        // (an error ToolMessage) so attaching withsay changes nothing. Interrupts, aborts, input errors and
+        // other middleware's errors go on to the ToolNode as before.
+        const keep = interrupted || lc.MiddlewareError.isInstance(e) || lc.ToolInvocationError.isInstance(e);
+        if (keep || !(e instanceof Error)) throw e;
+        return new lc.ToolMessage({ content: `${e}\n Please fix your mistakes.`, tool_call_id: id ?? '', name, status: 'error' });
+      }
+      if (lc.ToolMessage.isInstance(out)) {
+        // `status` is undefined on success in JS.
+        if (out.status === 'error') rec.end(callId, { error: out.text });
+        else rec.end(callId, { result: out.content });
+      } else rec.end(callId); // a Command: succeeded, its result is a state update
+      return out as ToolMessageT;
+    },
+
+    // The final answer: witness it, send it back while retries remain.
+    afterModel: {
+      canJumpTo: ['model'],
+      hook: async (state) => {
+        const s = state as WState;
+        const last = s.messages.at(-1);
+        if (!lc.AIMessage.isInstance(last) || last.tool_calls?.length) return;
+        const sid = s._withsay_session ?? '';
+        const r = await call(() =>
+          client.witness({
+            text: last.text || undefined,
+            trace: recorder(s).snapshot(),
+            tools: opts.tools,
+            harness: HARNESS,
+            session: sid,
+            turn: s._withsay_turn ?? null,
+            tiers: opts.tiers ?? [0],
+          }),
+        );
+        if (r) results.set(sid, (latest = r));
+        if (r?.instruction == null) return release(sid);
+        const n = s._withsay_retries ?? 0;
+        if (n < maxRetries) return { messages: [new lc.HumanMessage(r.instruction)], _withsay_retries: n + 1, jumpTo: 'model' as const };
+        if (opts.onExhausted === 'raise') throw new WithsayContradicted(r);
+        release(sid); // the contradiction stays an active erratum
+      },
+    },
+  }) as unknown as AgentMiddleware;
+}
