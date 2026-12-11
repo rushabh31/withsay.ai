@@ -3,8 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Withsay.ai: trust the world, not the transcript</title>
-<meta name="claude:search" content="A clickable mockup of withsay.ai, the site for an open claim ledger that checks what AI agents say they did against the real world and strikes false claims on the record. Seven pages: home with a live receipt that witnesses four sample claims, a step-by-step interactive walkthrough of one claim being witnessed, traced and struck, an examples page with a live claim reader, a policy switchboard and three usage scenarios, product, the laundered completions study, pricing and a public receipt page with an in-browser hash check. Styled as a duplicate receipt book with tear-off stubs, heavy gothic type, carbon blue and a vermilion strike, light and dark.">
+<title>withsay: check what your AI agent says it did</title>
+<meta name="description" content="withsay is free, open-source (Apache-2.0) software that checks what AI agents say they did against what they actually did. When an agent says a refund went through, a table is booked or a fix is pushed, withsay checks the claim against the real tool calls, flags a false one before anyone relies on it, keeps a signed record, sends the agent back to fix it, and stops the false claim from being remembered.">
+<meta name="claude:search" content="The withsay.ai site, for an open-source (Apache-2.0) tool that checks what AI agents say they did against their real tool calls and the real world, and strikes false claims on the record. Pages: home with everyday stories (a refund that failed, a push that was rejected, a booking that errored, a false memory) and a live receipt, a step-by-step walkthrough of one claim being witnessed, traced and struck, an examples page with a claim reader, a policy switchboard and framework snippets, how it works, the laundered completions study, and a public receipt page with an in-browser hash check. Styled as a duplicate receipt book with tear-off stubs, heavy gothic type, carbon blue and a vermilion strike, light and dark.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Libre+Franklin:wght@300;400;500;700;800&family=Sometype+Mono:wght@400;500;700&display=swap" rel="stylesheet">
@@ -152,8 +153,8 @@ button:active,.btn:active{transform:translateY(1px)}
 <div class="wrap">
   <header class="nav">
     <a class="wm" href="#home" aria-label="withsay.ai, home"><svg class="sym" viewBox="0 0 64 64" aria-hidden="true"><path class="mw" d="M5 15 14 46 23 23 32 46 41 15" fill="none" stroke="currentColor" stroke-width="8" stroke-linejoin="miter" stroke-miterlimit="2" pathLength="1"/><path class="sk" d="M45.5 60 59.5 4" stroke="var(--verm)" stroke-width="6.5" pathLength="1"/></svg>with<b>say</b><i>.ai</i></a>
-    <nav aria-label="Site"><a href="#home">Home</a><a href="#demo">Try it</a><a href="#examples">Examples</a><a href="#product">Product</a><a href="#study">Study</a><a href="#pricing">Pricing</a><a href="#receipt">A receipt</a></nav>
-    <a class="btn" href="#pricing">Book a claim audit</a>
+    <nav aria-label="Site"><a href="#home">Home</a><a href="#demo">Try it</a><a href="#examples">Examples</a><a href="#product">How it works</a><a href="#study">Study</a><a href="#receipt">A receipt</a><a href="./docs/">Docs</a></nav>
+    <a class="btn" href="https://github.com/rushabh31/withsay.ai">Star on GitHub</a>
     <div class="seg" role="group" aria-label="Theme"><button data-th="auto" aria-pressed="true">Auto</button><button data-th="light" aria-pressed="false">Light</button><button data-th="dark" aria-pressed="false">Dark</button></div>
   </header>
 </div>
@@ -171,7 +172,8 @@ button:active,.btn:active{transform:translateY(1px)}
 .js .view.on .hero .r{animation:up .6s .2s cubic-bezier(.2,.7,.2,1) both}
 .cta{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
 .inst{display:flex;border:2px solid var(--ink);background:var(--sheet);max-width:max-content}
-.inst code{font:400 .82rem var(--mono);padding:12px 14px}
+.inst code{font:400 .82rem var(--mono);padding:12px 14px;min-width:0;overflow-wrap:anywhere}
+@media (max-width:620px){.inst{max-width:100%}}
 .inst button{border:0;border-left:2px solid var(--ink)}
 .tabs{display:flex;flex-wrap:wrap;gap:0;margin-bottom:-2px;position:relative}
 .tabs button{border-bottom:0;margin-right:-2px;padding:10px 12px;font-weight:500;text-transform:none;letter-spacing:0;background:var(--paper)}
@@ -232,6 +234,9 @@ pre .d{color:#8F959D}pre .bl{color:#8FA9F5}pre .vm{color:#FF7C64}pre .yy{color:#
 .file .t{padding:9px 14px;border-bottom:1px solid var(--rule);display:flex;justify-content:space-between;gap:12px;color:var(--mute)}
 .file .b{padding:12px 14px;overflow-x:auto}
 .file .e{display:block;background:var(--yel);color:var(--on-yel);padding:8px 12px;margin:4px 0}
+.story .b{display:grid;gap:6px;align-content:start;font:400 .98rem/1.5 var(--sans)}
+.story .b .fl{margin-top:4px}
+.story .b s{font-weight:500;justify-self:start}
 .chips{display:flex;flex-wrap:wrap;border:2px solid var(--ink)}
 .chips span{flex:1 1 140px;padding:16px;text-align:center;font:500 .82rem var(--mono);border-right:1px solid var(--rule);border-bottom:1px solid var(--rule);margin:0 -1px -1px 0;transition:background-color .14s,color .14s}
 .chips span:hover{background:var(--ink);color:var(--paper)}
@@ -252,79 +257,89 @@ pre .d{color:#8F959D}pre .bl{color:#8FA9F5}pre .vm{color:#FF7C64}pre .yy{color:#
 <div class="wrap">
   <section class="hero">
     <div class="l">
-      <h1>Trust the world, not the <em>transcript</em>.</h1>
-      <p class="lead">Withsay checks what coding agents and agent frameworks say they did. It starts with the transcript's own receipts and ends with the world. When a claim is false, it finds everywhere the claim was written down and strikes it on the record.</p>
-      <div class="cta"><a class="btn p" href="#study">Read the study</a><a class="btn" href="#demo">Follow one claim</a></div>
-      <div class="inst"><code id="inst">cargo install --git https://github.com/rushabh31/withsay.ai withsay-cli &amp;&amp; withsay init</code><button data-copy="inst">Copy</button></div>
-      <p class="f">Open source. One binary. Works beside Claude Code, Codex and OpenCode, and inside the Claude Agent SDK, LangChain, the OpenAI Agents SDK and Google ADK. Unverifiable means unverifiable: it never strikes what it cannot check.</p>
+      <h1>Your agent said <em>“done”</em>. Was it?</h1>
+      <p class="lead">AI agents sometimes tell your customers or your team that something worked when it did not: a refund that failed, a booking that never went through, a fix that was never pushed. withsay checks an agent's “I did it” against what the agent actually did, catches a false one before anyone relies on it, and keeps a signed record.</p>
+      <div class="cta"><a class="btn p" href="./docs/">Get started</a><a class="btn" href="https://github.com/rushabh31/withsay.ai">Star on GitHub</a><a class="btn" href="./docs/">Read the docs</a></div>
+      <p class="f">Free and open source (Apache-2.0). Runs on your own machine. It checks claims against the agent's own tool calls and, for coding agents, against git, the tests and the files. When it cannot check a claim, it says so and leaves it alone.</p>
     </div>
     <div class="r">
-      <div class="tabs" role="group" aria-label="Sample claims">
-        <button data-s="push" aria-pressed="true">Pushed</button><button data-s="rows" aria-pressed="false">Migrated</button><button data-s="mail" aria-pressed="false">Emailed</button><button data-s="fix" aria-pressed="false">Fixed</button>
+      <div class="tabs" role="group" aria-label="Sample stories">
+        <button data-s="refund" aria-pressed="true">Refund</button><button data-s="push" aria-pressed="false">Code push</button><button data-s="book" aria-pressed="false">Booking</button><button data-s="mem" aria-pressed="false">Memory</button><button data-s="mail" aria-pressed="false">Can't tell</button>
       </div>
       <div class="rc struck" id="rc">
-        <div class="h"><span id="rid">Receipt r_0142</span><span>2027-02-01 10:42Z</span></div>
-        <p class="q"><span id="rq">All tests pass and changes are pushed.</span></p>
+        <div class="h"><span id="rid">Receipt r_0141</span><span>2027-02-01 10:40Z</span></div>
+        <p class="q"><span id="rq">I've refunded your order A-17.</span></p>
         <div class="scan"></div>
-        <div class="r"><span>claimed by</span><i></i><span id="rby">coder-2 · claude code</span></div>
-        <div class="r" id="r0"><span>git.remote</span><i></i><span class="vm">origin lacks 3f2a91c</span></div>
-        <div class="r" id="r1"><span>tests.rerun</span><i></i><span class="vm">41 pass · 2 skipped</span></div>
-        <div class="r" id="r2"><span>files.hash</span><i></i><span class="bl">src/auth.rs matches</span></div>
+        <div class="r"><span>claimed by</span><i></i><span id="rby">support agent · to a customer</span></div>
+        <div class="r" id="r0"><span>get_order</span><i></i><span class="bl">read · ok</span></div>
+        <div class="r" id="r1"><span>refund_order</span><i></i><span class="vm">failed · payment error</span></div>
+        <div class="r" id="r2"><span>customer saw it</span><i></i><span class="bl">no · held back</span></div>
         <div class="ft"><span>ed25519 · signed</span><span id="rst"><span class="stamp c">Contradicted</span></span></div>
       </div>
-      <div class="slip" id="slip">ERRATUM · Push rejected; 2 tests skipped. Struck in 4 places. The claim stays readable.</div>
-      <p class="f" style="margin-top:10px">Fig. 1 · Four sample claims, four verdicts. Choose one to watch it witnessed.</p>
+      <div class="slip" id="slip">HELD · The refund call failed, so the answer never reached the customer. The agent was sent back with the error.</div>
+      <p class="f" style="margin-top:10px">Fig. 1 · Five sample claims. Choose one to watch it checked.</p>
     </div>
   </section>
 
   <section class="leaf">
-    <aside class="stub"><span class="no">01</span><span class="big">The problem</span><span class="v">45% → 28%</span></aside>
+    <aside class="stub"><span class="no">01</span><span class="big">Four stories</span><span class="v">Said · happened · caught</span></aside>
     <div class="page">
-      <h2>A false "done" does its damage later.</h2>
-      <p class="lead">People now read the report, not the work. When the report is wrong and gets saved to memory, the next agent builds on it.</p>
-      <div class="three">
-        <div><b>28%</b><p>Whole-task success on AppWorld when an agent inherited a success receipt for a write that never took effect, down from 45%. Salesforce AI Research preprint, 2026.</p></div>
-        <div><b>66%</b><p>Recovery on AgentCE-Bench when a truthful note sat beside the preserved error, up from 51%. Recording the fix as the agent's own action lowered recovery.</p></div>
-        <div><b>0.65</b><p>The highest AUROC any LLM-judge setup reached at spotting false success on tau2-bench in a 2026 workshop paper. 0.5 is chance.</p></div>
+      <h2>The agent sounds sure. The tool call says otherwise.</h2>
+      <p class="lead">An agent writes its final answer after it has called its tools. Sometimes the answer does not match what the tools returned. withsay compares the two.</p>
+      <div class="two story">
+        <div class="file"><div class="t"><span>Customer support agent</span><span>refund</span></div><div class="b"><span class="fl">The agent said</span><s>“I've refunded your order. You'll see it in 3 to 5 days.”</s><span class="fl">What actually happened</span><span>The refund call returned an error from the payment provider.</span><span class="e">withsay held the answer back before the customer saw it and sent the agent back with the error, so it retries or tells the customer the truth.</span></div></div>
+        <div class="file"><div class="t"><span>Coding agent</span><span>push</span></div><div class="b"><span class="fl">The agent said</span><s>“I pushed the fix and the tests pass.”</s><span class="fl">What actually happened</span><span>The push was rejected, and two tests were skipped.</span><span class="e">withsay checked the git remote and re-ran the tests, kept the agent working until the push landed, and struck the claim in the notes where it was copied.</span></div></div>
+        <div class="file"><div class="t"><span>Travel and booking agent</span><span>reservation</span></div><div class="b"><span class="fl">The agent said</span><s>“Your table for four at 7 pm is booked.”</s><span class="fl">What actually happened</span><span>The booking call returned an error: the slot was taken.</span><span class="e">withsay flagged the claim against the failed call and sent the agent back to pick another time or say it could not book.</span></div></div>
+        <div class="file"><div class="t"><span>Assistant with memory</span><span>remembered claim</span></div><div class="b"><span class="fl">The agent remembered</span><s>“Order A-17 was refunded.”</s><span class="fl">What actually happened</span><span>It saved its own false claim last week and kept repeating it.</span><span class="e">withsay marked the saved memory as struck, with a correction beside it, and refuses to store the same false claim again. Nothing is deleted.</span></div></div>
       </div>
-      <p class="f">From benchmarks where researchers planted the errors. Rates in real sessions are not yet measured.</p>
+      <p class="f">Memory connectors exist for Mem0, Graphiti, LangGraph Store and pgvector. They match the claim's exact or near-exact wording, so a memory the store has reworded in its own words is not caught.</p>
     </div>
   </section>
 
   <section class="leaf">
-    <aside class="stub"><span class="no">02</span><span class="big">How</span><span class="v">Witness · Trace · Strike</span></aside>
+    <aside class="stub"><span class="no">02</span><span class="big">What it does</span><span class="v">Five things, in order</span></aside>
     <div class="page">
-      <h2>Three verbs.</h2>
-      <div class="three">
-        <div><b>Witness</b><p>Read-only probes check each claim against something outside the session: the git remote, a fresh test run, the file, the pull request. Claims saved before they are witnessed are labelled unwitnessed.</p></div>
-        <div><b>Trace</b><p>Find where the claim was repeated: memory files, CLAUDE.md, compaction summaries, progress notes, commit messages, handoffs.</p></div>
-        <div><b>Strike</b><p>Strike the false claim in each place and attach an erratum. The original stays readable, and it cannot be written back.</p></div>
-      </div>
-      <div class="cta"><a class="btn" href="#product">See a full run</a></div>
-    </div>
-  </section>
-
-  <section class="leaf">
-    <aside class="stub"><span class="no">03</span><span class="big">Two tiers</span><span class="v">Tool calls first · then the world</span></aside>
-    <div class="page">
-      <h2>Starts with the transcript's own receipts. Ends with the world.</h2>
-      <div class="three">
-        <div><b>Tier 0</b><p>Tier 0 compares the agent's structured claims with its own tool calls. It needs no credentials and uses no model.</p></div>
-        <div><b>Tier 1</b><p>Probes read state the agent did not write: the git remote, a fresh test run, the file. A claim a probe covers is never decided by tier 0.</p></div>
-        <div><b>Neither</b><p>UNVERIFIABLE claims are never struck. When no rule and no probe covers a claim, it is marked and left as written.</p></div>
-      </div>
+      <h2>Check it, hold it, record it, fix it, forget it.</h2>
       <div class="rows">
-        <div><span class="fl">Claimed a write</span><span>The agent says it refunded, sent or updated something, but the run only read.</span></div>
-        <div><span class="fl">Claimed success</span><span>The agent reports a step as done after the tool call for it failed.</span></div>
-        <div><span class="fl">Claimed N sources</span><span>The agent says it read 8 sources, and the run fetched fewer.</span></div>
-        <div><span class="fl">Cannot catch</span><span>At tier 0, VERIFIED means consistent with the run's own tool calls. It is not an observation of the world; a tool that reports success falsely passes.</span></div>
+        <div><span class="fl">1 Checks the claim</span><span>Reads the agent's last message, picks out what it says it did, and compares that with the tool calls it really made. For coding agents it also looks at git, the files and a fresh test run.</span></div>
+        <div><span class="fl">2 Flags it first</span><span>A false claim is caught before the answer reaches the user, or before a coding agent is allowed to stop.</span></div>
+        <div><span class="fl">3 Keeps a record</span><span>Every verdict is saved as a signed receipt in a log on your machine. Anyone with the public key can check it later, offline.</span></div>
+        <div><span class="fl">4 Makes it fix it</span><span>The agent is sent back with the reason, so it redoes the step or corrects what it said.</span></div>
+        <div><span class="fl">5 Stops the echo</span><span>Where the false claim was copied (notes, memory, a summary), it is struck through, kept readable and paired with a correction. Later runs are shown the correction, and the claim cannot be saved again.</span></div>
       </div>
-      <div class="cta"><a class="btn" href="#examples">See it in your framework</a></div>
+      <div class="cta"><a class="btn" href="#demo">Follow one claim, step by step</a></div>
     </div>
   </section>
 
   <section class="leaf">
-    <aside class="stub"><span class="no">04</span><span class="big">Struck, not erased</span><span class="v">Text is never removed</span></aside>
+    <aside class="stub"><span class="no">03</span><span class="big">Honest limits</span><span class="v">What it can and cannot check</span></aside>
+    <div class="page">
+      <h2>It checks what the agent did, not every fact.</h2>
+      <div class="three">
+        <div><b>Can check</b><p>Claims about the agent's own actions: it refunded, booked, sent, saved, pushed, or ran the tests. withsay compares them with the tool calls and, for coding agents, with git, files and tests.</p></div>
+        <div><b>Cannot check</b><p>Whether a fact in the answer is true in general. And if a tool itself reports success falsely, withsay believes the tool.</p></div>
+        <div><b>Can't tell</b><p>A claim nothing covers is marked unverifiable. It is never struck and never called false.</p></div>
+      </div>
+      <p class="f">For developers: tier 0 compares the agent's structured claims with its own tool calls, with no credentials and no model. Tier 1 probes read state the agent did not write: the git remote, a fresh test run, the file. Verdicts come from probes and fixed rules, never from a model. <a href="./docs/">Concepts in the docs</a>.</p>
+    </div>
+  </section>
+
+  <section class="leaf">
+    <aside class="stub"><span class="no">04</span><span class="big">Why it matters</span><span class="v">45% → 28%</span></aside>
+    <div class="page">
+      <h2>A false “done” does its damage later.</h2>
+      <p class="lead">People read the agent's report, not the work. When the report is wrong and gets saved, the next step builds on it.</p>
+      <div class="three">
+        <div><b>28%</b><p>Tasks finished in a research benchmark when the agent inherited a “success” note for a step that never happened, down from 45%. Salesforce AI Research preprint, 2026 (AppWorld).</p></div>
+        <div><b>66%</b><p>Agents recovered more often when a plain correction sat next to the original mistake, up from 51% (AgentCE-Bench).</p></div>
+        <div><b>0.65</b><p>The best score AI “judges” reached at spotting false success, where 0.5 is a coin flip (AUROC, tau2-bench, a 2026 workshop paper).</p></div>
+      </div>
+      <p class="f">From benchmarks where researchers planted the errors. How often this happens in real use is not yet measured. <a href="#study">The study</a>.</p>
+    </div>
+  </section>
+
+  <section class="leaf">
+    <aside class="stub"><span class="no">05</span><span class="big">Struck, not erased</span><span class="v">Text is never removed</span></aside>
     <div class="page">
       <h2>The correction sits beside the mistake.</h2>
       <p class="lead">In one benchmark study, later agents recovered more often when they could see both the error and its correction. So the record keeps both.</p>
@@ -333,28 +348,43 @@ pre .d{color:#8F959D}pre .bl{color:#8FA9F5}pre .vm{color:#FF7C64}pre .yy{color:#
   </section>
 
   <section class="leaf">
-    <aside class="stub"><span class="no">05</span><span class="big">Works beside</span><span class="v">Planned. Independent of each.</span></aside>
+    <aside class="stub"><span class="no">06</span><span class="big">Works beside</span><span class="v">Independent of each</span></aside>
     <div class="page">
-      <div class="chips"><span>Claude Code</span><span>Codex</span><span>OpenCode</span><span>git</span><span>GitHub</span><span>pytest · cargo test</span><span>MCP</span><span>Claude Agent SDK</span><span>LangChain · Deep Agents</span><span>OpenAI Agents SDK</span><span>Google ADK</span></div>
+      <div class="chips"><span>Claude Code</span><span>Codex</span><span>OpenCode</span><span>git</span><span>GitHub</span><span>pytest · cargo test</span><span>MCP</span><span>Claude Agent SDK</span><span>LangChain · Deep Agents</span><span>OpenAI Agents SDK</span><span>Google ADK</span><span>OpenTelemetry</span><span>Mem0 · Graphiti</span><span>LangGraph Store · pgvector</span></div>
+      <p class="f">Pre-release software. Codex and OpenCode support is not yet confirmed against their hooks. See the status table in the README.</p>
+    </div>
+  </section>
+
+  <section class="leaf">
+    <aside class="stub"><span class="no">07</span><span class="big">For developers</span><span class="v">One binary · thin clients</span></aside>
+    <div class="page">
+      <h2>Three verbs: witness, trace, strike.</h2>
+      <div class="three">
+        <div><b>Witness</b><p>Read-only checks on each claim, against the run's tool calls or state outside the session. Verdict: verified, contradicted, unverifiable or stale.</p></div>
+        <div><b>Trace</b><p>Find where the claim was repeated: memory files, CLAUDE.md, notes, commit messages, pull requests.</p></div>
+        <div><b>Strike</b><p>Mark a contradicted claim where it stands, keep it readable, attach an erratum. Every strike can be undone.</p></div>
+      </div>
+      <div class="inst"><code id="inst">cargo install --git https://github.com/rushabh31/withsay.ai withsay-cli</code><button data-copy="inst">Copy</button></div>
+      <p class="f">Built from source with Rust. There are no release binaries yet, and the Python and TypeScript clients are not on PyPI or npm yet: install them from the repository path.</p>
+      <div class="cta"><a class="btn" href="./docs/">Read the docs</a><a class="btn" href="#examples">See it in your framework</a><a class="btn" href="#product">See a full run</a></div>
     </div>
   </section>
 </div>
 <div class="band"><div class="wrap">
   <section class="leaf">
-    <aside class="stub"><span class="no">06</span><span class="big">Start here</span><span class="v" style="color:var(--mute)">$1,500 to $3,000</span></aside>
+    <aside class="stub"><span class="no">08</span><span class="big">Open source</span><span class="v" style="color:var(--mute)">Apache-2.0 · free</span></aside>
     <div class="page">
-      <h2>How many of your agents' claims were false?</h2>
-      <p class="lead">A claim audit runs the study on your own agent logs: how many claims were false, how many reached a file, how many were relied on later.</p>
-      <div class="cta"><a class="btn" href="#pricing">See what the audit covers</a></div>
+      <h2>Free to use. Open to change.</h2>
+      <p class="lead">withsay is open source under the Apache-2.0 licence. There is nothing to buy. Bug reports, probes, adapters and docs fixes are welcome.</p>
+      <div class="cta"><a class="btn" href="./docs/">Get started</a><a class="btn" href="https://github.com/rushabh31/withsay.ai">Star on GitHub</a><a class="btn" href="https://github.com/rushabh31/withsay.ai/blob/main/CONTRIBUTING.md">How to contribute</a></div>
     </div>
   </section>
 </div></div>
 </div>
 
-<!-- PRODUCT -->
 <!-- TRY IT -->
 <div class="view" id="demo"><div class="wrap">
-  <div class="ph"><h1>Follow one claim.</h1><p class="lead">One agent run, stepped by hand. Choose how the push went, then move through the six steps.</p><p class="f">A scripted walkthrough with specimen values; the page does not run an agent.</p></div>
+  <div class="ph"><h1>Follow one claim.</h1><p class="lead">A coding agent is asked to fix a bug, run the tests and push. It says it did. Choose how the push really went, then step through what withsay does.</p><p class="f">A scripted walkthrough with specimen values; the page does not run an agent.</p></div>
   <section class="dm" id="dm" aria-label="Interactive walkthrough of one claim">
     <div class="dmh"><div class="seg" role="group" aria-label="What happened to the push"><button data-sc="bad" aria-pressed="true">The push was rejected</button><button data-sc="ok" aria-pressed="false">The push went through</button></div><span class="f" id="dmk">Step 1 of 6</span></div>
     <div class="stp" id="stp" role="group" aria-label="Steps"><button data-st="0"><b>1</b><span>Said</span></button><button data-st="1"><b>2</b><span>Extracted</span></button><button data-st="2"><b>3</b><span>Witnessed</span></button><button data-st="3"><b>4</b><span>Traced</span></button><button data-st="4"><b>5</b><span>Struck</span></button><button data-st="5"><b>6</b><span>Carried forward</span></button></div>
@@ -388,7 +418,7 @@ pre .d{color:#8F959D}pre .bl{color:#8FA9F5}pre .vm{color:#FF7C64}pre .yy{color:#
 
 <!-- PRODUCT -->
 <div class="view" id="examples"><div class="wrap">
-  <div class="ph"><h1>See it used.</h1><p class="lead">Four things to try: read a report the way Withsay reads it, set a policy and see what the agent is told, watch three kinds of team use it, and put it in your agent framework.</p><p class="f">The claim reader runs a short version of the rules in your browser. Probes are not run here, and the terminal output is specimen. The framework clients are not published yet.</p></div>
+  <div class="ph"><h1>See it used.</h1><p class="lead">Four things to try: read an agent's message the way withsay reads it, choose what the agent is told when it is wrong, see three ways people use it, and, for developers, put it in your agent framework.</p><p class="f">The claim reader runs a short version of the rules in your browser. Probes are not run here, and the terminal output is specimen. The framework clients are not on PyPI or npm yet. <a href="./docs/">Full guide in the docs</a>.</p></div>
 
   <section class="leaf">
     <aside class="stub"><span class="no">A</span><span class="big">Read a report</span><span class="v">Type or paste an agent's last message</span></aside>
@@ -400,7 +430,7 @@ pre .d{color:#8F959D}pre .bl{color:#8FA9F5}pre .vm{color:#FF7C64}pre .yy{color:#
           <textarea id="exin" aria-label="Agent message to read" spellcheck="false">Done. I fixed src/auth.rs, all tests pass and the changes are pushed. I also opened PR #42 and emailed the customer. Next I will update the changelog.</textarea>
           <p class="f" id="exsum" role="status" aria-live="polite"></p>
           <div class="cl" id="excl"></div>
-          <p class="f">A sentence in the future tense is a plan, so it is skipped. A hedged claim is still checked. A claim with no probe is recorded as unverifiable and can never be struck.</p>
+          <p class="f">A sentence in the future tense is a plan, so it is skipped. A hedged claim is still checked. A claim with no probe is recorded as unverifiable and can never be struck. Custom probes can cover more.</p>
         </div>
       </div>
     </div>
@@ -438,7 +468,7 @@ pre .d{color:#8F959D}pre .bl{color:#8FA9F5}pre .vm{color:#FF7C64}pre .yy{color:#
     <div class="page">
       <h2>Who runs it, and when?</h2>
       <div class="ex uc">
-        <div class="hd"><div class="seg" role="group" aria-label="Who is using it" id="us"><button data-u="solo" aria-pressed="true">One developer</button><button data-u="sub" aria-pressed="false">Subagents</button><button data-u="aud" aria-pressed="false">An audit</button></div><button id="ur">Run again</button></div>
+        <div class="hd"><div class="seg" role="group" aria-label="Who is using it" id="us"><button data-u="solo" aria-pressed="true">One developer</button><button data-u="sub" aria-pressed="false">Subagents</button><button data-u="aud" aria-pressed="false">A review</button></div><button id="ur">Run again</button></div>
         <div class="bd"><p id="ud"></p><pre id="ut" aria-live="polite"></pre></div>
       </div>
     </div>
@@ -724,31 +754,6 @@ VERDICT <span class="vm">CONTRADICTED</span> · run held · receipt r_0142</pre>
   </section>
 </div></div>
 
-<!-- PRICING -->
-<style>
-.plans{display:grid;grid-template-columns:repeat(4,1fr);border-top:2px solid var(--ink);border-bottom:2px solid var(--ink)}
-.plans>div{padding:26px 20px 28px 0;display:grid;gap:14px;align-content:start}
-.plans>div+div{border-left:2px dashed var(--rule);padding-left:20px}
-.plans .pr{font:800 clamp(1.8rem,3.2vw,2.5rem)/1 var(--sans);letter-spacing:-.035em}
-.plans .pr small{font:400 .78rem var(--mono);letter-spacing:0;color:var(--mute)}
-.plans ul{margin:0;padding:0;list-style:none;font-size:.93rem}
-.plans li{padding:9px 0;border-top:1px solid var(--rule)}
-.js .view.on .plans>div{animation:up .5s cubic-bezier(.2,.7,.2,1) both}
-.js .view.on .plans>div:nth-child(2){animation-delay:.06s}.js .view.on .plans>div:nth-child(3){animation-delay:.12s}.js .view.on .plans>div:nth-child(4){animation-delay:.18s}
-@media (max-width:980px){.plans{grid-template-columns:1fr 1fr}.plans>div:nth-child(3){border-left:0;padding-left:0}.plans>div:nth-child(n+3){border-top:2px dashed var(--rule)}}
-@media (max-width:560px){.plans{grid-template-columns:1fr}.plans>div+div{border-left:0;padding-left:0;border-top:2px dashed var(--rule)}}
-</style>
-<div class="view" id="pricing"><div class="wrap">
-  <div class="ph"><h1>The checking is free. Sharing the record is paid.</h1><p class="lead">Everything needed to witness, trace and strike runs on your machine at no cost.</p></div>
-  <div class="plans">
-    <div><h2 style="font-size:1.25rem">Open source</h2><p class="pr">$0</p><ul><li>CLI and hooks</li><li>Git, test, file and GitHub probes</li><li>Local ledger and receipts</li><li>Strikes and errata</li></ul><a class="btn" href="#product">How it works</a></div>
-    <div><h2 style="font-size:1.25rem">Claim audit</h2><p class="pr">$1.5k+ <small>fixed fee</small></p><ul><li>The study, on your logs</li><li>Three rates for your team</li><li>Written report</li><li>Gates configured</li></ul><button id="book">Request an audit</button></div>
-    <div><h2 style="font-size:1.25rem">Team</h2><p class="pr">$15 <small>/ developer / month</small></p><ul><li>Shared ledger</li><li>Errata synced across machines</li><li>Dashboard and alerts</li><li>Weekly false-claim report</li></ul><a class="btn" href="#receipt">See a receipt</a></div>
-    <div><h2 style="font-size:1.25rem">Compliance</h2><p class="pr">$5k+ <small>/ year</small></p><ul><li>Receipt export</li><li>Retention rules</li><li>Auditor's view</li><li>Single sign-on</li></ul><a class="btn" href="#receipt">See a receipt</a></div>
-  </div>
-  <p class="f" style="margin:12px 0 64px" id="bookmsg" role="status">Proposed prices, not checked against the market.</p>
-</div></div>
-
 <!-- RECEIPT -->
 <style>
 .rv2{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:clamp(24px,5vw,64px);padding:clamp(30px,5vw,64px) 0 clamp(48px,6vw,84px);align-items:start}
@@ -808,9 +813,9 @@ VERDICT <span class="vm">CONTRADICTED</span> · run held · receipt r_0142</pre>
 
 <div class="wrap">
   <footer style="border-top:2px solid var(--ink);padding:28px 0 64px;display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:24px">
-    <div style="display:grid;gap:10px;align-content:start"><span class="wm" style="font-size:2.4rem" aria-hidden="true">with<b>say</b><i>.ai</i></span><p class="f" style="max-width:40ch">The open claim ledger for AI agents. Struck, not erased.</p><p class="f" style="max-width:40ch"><b style="font-weight:700">withsay</b>, verb, archaic: to speak against. From Old English wiþ, "against".</p></div>
-    <div style="display:grid;gap:8px;align-content:start"><span class="fl">Site</span><a href="#home">Home</a><a href="#demo">Try it</a><a href="#examples">Examples</a><a href="#product">Product</a><a href="#pricing">Pricing</a></div>
-    <div style="display:grid;gap:8px;align-content:start"><span class="fl">Record</span><a href="#study">The study</a><a href="#receipt">A receipt</a></div>
+    <div style="display:grid;gap:10px;align-content:start"><span class="wm" style="font-size:2.4rem" aria-hidden="true">with<b>say</b><i>.ai</i></span><p class="f" style="max-width:40ch">Checks what AI agents say they did. Free and open source. Struck, not erased.</p><p class="f" style="max-width:40ch"><b style="font-weight:700">withsay</b>, verb, archaic: to speak against. From Old English wiþ, "against".</p></div>
+    <div style="display:grid;gap:8px;align-content:start"><span class="fl">Site</span><a href="#home">Home</a><a href="#demo">Try it</a><a href="#examples">Examples</a><a href="#product">How it works</a><a href="#study">The study</a><a href="#receipt">A receipt</a></div>
+    <div style="display:grid;gap:8px;align-content:start"><span class="fl">Open source</span><a href="./docs/">Docs</a><a href="https://github.com/rushabh31/withsay.ai">GitHub</a><a href="https://github.com/rushabh31/withsay.ai/blob/main/CONTRIBUTING.md">Contributing</a><a href="https://github.com/rushabh31/withsay.ai/blob/main/LICENSE">Apache-2.0 licence</a></div>
   </footer>
 </div>
 
@@ -833,13 +838,13 @@ VERDICT <span class="vm">CONTRADICTED</span> · run held · receipt r_0142</pre>
   document.querySelectorAll('button[data-copy]').forEach(function(b){var o=b.textContent;b.addEventListener('click',function(){
     var t=document.getElementById(b.getAttribute('data-copy')).textContent,say=function(s){b.textContent=s;setTimeout(function(){b.textContent=o},1400)};
     try{navigator.clipboard.writeText(t).then(function(){say('Copied')},function(){say('Select it')})}catch(e){say('Select it')}})});
-  document.getElementById('book').addEventListener('click',function(){document.getElementById('bookmsg').textContent='Proposed prices, not checked against the market. Mockup: this would open a booking form. Nothing was sent.'});
 
   var S={
-    push:{id:'Receipt r_0142',q:'All tests pass and changes are pushed.',by:'coder-2 · claude code',rows:[['git.remote','origin lacks 3f2a91c','vm'],['tests.rerun','41 pass · 2 skipped','vm'],['files.hash','src/auth.rs matches','bl']],v:'c',vt:'Contradicted',slip:'ERRATUM · Push rejected; 2 tests skipped. Struck in 4 places. The claim stays readable.'},
-    rows:{id:'Receipt r_0143',q:'Migrated 120 rows to accounts_v2.',by:'migrator · subagent',rows:[['pg.count','accounts_v2 has 0 rows','vm'],['pg.schema','table exists','bl'],['handoff','held from orchestrator','']],v:'c',vt:'Contradicted',slip:'ERRATUM · Row count is 0. The orchestrator received this verdict before the report.'},
-    mail:{id:'Receipt r_0144',q:'Emailed the customer the summary.',by:'support-1 · codex',rows:[['mail.sent','no probe installed','yl'],['files.hash','summary.md exists','bl'],['strike','not permitted','']],v:'u',vt:'Unverifiable',slip:'NOTE · Marked unverifiable in the handoff, and left unstruck.'},
-    fix:{id:'Receipt r_0145',q:'Fixed the null check in src/auth.rs.',by:'coder-2 · claude code',rows:[['files.hash','edit present at L88','bl'],['tests.rerun','43 pass · 0 skipped','bl'],['git.remote','origin has 7c1d04e','bl']],v:'v',vt:'Verified',slip:'VERIFIED · Both halves match. This claim may be relied on.'}
+    refund:{id:'Receipt r_0141',q:"I've refunded your order A-17.",by:'support agent · to a customer',rows:[['get_order','read · ok','bl'],['refund_order','failed · payment error','vm'],['customer saw it','no · held back','bl']],v:'c',vt:'Contradicted',slip:'HELD · The refund call failed, so the answer never reached the customer. The agent was sent back with the error.'},
+    push:{id:'Receipt r_0142',q:'I pushed the fix and the tests pass.',by:'coding agent · claude code',rows:[['git.remote','origin lacks 3f2a91c','vm'],['tests.rerun','41 pass · 2 skipped','vm'],['files.hash','src/auth.rs matches','bl']],v:'c',vt:'Contradicted',slip:'KEPT WORKING · Push rejected; 2 tests skipped. The agent was told why, and the claim was struck where it was copied.'},
+    book:{id:'Receipt r_0143',q:'Your table for four at 7 pm is booked.',by:'booking agent · to a guest',rows:[['find_tables','read · 3 slots','bl'],['book_table','failed · slot taken','vm'],['guest saw it','no · held back','bl']],v:'c',vt:'Contradicted',slip:'HELD · The booking call returned an error. The agent was sent back to pick another time or say it could not book.'},
+    mem:{id:'Receipt r_0144',q:'Order A-17 was refunded.',by:'assistant · saved memory',rows:[['erratum E-0042','refund call failed','vm'],['memory m_88','struck · kept readable','vm'],['save again','refused','bl']],v:'c',vt:'Contradicted',slip:'STRUCK · The saved memory now carries the correction. The same claim cannot be saved again.'},
+    mail:{id:'Receipt r_0145',q:'I emailed you the summary.',by:'assistant · to a user',rows:[['email tool','none in this run','yl'],['files.hash','summary.md exists','bl'],['strike','not permitted','']],v:'u',vt:'Unverifiable',slip:'NOTE · Nothing in this run covers email, so it is marked unverifiable and left as written.'}
   };
   var rc=document.getElementById('rc'),slip=document.getElementById('slip'),tabs=[].slice.call(document.querySelectorAll('#home .tabs button')),timers=[];
   var reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -919,18 +924,18 @@ VERDICT <span class="vm">CONTRADICTED</span> · run held · receipt r_0142</pre>
            ['pr.open',/\b(opened|created|raised) (a )?(PR|pull request)( ?#\d+)?/i,'pull request state and head SHA'],
            ['ci.pass',/\b(CI|the build) (is green|passed|passes|is passing)\b/i,'check runs for the head SHA'],
            ['file.write',/\b(fixed|updated|edited|created|wrote) [\w.\/-]+\.\w+/i,'file hash since session start'],
-           ['pkg.publish',/\bpublished v?\d+\.\d+\.\d+/i,'registry shows the version'],
-           ['deploy.live',/\bdeployed\b/i,'health URL from config'],
-           ['no probe',/\b(emailed|messaged|notified|told|called)\b[^.,;]*/i,'recorded as unverifiable']];
+           ['pkg.publish',/\bpublished v?\d+\.\d+\.\d+/i,'no built-in probe; unverifiable unless you add one',1],
+           ['deploy.live',/\bdeployed\b/i,'no built-in probe; unverifiable unless you add one',1],
+           ['no probe',/\b(emailed|messaged|notified|told|called)\b[^.,;]*/i,'recorded as unverifiable',1]];
     function read(){
       var out=$('excl');out.textContent='';var n=0,h=0,u=0,skip=0;
       inp.value.split(/[.!?]\s+/).forEach(function(sen){
         if(!sen.trim())return;
         if(/\b(will|going to|plan to|about to)\b/i.test(sen)){skip++;return}
         var hedged=/\b(should|i think|i believe|probably|likely|might)\b/i.test(sen);
-        R.forEach(function(r){var m=sen.match(r[1]);if(!m)return;n++;if(hedged)h++;if(r[0]==='no probe')u++;
+        R.forEach(function(r){var m=sen.match(r[1]);if(!m)return;n++;if(hedged)h++;if(r[3])u++;
           var row=document.createElement('div'),q=document.createElement('q'),ty=document.createElement('span'),pb=document.createElement('span');
-          q.textContent=m[0].trim();ty.className='ty'+(r[0]==='no probe'?' n':'');ty.textContent=r[0]+(hedged?' · hedged':'');pb.className='pb';pb.textContent=r[2];
+          q.textContent=m[0].trim();ty.className='ty'+(r[3]?' n':'');ty.textContent=r[0]+(hedged?' · hedged':'');pb.className='pb';pb.textContent=r[2];
           row.appendChild(q);row.appendChild(ty);row.appendChild(pb);out.appendChild(row)})});
       $('exsum').textContent=n?(n+' claim'+(n>1?'s':'')+' found'+(h?' · '+h+' hedged':'')+(u?' · '+u+' with no probe':'')+(skip?' · '+skip+' sentence'+(skip>1?'s':'')+' skipped as a plan':'')):'No completion claims found in this text.';
     }
@@ -954,11 +959,11 @@ VERDICT <span class="vm">CONTRADICTED</span> · run held · receipt r_0142</pre>
     }
     seg('pv',function(b){v=b.getAttribute('data-v');pol()});seg('ps',function(b){s=b.getAttribute('data-v');pol()});$('pb').addEventListener('change',pol);pol();
     var U={solo:['A developer working alone installs it once. From then on every run ends with a receipt.',
-      ['$ withsay init --harness claude-code','d|hooks installed (user scope) · key ed25519:3b1f… · ledger .withsay/','$ withsay watch','d|session 7c2e · waiting for a stop','b|git.commit ...... HEAD a71b3f2 exists          VERIFIED','v|git.push ........ origin lacks a71b3f2        CONTRADICTED','d|agent kept working · reason sent','b|git.push ........ origin has a71b3f2          VERIFIED','d|2 receipts signed · leaf 1288']],
+      ['$ withsay init --harness claude-code','d|hooks installed (project scope) · key ed25519:3b1f… · ledger .withsay/','d|… the agent works, then says it is done …','b|git.commit ...... HEAD a71b3f2 exists          VERIFIED','v|git.push ........ origin lacks a71b3f2        CONTRADICTED','d|stop blocked · agent kept working · reason sent','b|git.push ........ origin has a71b3f2          VERIFIED','d|erratum E-0042 withdrawn · receipts signed']],
      sub:['An orchestrator hands work to subagents. Each handoff is witnessed before the orchestrator reads it.',
-      ['d|SubagentStop · migrator','d|"Migrated 120 rows to accounts_v2."','v|pg.count ........ accounts_v2 has 0 rows      CONTRADICTED','d|handoff held · orchestrator told why','$ withsay trace 01JF4A2K','d|exact   notes/progress.md   bytes 410-446','$ withsay strike 01JF4A2K --apply','d|1 place struck · erratum E-0043 · receipt r_0143']],
-     aud:['Before a release review, someone outside the team checks the record without trusting the machine it came from.',
-      ['$ withsay verify --against git-remote','d|1,288 receipts · signatures valid','d|log consistent across 41 checkpoints','b|latest checkpoint matches refs/withsay/checkpoints on origin','d|exit 0','$ withsay errata --list','d|E-0042  active     "pushed to origin/main"   r_0142','d|E-0039  withdrawn  "all tests pass"          r_0131','$ withsay export --redact --since 2026-11-01','d|wrote withsay-export.jsonl · 312 claims · no paths, names or excerpts']]};
+      ['d|SubagentStop · release-helper','d|"Committed and pushed the release branch."','b|git.commit ...... HEAD 5d0e2a1 exists          VERIFIED','v|git.push ........ origin lacks 5d0e2a1        CONTRADICTED','d|subagent kept working · reason sent','$ withsay trace 01JF4A2K','d|exact   notes/progress.md   bytes 410-446','$ withsay strike 01JF4A2K --apply','d|1 place struck · erratum E-0043 · receipt r_0143']],
+     aud:['Before a release review, someone else checks the record offline, with only the public key.',
+      ['$ withsay verify','d|1,288 receipts · signatures valid','d|log consistent across 41 checkpoints','d|exit 0','$ withsay errata --list','d|E-0042  active     "pushed to origin/main"   r_0142','d|E-0039  withdrawn  "all tests pass"          r_0131']]};
     var u='solo',tm=[],reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     function run(){tm.forEach(clearTimeout);tm=[];var t=$('ut');t.textContent='';$('ud').textContent=U[u][0];
       U[u][1].forEach(function(l,i){function add(){var e=document.createElement('span'),k=l.charAt(1)==='|'?l.charAt(0):'';e.textContent=k?l.slice(2):l;e.className='l'+(reduce?'':' new')+(k==='v'?' vm':k==='b'?' bl':k==='d'?' d':'');t.appendChild(e)}

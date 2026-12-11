@@ -1,6 +1,6 @@
 # withsay.ai website
 
-- `index.html`: the site. One self-contained file with seven hash-routed views (home, try it, examples, product, study, pricing, a receipt). It is built from `docs/source/website-mockup.html`. The copy is unchanged except for the framework changes (items 18 to 22 below); the top "Mockup of withsay.ai" banner was removed at the owner's request, and the in-page specimen notes stay.
+- `index.html`: the site. One self-contained file with six hash-routed views (home, try it, examples, how it works, study, a receipt). It was built from `docs/source/website-mockup.html`; items 23 and 24 below record the open-source and plain-language rewrite, which removed the pricing view. The in-page specimen notes stay.
 - `brand.html`: the brand style guide, copied from `docs/source/brand-style-guide.html` with one bug fix (item 12 below).
 
 ## View locally
@@ -15,7 +15,7 @@ The Auto / Light / Dark control at the right of the header switches the theme an
 
 ## Changes from the mockup
 
-1. The header "Book a claim audit" button is now secondary, not primary. Rule: "One primary button per view". With it primary, Home and Try it each had two.
+1. (Superseded by item 23.) The header "Book a claim audit" button is now secondary, not primary. Rule: "One primary button per view". With it primary, Home and Try it each had two.
 2. Primary button hover text uses `var(--paper)`, not `#fff`. Rule: five colours only. Bug: `#fff` on dark-theme blue was 2.3:1.
 3. The receipt page shows `OK` in mono caps instead of the three ✓ glyphs. Rule: "Icons: none beyond the symbol. A label in mono caps does the work an icon would."
 4. The ink band ("Start here") sets its own `--mute` and `--blue` per theme, and the hard-coded `#A3A8AF` was removed. Rule: Access, 4.5:1 for text and 3:1 for lines. In dark mode the label was 1.9:1, and the focus outline on the band was 1.9:1 in both themes.
@@ -24,7 +24,7 @@ The Auto / Light / Dark control at the right of the header switches the theme an
 7. Reduced motion: section content and the top rule no longer stay 22 px offset until scrolled into view. Rule: "every animation is skipped and the end state appears at once".
 8. Added a `button:disabled` style, copied from the guide, so the walkthrough's Back button at step 1 no longer looks active. Bug.
 9. Added `.chip[hidden]{display:none}`. Bug: `display:inline-flex` overrode `hidden`, so the claim chips showed at step 1 before any claim had been extracted.
-10. "Request an audit" now adds its mockup message after "Proposed prices, not checked against the market." Before, it replaced that sentence. Requirement: keep the in-page disclaimers.
+10. (Removed with the pricing view, item 23.) "Request an audit" now adds its mockup message after "Proposed prices, not checked against the market." Before, it replaced that sentence. Requirement: keep the in-page disclaimers.
 11. Copy buttons store their label once. Bug: a double click left the button reading "Copied".
 12. Segmented and tab buttons (`.seg`, `.tabs`) invert on hover, in both pages. Bug: their `background:var(--paper)` came after the generic `button:hover` rule, so hovered text was paper on paper (1:1).
 13. The header has the guide's Auto / Light / Dark theme control (`.seg`, group label "Theme", `aria-pressed`). Bug: the dark tokens existed but nothing could select them, so a visitor on a light OS never saw dark. The choice is saved in `localStorage` (`withsay-theme`); a one-line script in `<head>` sets `data-theme` on `<html>` before first paint, so there is no flash. Auto removes the attribute and follows the OS.
@@ -37,6 +37,9 @@ The Auto / Light / Dark control at the right of the header switches the theme an
 20. Examples has a new section D, "In your framework", after "Who runs it, and when?". Seven tabs: Start, Claude Agent SDK, LangChain create_agent · Deep Agents, OpenAI Agents SDK, Google ADK, MCP, Any code, each with the §12 caption. A Python / TypeScript switch (`.seg`) appears on the tabs that have a TypeScript adapter. The tabs reuse `.tabs` but are a real tablist: `role="tab"`, `aria-selected`, roving `tabindex`, Arrow / Home / End keys. Without JavaScript every panel shows. Install lines use repository paths (`pip install ./clients/python`, `npm install ./clients/typescript`) until the clients are published.
 21. The hero sample-claim script now binds only `#home .tabs button`. Bug: with a second `.tabs` on the site it would also have bound the framework tabs.
 22. Product "What it does not do" gains a "Tier 0 is not the world" row.
+
+23. Open source, no pricing. withsay is Apache-2.0 and free, so the pricing view, its CSS (`.plans`) and script (`#book`, `#bookmsg`), the nav and footer Pricing links, the header "Book a claim audit" button and the home audit band were removed. Calls to action are now "Get started" and "Read the docs" (both `./docs/`, the docs site built from `docs/site`; point "Get started" at the quick-start page once its URL is fixed) and "Star on GitHub". The nav has a Docs link, the header button is "Star on GitHub" (secondary), and the last home band is an open-source note linking `CONTRIBUTING.md` and the licence. The meta description no longer mentions pricing.
+24. Plain language. The home view leads with four everyday stories (a refund call that failed, a rejected push, a booking error, a false claim saved to memory) told as what the agent said, what happened and what withsay did, then five plain steps, the limits, the research figures, and a short "For developers" section with the install line and the three verbs. The hero receipt plays five samples, one of them UNVERIFIABLE. Demo copy that named commands or probes this version does not have was corrected: the "Three teams" terminal no longer shows `withsay watch`, `verify --against git-remote` or `withsay export`, the subagent scenario uses `git.push` instead of a `pg.count` probe, and the claim reader labels `pkg.publish` and `deploy.live` as having no built-in probe.
 
 Snippets follow §7 to §9 of the design. §12 asks that each be copied from a marked region of an `examples/` file; those files did not exist when this was written, so the snippets must be re-checked against `examples/` once it lands.
 

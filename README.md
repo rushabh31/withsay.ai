@@ -1,4 +1,36 @@
-# withsay
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/withsay-banner-dark.svg">
+  <source media="(prefers-color-scheme: light)" srcset="assets/withsay-banner-light.svg">
+  <img src="assets/withsay-banner-light.svg" alt="withsay.ai logo beside a receipt where the claim &quot;I refunded your order.&quot; is struck through in red because the refund call failed, stamped CONTRADICTED" width="1000">
+</picture>
+
+### Check what AI agents say they did against what really happened.
+
+**[Website](http://rushabh.info/withsay.ai/)** · **[Docs](http://rushabh.info/withsay.ai/docs/)** · **[Contributing](CONTRIBUTING.md)**
+
+An open claim ledger. Verdicts come from probes and fixed rules, never from a model.
+
+<p>
+  <a href="https://github.com/rushabh31/withsay.ai/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/rushabh31/withsay.ai/ci.yml?branch=main&label=CI"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-23408E"></a>
+  <img alt="Rust 1.95+" src="https://img.shields.io/badge/Rust-1.95%2B-B7410E?logo=rust&logoColor=white">
+  <img alt="Python 3.10+" src="https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white">
+  <img alt="TypeScript, Node 20+" src="https://img.shields.io/badge/TypeScript-Node_20%2B-3178C6?logo=typescript&logoColor=white">
+</p>
+
+</div>
+
+---
+
+## What it does
+
+AI agents end their work with a report: "I refunded your order", "pushed to main", "all tests pass". Usually the report is right. Sometimes the agent is mistaken or over-confident, and nobody notices until a customer or a teammate does. Withsay.ai compares each claim with evidence the agent did not write, such as the agent's own tool calls, git, the file system or a re-run of the tests, and records the verdict.
+
+An example. A support agent tells a customer "I refunded your order." The `refund_order` call it made actually failed, and it never made a successful one. Withsay.ai sees the claim, finds no successful refund call behind it, and marks it `CONTRADICTED`. The framework adapter sends the answer back to the agent before the customer reads it, and an erratum stays on record so later runs do not repeat the claim. Had the refund gone through, the claim would be `VERIFIED`; a claim nothing can check is `UNVERIFIABLE`, never guessed.
+
+## How it works
 
 Withsay.ai checks an agent's completion claims against state the agent did not write. When an agent says "pushed to origin/main" or "all tests pass", Withsay.ai runs a read-only probe (git, the file system, a sandboxed test re-run, GitHub) and records a verdict as a signed receipt in a local, append-only log that anyone with the public key can verify offline. Verdicts come from probes and fixed rules, never from a model. A claim no probe covers is reported as unverifiable, not as false.
 
@@ -117,14 +149,23 @@ In hook mode (`withsay hook …`, `withsay errata --inject …`) the process alw
 
 ## Documentation
 
+- Website: <http://rushabh.info/withsay.ai/>, and the documentation site: <http://rushabh.info/withsay.ai/docs/>
 - User guide: [`docs/book`](docs/book/src/SUMMARY.md) (an mdBook; build with `mdbook build docs/book`)
 - Receipt format, byte layouts and test vectors: [`spec/receipt-v0.1.md`](spec/receipt-v0.1.md) (draft)
 - Website and brand: [`website/`](website/)
 
 ## What it does not defend against
 
-The agent being checked runs on the same machine, as the same user, as Withsay.ai. A fully adversarial agent with unrestricted shell access can defeat any local tool: it can edit user-level hooks and config, or read the signing key. Withsay.ai is built for agents that are mistaken or over-confident. Against deliberate tampering it makes the change leave evidence (a broken signature, a missing checkpoint, a changed config hash) rather than prevent it. Entries written after the last checkpoint can be dropped without proof, and checkpoint anchoring outside the machine is not available before v0.5.
+The agent being checked runs on the same machine, as the same user, as Withsay.ai. A fully adversarial agent with unrestricted shell access can defeat any local tool: it can edit user-level hooks and config, or read the signing key. Withsay.ai is built for agents that are mistaken or over-confident. Against deliberate tampering it makes the change leave evidence (a broken signature, a missing checkpoint, a changed config hash) rather than prevent it. Entries written after the last checkpoint can be dropped without proof, and checkpoint anchoring outside the machine is not available yet (planned for v0.7+).
 
-## Licence
+## Contributing
 
-Apache-2.0. See [LICENSE](LICENSE).
+Contributions are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to build and test the Rust workspace, the Python and TypeScript clients and the examples, and how design changes are proposed. Every pull request needs agreement to the [Contributor License Agreement](CLA.md), given by ticking a box in the pull request template. Please read the [Code of Conduct](CODE_OF_CONDUCT.md), and report security problems privately as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+The code in this repository is licensed under the [Apache License 2.0](LICENSE) and will stay so. See also [NOTICE](NOTICE).
+
+The project may later offer separately licensed paid offerings, for example a hosted service or commercial add-ons. Those will live outside this repository or be clearly marked as not covered by the Apache License. Contributions are accepted under the [Contributor License Agreement](CLA.md) so that this stays possible; contributors keep the copyright in their work.
+
+The withsay and withsay.ai names and the logo are not licensed under Apache-2.0. See [TRADEMARKS.md](TRADEMARKS.md).
