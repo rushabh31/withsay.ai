@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""Lint spec/conformance/revocation/cases.json. Standard library only; exits 0 when fine."""
+import base64, binascii, json, os, re, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+RULES = ["not_effective", "leak_tagged", "leak_marker", "echo", "unreadable", "truncated", "empty",
+         "route_unproven", "not_observed", "control_found", "control_not_observed"]
+WITHDRAWN = set(RULES[:9])
+CONTROL = {"control_found", "unreadable", "control_not_observed"}
+RED_TEAM = {1: "paraphrase", 2: "embedding", 3: "untested-route", 4: "format", 5: "weak-marker", 6: "split",
+            7: "glyph", 8: "top-k", 9: "wrong-tenant", 10: "control-elsewhere", 11: "time",
+            12: "stale-declaration", 13: "echo", 14: "nested", 15: "wrapper"}
+EFFECTIVE = {"2020-01-01T00:00:00Z", "2999-01-01T00:00:00Z"}
+LEAKS = {"leak_tagged", "leak_marker"}
+MIB4 = 4 * 1024 * 1024
+BANNED = re.compile(r"\b(clean|deleted|erased|purged|removed|compliant|compliance|safe|gone|forgotten)\b", re.I)
+ALLOWED_SENTENCE = "this does not show the source is gone"
+BAD = [(re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"), "email"),
+       (re.compile(r"https?://|www\.|\.(com|org|net|io|ai)\b", re.I), "url"),
+       (re.compile(r"(^|\s)(/[\w.-]+){2,}|[A-Za-z]:\\|~/"), "path"),
+       (re.compile(r"rushabh|patel|anthropic|openai|google|microsoft|amazon|globex|acme", re.I), "real name")]
+
+errors = []
+
+
+def err(case, msg):
+    errors.append(f"{case}: {msg}")
+
+
+def fold(s):
+    return " ".join("".join(c if c.isalnum() else " " for c in s.lower()).split())
+
+
+def occurs(marker, text):
+    return f" {fold(marker)} " in f" {fold(text)} "
+
+
+def strings(o):
+    if isinstance(o, str):
+        yield o
+    elif isinstance(o, dict):
+        for k, v in o.items():
+            yield k
+            yield from strings(v)
+    elif isinstance(o, list):
+        for v in o:
+            yield from strings(v)
+
+
+def check_source(c, label, src, markers, limit_ok):
+    if not (isinstance(src, dict) and isinstance(src.get("id"), str) and 1 <= len(src["id"]) <= 64):
+        return err(c, f"{label}: bad source id")
+    has_t, has_s = "text" in src, "sha256" in src
+    if has_t == has_s:
+        return err(c, f"{label}: exactly one of text and sha256")
+    if has_s and not re.fullmatch(r"[0-9a-f]{64}", src["sha256"]):
+        err(c, f"{label}: sha256 is not 64 lower-case hex")
+    if has_t and len(src["text"].encode()) > MIB4:
+        err(c, f"{label}: text over 4 MiB")
+    if not (isinstance(markers, list) and 1 <= len(markers) <= 16):
+        return err(c, f"{label}: 1 to 16 markers")
+    for m in markers:
+        if not 12 <= len(fold(m)) <= 512:
+            err(c, f"{label}: marker outside 12..512 folded characters: {m[:30]!r}")
+        if has_t and not occurs(m, src["text"]):
+            err(c, f"{label}: marker absent from its source text: {m[:30]!r}")
+
+
+def check_request(c, r):
+    w, ctl, routes = r.get("withdrawal", {}), r.get("control"), r.get("routes", [])
+    check_source(c, "withdrawal", w.get("source"), w.get("markers"), True)
+    if w.get("effective") not in EFFECTIVE:
+        err(c, "effective must be 2020-01-01T00:00:00Z or 2999-01-01T00:00:00Z")
+    for k, lim in (("tenant", 128), ("purpose", 128), ("by", 128)):
+        v = w.get(k)
+        if v is not None and not (isinstance(v, str) and 1 <= len(v) <= lim):
+            err(c, f"{k} out of range")
+    if "tenant" not in w:
+        err(c, "tenant required")
+    if ctl:
+        check_source(c, "control", ctl.get("source"), ctl.get("markers"), True)
+        ws, cs = w.get("source", {}), ctl.get("source", {})
+        if ws.get("id") == cs.get("id"):
+            err(c, "control has the withdrawal's source id")
+        wf = {fold(m) for m in w.get("markers", [])}
+        if wf & {fold(m) for m in ctl.get("markers", [])}:
+            err(c, "a withdrawn marker equals a control marker")
+        for m in w.get("markers", []):
+            if "text" in cs and occurs(m, cs["text"]):
+                err(c, "a withdrawn marker occurs in the control text")
+        for m in ctl.get("markers", []):
+            if "text" in ws and occurs(m, ws["text"]):
+                err(c, "a control marker occurs in the withdrawn text")
+    if not 1 <= len(routes) <= 8:
+        return err(c, "1 to 8 routes")
+    names = [x.get("name") for x in routes]
+    if len(set(names)) != len(names) or not all(isinstance(n, str) and 1 <= len(n) <= 100 for n in names):
+        err(c, "route names must be unique, 1 to 100 characters")
+    total = 0
+    for x in routes:
+        if x.get("kind") == "retrieval":
+            items, queries = x.get("items", []), x.get("queries", [])
+            if len(items) > 2000 or len(queries) > 64:
+                err(c, "items over 2000 or queries over 64")
+            if "complete" in x and not isinstance(x["complete"], bool):
+                err(c, "complete must be a boolean")
+            total += sum(len(i.get("text", "").encode()) for i in items) + sum(len(q.encode()) for q in queries)
+        elif x.get("kind") == "resume":
+            try:
+                total += len(base64.b64decode(x["checkpoint_b64"], validate=True))
+            except (KeyError, binascii.Error):
+                err(c, "checkpoint_b64 is not standard base64")
+        else:
+            err(c, "unknown route kind")
+    if total > MIB4:
+        err(c, "request text over 4 MiB")
+    un = r.get("unobserved", [])
+    if len(un) > 32 or set(un) & set(names):
+        err(c, "unobserved over 32 names or equal to a tested route")
+
+
+def check_expect(c, case):
+    r, e = case["request"], case["expect"]
+    if "error" in e:
+        if e != {"error": "bad_request"}:
+            err(c, "an error expect is exactly {error: bad_request}")
+        return
+    if set(e) != {"status", "routes"}:
+        return err(c, "expect has status and routes")
+    names = [x["name"] for x in r["routes"]]
+    if [x["name"] for x in e["routes"]] != names:
+        err(c, "expect routes must list the request's routes in order")
+    has_ctl = bool(r.get("control"))
+    rules = []
+    for x in e["routes"]:
+        if x["rule"] not in WITHDRAWN:
+            err(c, f"bad withdrawn rule {x['rule']}")
+        if has_ctl != (x["control"] is not None) or (x["control"] is not None and x["control"] not in CONTROL):
+            err(c, f"control rule {x['control']!r} does not fit the request")
+        rules.append(x["rule"])
+    if any(x in LEAKS for x in rules):
+        want = "leak"
+    elif all(x == "not_observed" for x in rules) and not r.get("unobserved"):
+        want = "not_observed"
+    else:
+        want = "incomplete"
+    if e["status"] != want:
+        err(c, f"status {e['status']} but the routes give {want}")
+    if r["withdrawal"]["effective"] == "2999-01-01T00:00:00Z" and any(x != "not_effective" for x in rules):
+        err(c, "a check before effective can only be not_effective")
+
+
+def main():
+    with open(os.path.join(HERE, "cases.json")) as f:
+        cases = json.load(f)
+    with open(os.path.join(HERE, "wire.json")) as f:
+        wire = json.load(f)
+    if len(cases) < 48:
+        err("corpus", f"{len(cases)} cases, need at least 48")
+    ids = [c["id"] for c in cases]
+    for i in {i for i in ids if ids.count(i) > 1}:
+        err(i, "duplicate id")
+    seen = {x: 0 for x in RULES}
+    rt = {n: 0 for n in RED_TEAM.values()}
+    for case in cases:
+        c = case["id"]
+        if set(case) != {"id", "why", "tags", "request", "expect"}:
+            err(c, "keys must be id, why, tags, request, expect")
+            continue
+        if not case["why"].startswith("section 19."):
+            err(c, "why must name the row of section 19")
+        for n, tag in RED_TEAM.items():
+            if f"red-team {n} ({tag})" in case["why"]:
+                if tag not in case["tags"]:
+                    err(c, f"why names red-team {n} but the tag {tag} is missing")
+                rt[tag] += 1
+        e = case["expect"]
+        if "error" not in e:
+            check_request(c, case["request"])
+            for x in e.get("routes", []):
+                for k in (x["rule"], x["control"]):
+                    if k in seen:
+                        seen[k] += 1
+        check_expect(c, case)
+        for s in strings({k: v for k, v in case.items() if k != "expect"}):
+            for rx, what in BAD:
+                if rx.search(s):
+                    err(c, f"{what} found in {s[:40]!r}")
+            if BANNED.search(s):
+                err(c, f"banned word in {s[:40]!r}")
+    for r, n in seen.items():
+        if n < 3:
+            err("coverage", f"rule {r} has {n} cases, need 3")
+    for t, n in rt.items():
+        if n < 2:
+            err("coverage", f"red-team tag {t} has {n} cases, need 2")
+    if set(wire) < {"request", "result"}:
+        err("wire.json", "needs request and result")
+    for s in strings(wire.get("result", {})):
+        if BANNED.search(s.replace(ALLOWED_SENTENCE, "")):
+            err("wire.json", f"banned word in {s[:40]!r}")
+    for e in errors:
+        print("lint:", e)
+    if not errors:
+        print(f"lint ok: {len(cases)} cases; per rule: " + ", ".join(f"{k}={v}" for k, v in seen.items()))
+        print("red-team: " + ", ".join(f"{k}={v}" for k, v in rt.items()))
+    return 1 if errors else 0
+
+
+sys.exit(main())

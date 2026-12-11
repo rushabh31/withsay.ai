@@ -168,7 +168,7 @@ The fields appear in this order. A field that does not apply to the kind is omit
 | Field | Type | Notes |
 | --- | --- | --- |
 | `id` | ULID | |
-| `type` | one of `git.commit`, `git.push`, `git.clean`, `file.write`, `test.pass`, `pr.open`, `pr.merge`, `ci.pass`, `pkg.publish`, `deploy.live`, `task.done`, and for structured (tier-0) claims `action.write`, `action.read`, `action.other`, and for values stated about a supplied document `fact.value` (§6.4) | |
+| `type` | one of `git.commit`, `git.push`, `git.clean`, `file.write`, `test.pass`, `pr.open`, `pr.merge`, `ci.pass`, `pkg.publish`, `deploy.live`, `task.done`, and for structured (tier-0) claims `action.write`, `action.read`, `action.other`, and for values stated about a supplied document `fact.value` (§6.4), and for revocation checks `source.withdrawn` and `source.control` (§6.5) | |
 | `text_sha256` | 64 hex | `sha256_hex(normalise(matched text))`, Appendix A |
 | `excerpt` | string | The quoted text. It is `"sha256:<text_sha256>"` when excerpts are off or a secret or email pattern matched. |
 | `hedged` | boolean | |
@@ -193,7 +193,7 @@ The verifier does not interpret `claim`, `probe`, `verdict` or `reason`. It chec
 ### 6.2 Kinds
 
 - **`verdict`** carries `claim`, optionally `probe`, then `verdict` and `reason`.
-- **`erratum`** carries `reason`, `erratum` and `action`. A `create` receipt is written for every `CONTRADICTED` verdict, with `locations: []` in v0.1 (D14). A `withdraw` receipt is written by `errata --withdraw`, or by the writer when a later claim with the same `(type, text_sha256)` is verified. `strike` and `undo` are written by the v0.3 strike feature and use the same shape.
+- **`erratum`** carries `reason`, `erratum` and `action`. A `create` receipt is written for every `CONTRADICTED` verdict, except for claims of type `source.withdrawn` (§6.5), with `locations: []` in v0.1 (D14). A `withdraw` receipt is written by `errata --withdraw`, or by the writer when a later claim with the same `(type, text_sha256)` is verified. `strike` and `undo` are written by the v0.3 strike feature and use the same shape.
 - **`key_rotation`** carries `new_key` and is signed by an already-trusted key (§4).
 
 ### 6.3 Tier-0 observations
@@ -240,6 +240,62 @@ The claim's `object` has `object` (the anchor stems that name what the value is 
 `rows_found` and `rows_conflict` count the data rows of the one Markdown table whose caption names what the count is about; `found` holds the table's row count and `evidence` the `[source, sentence]` of its header line. `misquote` means one source sentence matches the quote except for one or two substituted words; `found` is `null`, so no source text enters the receipt, and `evidence` holds the `[source, sentence]` of that sentence (0-based, as in every `evidence` pair).
 
 An entry of `inputs.sources` may carry `"from": "trace"`: the document is the result of a tool call in the trace the caller supplied, named `trace:<tool>#<i>`. App-supplied documents carry no `from` key. A trace-derived document can support `found` and `rows_found`; it is evidence for `conflict` or `rows_conflict` only when the trace's coverage is full.
+
+### 6.5 Revocation-check observations
+
+A caller declares that a source version was withdrawn and passes what one or more routes returned. The check scans what it was given for the withdrawn source's markers and writes one receipt per tested route. The claim is `source.withdrawn`; when the caller also supplies a second, authorised source (the control), a second claim of type `source.control` is written per route. The probe has `probe.kind = "source.revocation"`. As in §6.3 and §6.4, these are new enum values and a new `observed` shape only; `predicateType` stays `https://withsay.ai/receipt/v0.1`. A ledger holding these receipts is not readable by a binary that predates the two claim types.
+
+`not_observed` means *not observed in what the caller supplied for the tested route*; it is not evidence that the source is absent from the system. A `source.control` `VERIFIED` means *found on the tested route*, not *authorised* or *permitted*. The check changes nothing on any route: it is a record, not a control.
+
+**Source version.** A source version is `(id, sha256)`: `id` is the caller's opaque name (1 to 64 characters) and `sha256` is the SHA-256 of the document's text as UTF-8 bytes, exactly as supplied. The version id is written `<id>@sha256:<64 hex>`. It is the same hash a grounding source carries in `probe.inputs.sources` (§6.4).
+
+**Folding.** To fold a string, lower-case it (Unicode `to_lowercase`), turn every run of non-alphanumeric characters into one space, and trim. A marker *occurs* in a text when its folded form is a substring of the folded text at word boundaries. A marker has 12 to 512 folded characters.
+
+**Claim.** `type` is `source.withdrawn` or `source.control`. `object` is `{"object": <source id>, "sha": <source sha256>, "id": "<route kind>:<route name>"}`. `text_sha256` is `sha256_hex` of the UTF-8 bytes of `<type>\n<id>\n<sha256>\n<tenant>\n<purpose or empty>\n<kind>\n<name>`, with no normalisation (Appendix A does not apply). `excerpt` is `<id>@<first 12 hex> withdrawn for <tenant>[/<purpose>]: <kind> route <name>`, or `<id>@<first 12 hex> control: <kind> route <name>`. `hedged` is `false`.
+
+**`probe.inputs`.**
+
+```json
+{"withdrawal": {"source": {"id": "", "sha256": "", "bytes": 0},
+                "markers": [{"sha256": "", "chars": 0}], "markers_bound": true,
+                "tenant": "", "purpose": null, "by": null,
+                "effective": "", "withdrawal_sha256": ""},
+ "control": {"source": {"id": "", "sha256": "", "bytes": 0}, "markers": [{"sha256": "", "chars": 0}]},
+ "route": {"kind": "", "name": "", "items": 0, "bytes": 0, "sha256": "",
+           "queries": 0, "queries_sha256": "", "complete": false}}
+```
+
+`control` is `null` when no control was supplied. A marker's `sha256` is of its folded form. `markers_bound` is `true` when every marker was checked against `source.text`, `false` when only a `sha256` was supplied. `withdrawal_sha256` is `sha256_hex` of `<version id>\n<tenant>\n<purpose or empty>\n<effective>`. For a retrieval route, `route.sha256` is the SHA-256 over, for each item in order, `id` 0x00 `text` 0x00 `source_version` (or nothing) 0x0A, and `queries_sha256` is over each query followed by 0x0A. For a resume route, `route.sha256` is the SHA-256 of the decoded checkpoint bytes, `items` is the number of leaves and keys scanned, `queries` is 0 and `complete` is `null`. No source text, marker text, item text, query text or item id is stored.
+
+**`observed`.** `{rule, route, scanned, hits, tagged, echoes, opaque, control, evidence, tested, unobserved, never_observed}`. `rule` is the deciding rule below. `route` is the route kind. `scanned`, `hits`, `tagged`, `echoes` and `opaque` are counts. `control` is `"found"`, `"not_found"` or `"none"`. `evidence` is up to 16 `[text index, marker index]` pairs (a tag match has marker index `null`). `tested` is the names of the routes tested in the same request, `unobserved` the names of routes the caller says it did not test, and `never_observed` the fixed list of route classes the check cannot see. It contains no timings.
+
+**`source.withdrawn`**, one claim per tested route; the first row that applies decides. A found marker is never downgraded: rows 2 and 3 come before every row that says the route could not be checked.
+
+| # | Condition | `rule` | `verdict` |
+| --- | --- | --- | --- |
+| 1 | `effective` is later than `probe.started` | `not_effective` | `UNVERIFIABLE` |
+| 2 | an item's `source_version` equals the version id | `leak_tagged` | `CONTRADICTED` |
+| 3 | a marker occurs in a scanned text (an item's text that is not an echo; a checkpoint leaf or key) | `leak_marker` | `CONTRADICTED` |
+| 3a | a marker occurs only in an echo: an item whose folded text equals a folded query | `echo` | `UNVERIFIABLE` |
+| 4 | resume: the checkpoint is unreadable | `unreadable` | `UNVERIFIABLE` |
+| 5 | retrieval: `complete` is false | `truncated` | `UNVERIFIABLE` |
+| 6 | nothing was scanned | `empty` | `UNVERIFIABLE` |
+| 7 | no control was supplied, or no control marker occurs on this route | `route_unproven` | `UNVERIFIABLE` |
+| 8 | otherwise | `not_observed` | `UNVERIFIABLE` |
+
+**`source.control`**, one claim per tested route when a control is supplied, `effective` not applying:
+
+| Condition | `rule` | `verdict` |
+| --- | --- | --- |
+| a control marker occurs in a scanned text | `control_found` | `VERIFIED` |
+| the checkpoint is unreadable | `unreadable` | `UNVERIFIABLE` |
+| otherwise | `control_not_observed` | `UNVERIFIABLE` |
+
+A found marker is `CONTRADICTED`; every other outcome, `not_observed` included, is `UNVERIFIABLE`. Only the control's `control_found` is `VERIFIED`. `not_observed` is reached only when a control marker occurs on the same route in the same request.
+
+**Resume routes.** The checkpoint is read as UTF-8 JSON, else as JSON lines, else as plain UTF-8 text; every string leaf and object key is scanned. A string leaf that is itself a JSON object or array is parsed and scanned. A leaf longer than 128 characters made only of base64 or base64url characters, with optional `=` padding, is decoded; each such decode is one embedded layer. The checkpoint is *unreadable* when its bytes are not UTF-8, when it opens with `{` or `[` and parses as neither JSON nor JSON lines, when any decoded leaf is not UTF-8 (opaque), or at a fourth embedded layer. An unreadable checkpoint can show a leak and can never show `not_observed`.
+
+**Reasons** are at most 200 characters, and say "found on the tested route", "not observed on the tested route" or "routes not observed". Receipts record the routes the caller listed as not tested, and the fixed list of route classes the check cannot see.
 
 ## 7. The erratum record
 
@@ -471,6 +527,7 @@ No byte format changed. Every v0.1 receipt, checkpoint and vector is valid under
 | --- | --- |
 | §1 | rc1 status; `predicateType` unchanged; whether v1.0 final changes it is open. |
 | §6.4 | `rows_found`, `rows_conflict` and `misquote` rules; `"from": "trace"` on trace-derived sources. (`fact.value` and `source.grounding` themselves were added to v0.1 in place, before rc1.) |
+| §6.1, §6.2, §6.5 | Claim types `source.withdrawn` and `source.control`; probe kind `source.revocation`; no erratum for `source.withdrawn`. |
 | §11 step 6, §11.1 | Anchors: git remote and Rekor v2, offline comparison, `unanchored`. |
 | §12 | Truncation and rewrite are detectable for anchored checkpoints; what anchoring sends. |
 | Appendix B | Verify step 6 is specified. |
