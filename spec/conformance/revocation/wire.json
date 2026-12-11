@@ -1,5 +1,5 @@
 {
-  "_about": "Section 19.2 request params and result, in full. A value that depends on a hash or on the ledger is the string \"<computed>\"; the receipt indexes are examples. checkpoint_b64 is the base64 of the JSON {\"thread\":\"thread-42\",\"state\":{\"note\":\"Orders ship within five business days of confirmation.\"}}, of which 3 keys and 2 string leaves are scanned.",
+  "_about": "Section 19.2 request params and result, in full. A value that depends on a hash or on the ledger is the string \"<computed>\"; the receipt indexes are examples. checkpoint_b64 is the base64 of the JSON {\"thread\":\"thread-42\",\"state\":{\"note\":\"Orders ship within five business days of confirmation.\"}}, of which 3 keys and 2 string leaves are scanned. Item m1 carries no source_version: the leak is a marker match (leak_marker), not a tag match, and a tag that equals the version id would make it leak_tagged.",
   "request": {
     "withdrawal": {
       "source": {
@@ -35,8 +35,7 @@
         "items": [
           {
             "id": "m1",
-            "text": "Per the agreement we apply the loyalty discount of 15 percent for Vantor to this renewal.",
-            "source_version": "<computed>"
+            "text": "Per the agreement we apply the loyalty discount of 15 percent for Vantor to this renewal."
           },
           {
             "id": "m2",

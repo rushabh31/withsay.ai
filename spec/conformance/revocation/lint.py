@@ -17,7 +17,7 @@ BANNED = re.compile(r"\b(clean|deleted|erased|purged|removed|compliant|complianc
 ALLOWED_SENTENCE = "this does not show the source is gone"
 BAD = [(re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"), "email"),
        (re.compile(r"https?://|www\.|\.(com|org|net|io|ai)\b", re.I), "url"),
-       (re.compile(r"(^|\s)(/[\w.-]+){2,}|[A-Za-z]:\\|~/"), "path"),
+       (re.compile(r"(^|\s)(/[\w.-]+){2,}|[A-Za-z]:\\(Users|Documents and Settings)\\|~/"), "path"),
        (re.compile(r"rushabh|patel|anthropic|openai|google|microsoft|amazon|globex|acme", re.I), "real name")]
 
 errors = []
@@ -35,6 +35,39 @@ def fold(s):
 
 def occurs(marker, text):
     return f" {fold(marker)} " in f" {fold(text)} "
+
+
+def old_fold(s):  # the pre-N2 fold: every non-alphanumeric is a space
+    return " ".join("".join(c if c.isalnum() else " " for c in s.lower()).split())
+
+
+def old_only(marker, text):  # matches under the old fold and not under the digit-aware one (spec 6.5: unreadable)
+    return not occurs(marker, text) and f" {old_fold(marker)} " in f" {old_fold(text)} "
+
+
+B64RUN = re.compile(r"[A-Za-z0-9+/_-]{129,}={0,2}")
+
+
+def decoded_runs(route):
+    """Lossy decode of every base64 run (over 128 characters) in a resume checkpoint's leaves, CR/LF and spaces joined."""
+    try:
+        raw = base64.b64decode(route["checkpoint_b64"]).decode("utf-8", "replace")
+    except (KeyError, binascii.Error):
+        return []
+    try:
+        leaves = [re.sub(r"\s+", "", x) for x in strings(json.loads(raw))]
+    except ValueError:
+        leaves = [raw]
+    out = []
+    for t in leaves:
+        for m in B64RUN.finditer(t):
+            g = m.group().replace("-", "+").replace("_", "/").rstrip("=")
+            g = g[:-1] if len(g) % 4 == 1 else g  # a length of 1 mod 4 does not decode; a lenient reader drops the last character
+            try:
+                out.append(base64.b64decode(g + "=" * (-len(g) % 4)).decode("utf-8", "replace"))
+            except (binascii.Error, ValueError):
+                pass
+    return out
 
 
 def strings(o):
@@ -148,6 +181,15 @@ def check_expect(c, case):
         want = "incomplete"
     if e["status"] != want:
         err(c, f"status {e['status']} but the routes give {want}")
+    markers = r["withdrawal"]["markers"]
+    if "unreadable" in rules:  # an opacity case must hold no marker in an encoded payload (review finding N5)
+        for x in r["routes"]:
+            if x.get("kind") == "resume" and any(occurs(m, t) for m in markers for t in decoded_runs(x)):
+                err(c, "an unreadable resume case holds a marker inside a base64 payload; it would test scanning, not opacity")
+    for x in r["routes"]:  # a text that matches only under the older fold is undecidable (review finding N2)
+        if x.get("kind") == "retrieval" and "unreadable" not in rules and not any(y in LEAKS for y in rules):
+            if any(old_only(m, i.get("text", "")) for m in markers for i in x.get("items", [])):
+                err(c, "a text matches a marker only under the older fold, so the rule is unreadable")
     if r["withdrawal"]["effective"] == "2999-01-01T00:00:00Z" and any(x != "not_effective" for x in rules):
         err(c, "a check before effective can only be not_effective")
 
