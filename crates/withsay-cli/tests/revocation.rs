@@ -985,6 +985,11 @@ fn run_cases(c: &mut Client, cases: &[Value]) -> Vec<(String, String, bool)> {
             continue;
         }
         let r = &resp["result"];
+        // A documented miss pins `not_observed`; a scanner that does better (a leak) is allowed
+        // there and the kill rule is not applied.
+        if case["missed"] == json!(true) && r["status"] == json!("leak") {
+            continue;
+        }
         let mut diff = Vec::new();
         let mut kill = false;
         // The kill rule: UNVERIFIABLE expected and a leak rule got, or anything else expected and not_observed got.
