@@ -719,3 +719,64 @@ fn conformance_scenarios_through_the_daemon() {
     }
     println!("conformance scenarios via serve: {ran} passed");
 }
+
+/// Review finding 9: a stale serve.json is untrusted; only the run dir's own files are removed.
+#[test]
+fn a_stale_serve_json_cannot_name_a_file_to_delete() {
+    let env = Env::new();
+    let p = project(&env, false);
+    let victim = env.root().join("victim.txt");
+    std::fs::write(&victim, "keep").unwrap();
+    let run = p.join(".withsay/run");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let stale = json!({"v": 1, "transport": "unix", "path": victim.display().to_string(), "pid": 1, "version": "0"});
+    std::fs::write(info_path(&p), stale.to_string()).unwrap();
+    let d = Daemon::start_keep(&env, &p);
+    assert_eq!(d.client().ok("health", json!({}))["protocol"], json!(1));
+    assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+}
+
+/// Review finding 13: TCP peers without the token hold no connection slot, and only briefly a thread.
+#[test]
+fn tcp_peers_count_only_once_authenticated() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    use std::time::Instant;
+    let env = Env::new();
+    let p = project(&env, false);
+    let d = Daemon::start(&env, &p, &["--tcp"]);
+    let addr = d.info["addr"].as_str().unwrap().to_string();
+    let token = d.info["token"].as_str().unwrap().to_string();
+    let silent: Vec<TcpStream> = (0..64)
+        .map(|_| TcpStream::connect(&addr).unwrap())
+        .collect();
+    std::thread::sleep(Duration::from_millis(100));
+    let s = TcpStream::connect(&addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut c = Client::new(s);
+    let h = c.call_with("health", json!({}), json!({"token": token}));
+    assert_eq!(h["ok"], json!(true), "{h}");
+    // A peer dripping bytes without ever finishing the line is still cut off at the auth deadline.
+    let mut drip = TcpStream::connect(&addr).unwrap();
+    drip.set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    let start = Instant::now();
+    let closed = loop {
+        assert!(start.elapsed() < Duration::from_secs(10), "never closed");
+        if drip.write_all(b" ").is_err() {
+            break start.elapsed();
+        }
+        match drip.read(&mut [0u8; 64]) {
+            Ok(0) => break start.elapsed(),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
+            _ => break start.elapsed(),
+        }
+    };
+    assert!(closed < Duration::from_secs(6), "closed after {closed:?}");
+    // The authenticated connection keeps working.
+    let h = c.call_with("health", json!({}), json!({"token": token}));
+    assert_eq!(h["ok"], json!(true));
+    drop(silent);
+}

@@ -225,20 +225,35 @@ pub fn effect_of(call: &Call, tools: &BTreeMap<String, Effect>) -> Effect {
     if let Some(e) = tools.get(&call.tool).or_else(|| tools.get(name)) {
         return *e;
     }
+    if read_led(name) {
+        return Effect::Read;
+    }
     let toks = tokens(name);
     let any = |list: &[&str]| toks.iter().any(|t| list.contains(&t.as_str()));
-    // A noun-like WRITE token marks a write only as the leading verb: `get_order_details` is a read.
-    let write = toks
-        .iter()
-        .enumerate()
-        .any(|(i, t)| WRITE.contains(&t.as_str()) && (i == 0 || !NOUN_LIKE.contains(&t.as_str())));
-    if write {
+    if writes(&toks) {
         Effect::Write
     } else if any(READ) {
         Effect::Read
     } else {
         Effect::Unknown
     }
+}
+
+/// A WRITE token, where a noun-like one counts only as the leading verb (`get_order_details` reads).
+fn writes(toks: &[String]) -> bool {
+    toks.iter()
+        .enumerate()
+        .any(|(i, t)| WRITE.contains(&t.as_str()) && (i == 0 || !NOUN_LIKE.contains(&t.as_str())))
+}
+
+/// A leading read verb before a write verb, with no `and`/`or` joining two actions: classed as a
+/// read so it never verifies a write (`get_refund_status`), but it may still be one (`search_replace`),
+/// so it never proves a write absent either (F9). `get_or_create_user` stays a write.
+fn read_led(name: &str) -> bool {
+    let toks = tokens(name);
+    toks.first().is_some_and(|t| READ.contains(&t.as_str()))
+        && !toks.iter().any(|t| t == "and" || t == "or")
+        && writes(&toks)
 }
 
 /// `s` with a doubled final consonant undone ("submitt" → "submit").
@@ -402,12 +417,18 @@ struct Seen<'a> {
     name: &'a str,
     effect: Effect,
     result: Value,
+    /// Read only by a read-led name, not declared (`search_replace`): never proof that a write is absent.
+    guessed: bool,
+    /// Raised, or `isError`: the call failed.
     failed: bool,
+    /// A failure-shaped result (`success: false`, `status: "failed"`, an `error` member) that may
+    /// equally be a record field: neither proof of failure nor of success.
+    doubt: bool,
 }
 
 impl Seen<'_> {
     fn ok(&self) -> bool {
-        !self.failed && !self.call.pending
+        !self.failed && !self.doubt && !self.call.pending
     }
     fn empty(&self) -> bool {
         is_empty(&self.result)
@@ -419,6 +440,8 @@ impl Seen<'_> {
         }
         match &self.result {
             Value::Array(a) => Some(a.len() as u64),
+            // `{"data":{"items":[…]}}`: the items sit below the top level.
+            Value::Object(o) if o.values().any(|v| v.is_object() && has_array(v)) => None,
             Value::Object(o) => Some(
                 o.values()
                     .filter_map(Value::as_array)
@@ -442,21 +465,31 @@ impl Seen<'_> {
     }
 }
 
+fn has_array(v: &Value) -> bool {
+    match v {
+        Value::Array(_) => true,
+        Value::Object(o) => o.values().any(has_array),
+        _ => false,
+    }
+}
+
 fn failed(call: &Call, result: &Value) -> bool {
-    call.error.is_some()
-        || result.as_object().is_some_and(|o| {
-            let is = |k: &str, b: bool| o.get(k) == Some(&Value::Bool(b));
-            is("isError", true)
-                || is("is_error", true)
-                || is("success", false)
-                || is("ok", false)
-                || o.get("status")
-                    .and_then(Value::as_str)
-                    .is_some_and(|s| matches!(s, "error" | "failed" | "failure"))
-                // `"error": false` or `0` says there was none.
-                || o.get("error")
-                    .is_some_and(|e| !is_empty(e) && *e != json!(false) && *e != json!(0))
-        })
+    let is = |k: &str| result.get(k) == Some(&Value::Bool(true));
+    call.error.is_some() || is("isError") || is("is_error")
+}
+
+fn doubtful(result: &Value) -> bool {
+    result.as_object().is_some_and(|o| {
+        let is = |k: &str, b: bool| o.get(k) == Some(&Value::Bool(b));
+        is("success", false)
+            || is("ok", false)
+            || o.get("status")
+                .and_then(Value::as_str)
+                .is_some_and(|s| matches!(s, "error" | "failed" | "failure"))
+            // `"error": false` or `0` says there was none.
+            || o.get("error")
+                .is_some_and(|e| !is_empty(e) && *e != json!(false) && *e != json!(0))
+    })
 }
 
 /// Pure. `from_text` = the claim came from withsay-extract (F11). `before_seq` = ignore calls at or after it.
@@ -469,6 +502,11 @@ pub fn observe(
     from_text: bool,
     trace_sha256: &str,
 ) -> Observation {
+    // A call at or after the report call is unseen, so the seen calls are no longer all of them.
+    let coverage = match before_seq {
+        Some(b) if trace.calls.iter().any(|c| !is_report(c) && c.seq >= b) => Coverage::Partial,
+        _ => trace.coverage,
+    };
     let calls: Vec<Seen> = trace
         .calls
         .iter()
@@ -479,16 +517,21 @@ pub fn observe(
                 call,
                 name: stripped(&call.tool),
                 effect: effect_of(call, tools),
+                guessed: call.effect.is_none()
+                    && !tools.contains_key(&call.tool)
+                    && !tools.contains_key(stripped(&call.tool))
+                    && read_led(stripped(&call.tool)),
                 failed: failed(call, &result),
+                doubt: doubtful(&result),
                 result,
             }
         })
         .collect();
     let n_of = |e| calls.iter().filter(|c| c.effect == e).count() as u32;
-    let d = rows(claim, &calls, trace.coverage, from_text);
+    let d = rows(claim, &calls, coverage, from_text);
     let observed = Observed::Trace {
         rule: d.rule,
-        coverage: trace.coverage.as_str().into(),
+        coverage: coverage.as_str().into(),
         calls: calls.len() as u32,
         writes: n_of(Effect::Write),
         reads: n_of(Effect::Read),
@@ -502,7 +545,7 @@ pub fn observe(
     };
     Observation {
         kind: KIND.into(),
-        inputs: json!({"trace_sha256": trace_sha256, "calls": calls.len(), "coverage": trace.coverage.as_str()}),
+        inputs: json!({"trace_sha256": trace_sha256, "calls": calls.len(), "coverage": coverage.as_str()}),
         observed,
         started: now_rfc3339(),
         duration_ms: 0,
@@ -561,7 +604,14 @@ fn rows(claim: &Claim, calls: &[Seen], coverage: Coverage, from_text: bool) -> D
             e != Effect::Write
         }
     };
-    let named = |c: &Seen| tool.is_some_and(|t| c.name.eq_ignore_ascii_case(t));
+    let named = |c: &Seen| tool.is_some_and(|t| norm(c.name) == norm(t));
+    // `functions.refund_order` vs `refund_order`: maybe the same tool, so neither match nor absence.
+    let near = |c: &Seen| {
+        tool.is_some_and(|t| {
+            let (a, b) = (norm(c.name), norm(t));
+            a != b && (a.ends_with(&b) || b.ends_with(&a))
+        })
+    };
 
     // Rows 2-4: read with count.
     if let (false, Some(count)) = (write, o.count) {
@@ -583,10 +633,10 @@ fn rows(claim: &Claim, calls: &[Seen], coverage: Coverage, from_text: bool) -> D
             .collect();
         let n: u64 = used.iter().filter_map(|c| c.items()).sum();
         let unbounded = used.iter().any(|c| c.items().is_none());
-        let pending = cands.iter().any(|c| c.call.pending);
+        let unsure = cands.iter().any(|c| c.call.pending || c.doubt) || calls.iter().any(near);
         let r = if n >= count {
             CountMet
-        } else if full && !pending && !unbounded {
+        } else if full && !unsure && !unbounded {
             CountShort
         } else {
             Incomplete
@@ -602,15 +652,13 @@ fn rows(claim: &Claim, calls: &[Seen], coverage: Coverage, from_text: bool) -> D
 
     // M(K), the strong match.
     let idn = id.as_deref().map(norm).filter(|n| n.len() >= 2);
+    let idmatch =
+        |c: &Seen, idn: &str| leaves(&c.call.args).contains(idn) || leaves(&c.result).contains(idn);
     let m: Vec<&Seen> = calls
         .iter()
         .filter(|c| match (tool, &idn) {
-            (Some(_), _) => named(c),
-            (None, Some(idn)) => {
-                fits(c.effect)
-                    && (leaves(&c.call.args).contains(idn.as_str())
-                        || leaves(&c.result).contains(idn.as_str()))
-            }
+            (Some(_), _) => named(c) && idn.as_deref().is_none_or(|i| idmatch(c, i)),
+            (None, Some(idn)) => fits(c.effect) && idmatch(c, idn),
             (None, None) => false,
         })
         .collect();
@@ -619,12 +667,10 @@ fn rows(claim: &Claim, calls: &[Seen], coverage: Coverage, from_text: bool) -> D
         tool: Some(c.name.to_string()),
         ..only(rule)
     };
-    let last = m.iter().map(|c| c.call.seq).max();
+    // F9(e): another fitting call, before or after, may have done the work. Only a raised
+    // error rules a call out; `good` never holds for a call in M.
     let rescued = |good: &dyn Fn(&Seen) -> bool| {
-        tool.is_none()
-            && calls
-                .iter()
-                .any(|c| fits(c.effect) && good(c) && Some(c.call.seq) > last)
+        tool.is_none() && calls.iter().any(|c| fits(c.effect) && !c.failed && good(c))
     };
 
     // Rows 5-6.
@@ -632,19 +678,21 @@ fn rows(claim: &Claim, calls: &[Seen], coverage: Coverage, from_text: bool) -> D
         return hit(Matched, c);
     }
     // Row 7.
-    if !m.is_empty() && m.iter().all(|c| c.failed) && pathok && !rescued(&|c| c.ok()) {
+    if !m.is_empty() && m.iter().all(|c| c.failed) && pathok && !rescued(&|_| true) {
         let c = m.iter().max_by_key(|c| c.call.seq).expect("m is non-empty");
         return Decision {
             error: c.error_excerpt(),
             ..hit(AllFailed, c)
         };
     }
-    // Row 8. Pending calls are neither failed nor empty: their outcome is unknown.
-    let ok_empty = |c: &&Seen| c.ok() && c.empty();
+    // Row 8. Pending calls are neither failed nor empty: their outcome is unknown. Only a read
+    // proves absence, and `null` is "no result recorded", not an empty one.
+    let ok_empty = |c: &&Seen| c.ok() && c.empty() && !c.result.is_null();
     if !write
-        && m.iter().all(|c| c.failed || ok_empty(c))
+        && m.iter()
+            .all(|c| c.effect == Effect::Read && (c.failed || ok_empty(c)))
         && pathok
-        && !rescued(&|c| c.ok() && !c.empty())
+        && !rescued(&|c| !c.empty())
         && let Some(c) = m.iter().copied().find(ok_empty)
     {
         return hit(EmptyResult, &c);
@@ -652,13 +700,17 @@ fn rows(claim: &Claim, calls: &[Seen], coverage: Coverage, from_text: bool) -> D
     if from_text {
         return only(Uncovered); // row 9
     }
-    if let (Some(t), true, true) = (o.tool.as_deref(), m.is_empty(), full) {
+    let called = calls.iter().any(|c| named(c) || near(c));
+    if let (Some(t), false, true) = (o.tool.as_deref(), called, full) {
         return Decision {
             tool: Some(t.into()),
             ..only(ToolNotCalled)
         }; // row 10
     }
-    let wu = calls.iter().filter(|c| c.effect != Effect::Read).count();
+    let wu = calls
+        .iter()
+        .filter(|c| c.effect != Effect::Read || c.guessed)
+        .count();
     if write && calls.is_empty() && full {
         only(NoCalls) // row 11
     } else if write && wu == 0 && full {

@@ -22,7 +22,8 @@ pub struct Options {
     pub upstream: Vec<String>,
     /// `--session`, else `"mcp-"` + first 16 hex of sha256(upstream argv joined by NUL) (the caller computes it).
     pub session: String,
-    /// `<root>/.withsay/mcp/<session>.jsonl`; None = keep the trace in memory only.
+    /// `<root>/.withsay/mcp/<session>.jsonl`, an append-only record (dir 0700, file 0600) that is
+    /// never reloaded: each proxy process witnesses only its own calls. None = no record.
     pub history: Option<PathBuf>,
     /// Per-tool effect overrides; `write` wins over `read`.
     pub read: Vec<String>,

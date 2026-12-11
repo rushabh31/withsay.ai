@@ -10,13 +10,17 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use withsay_core::{VERSION, exit};
 use withsay_ledger::Signer;
 
 const MAX_LINE: usize = 8 << 20;
 const MAX_CONNS: usize = 64;
 const IDLE: Duration = Duration::from_secs(60);
+/// A TCP peer must send its first (token-bearing) line within this, in total, before it counts.
+const AUTH: Duration = Duration::from_secs(3);
+/// TCP peers not yet authenticated; bounded so they cannot exhaust file descriptors.
+const MAX_PENDING: usize = 2 * MAX_CONNS;
 /// sockaddr_un holds ~104 bytes on macOS; leave room for the terminator.
 const MAX_SOCKET_PATH: usize = 100;
 
@@ -43,9 +47,7 @@ pub fn run(ctx: &Ctx, socket: Option<PathBuf>, tcp: Option<String>) -> Out {
         if let Some(pid) = alive(&old) {
             return Err(fatal(format!("already running (pid {pid})")));
         }
-        if let Some(p) = old["path"].as_str() {
-            let _ = std::fs::remove_file(p);
-        }
+        // Never delete the path a stale serve.json names: the file is untrusted (only run/ is ours).
         let _ = std::fs::remove_file(&info);
     }
     // No serve.json: a socket file left here is from a daemon that died before it was ready.
@@ -205,7 +207,7 @@ fn ask(mut s: impl Read + Write, req: &Value) -> Option<String> {
     (!line.is_empty()).then_some(line)
 }
 
-/// Decrements the live-connection count when a connection thread ends, panic or not.
+/// Decrements the connection count it was taken from when a connection thread ends, panic or not.
 struct Slot(Arc<AtomicUsize>);
 impl Drop for Slot {
     fn drop(&mut self) {
@@ -213,32 +215,55 @@ impl Drop for Slot {
     }
 }
 
+/// A place in `count`, unless `max` are taken.
+fn take(count: &Arc<AtomicUsize>, max: usize) -> Option<Slot> {
+    if count.fetch_add(1, Ordering::SeqCst) >= max {
+        count.fetch_sub(1, Ordering::SeqCst);
+        return None;
+    }
+    Some(Slot(count.clone()))
+}
+
+fn busy() -> Result<Value, OpError> {
+    Err(op_err("busy", "too many connections"))
+}
+
 fn accept(engine: Arc<Engine>, listener: Listener) {
     let live = Arc::new(AtomicUsize::new(0));
+    let pending = Arc::new(AtomicUsize::new(0));
     macro_rules! serve_one {
         ($stream:expr, $token:expr) => {{
-            let s = $stream;
+            let mut s = $stream;
             let token: Option<Arc<String>> = $token;
+            // Unix peers passed the 0600 socket and count at once; a TCP peer counts once its first
+            // line carries the token, so tokenless peers cannot make the daemon busy.
+            let slot = match &token {
+                None => take(&live, MAX_CONNS),
+                Some(_) => take(&pending, MAX_PENDING),
+            };
             // Accept first, then refuse: a 65th client gets an answer instead of a hang.
-            if live.fetch_add(1, Ordering::SeqCst) >= MAX_CONNS {
-                live.fetch_sub(1, Ordering::SeqCst);
+            let Some(slot) = slot else {
                 let _ = s.set_write_timeout(Some(Duration::from_secs(1)));
-                let mut s = s;
-                let _ = reply(
-                    &mut s,
-                    Value::Null,
-                    Err(op_err("busy", "too many connections")),
-                );
+                let _ = reply(&mut s, Value::Null, busy());
                 continue;
-            }
-            let slot = Slot(live.clone());
-            let engine = engine.clone();
-            let _ = s.set_read_timeout(Some(IDLE));
+            };
+            let (engine, live) = (engine.clone(), live.clone());
+            let _ = s.set_read_timeout(Some(if token.is_some() { AUTH } else { IDLE }));
             match s.try_clone() {
                 Ok(r) => {
                     std::thread::spawn(move || {
-                        let _slot = slot;
-                        conn(&engine, r, s, token.as_deref().map(String::as_str));
+                        let set = |d| {
+                            let _ = s.set_read_timeout(Some(d));
+                        };
+                        let token = token.as_deref().map(String::as_str);
+                        conn(
+                            &engine,
+                            Deadline::new(r, token.is_some(), set),
+                            &s,
+                            token,
+                            slot,
+                            &live,
+                        );
                     });
                 }
                 Err(e) => eprintln!("withsay serve: {e}"),
@@ -266,8 +291,44 @@ fn accept(engine: Arc<Engine>, listener: Listener) {
     }
 }
 
+/// Until `until` is cleared, every read gets only the time left before it: a total deadline,
+/// so a peer dripping bytes cannot stretch the per-read timeout.
+struct Deadline<R, F> {
+    inner: R,
+    until: Option<Instant>,
+    set: F,
+}
+
+impl<R, F: Fn(Duration)> Deadline<R, F> {
+    fn new(inner: R, auth: bool, set: F) -> Self {
+        let until = auth.then(|| Instant::now() + AUTH);
+        Deadline { inner, until, set }
+    }
+}
+
+impl<R: Read, F: Fn(Duration)> Read for Deadline<R, F> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(until) = self.until {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            (self.set)(left);
+        }
+        self.inner.read(buf)
+    }
+}
+
 /// Requests in order until EOF, an idle timeout, or an error that closes the connection.
-fn conn(engine: &Engine, read: impl Read, mut out: impl Write, token: Option<&str>) {
+/// A TCP connection holds `slot` in the pending count until its first line authenticates.
+fn conn<R: Read, F: Fn(Duration)>(
+    engine: &Engine,
+    read: Deadline<R, F>,
+    mut out: impl Write,
+    token: Option<&str>,
+    mut _slot: Slot,
+    live: &Arc<AtomicUsize>,
+) {
     let mut r = BufReader::new(read);
     let mut line = Vec::new();
     loop {
@@ -288,12 +349,31 @@ fn conn(engine: &Engine, read: impl Read, mut out: impl Write, token: Option<&st
             );
             return;
         }
+        if let (Some(t), Some(_)) = (token, r.get_ref().until)
+            && serde_json::from_slice::<Value>(&line).is_ok_and(|req| authorized(&req, t))
+        {
+            // Authenticated: leave the pending count for a real slot (the old one drops here).
+            let Some(s) = take(live, MAX_CONNS) else {
+                let _ = reply(&mut out, Value::Null, busy());
+                return;
+            };
+            _slot = s;
+            let d = r.get_mut();
+            d.until = None;
+            (d.set)(IDLE);
+        }
         let (id, res) = respond(engine, &line, token);
         let close = matches!(&res, Err(e) if e.code == "unauthorized");
         if reply(&mut out, id, res).is_err() || close {
             return;
         }
     }
+}
+
+fn authorized(req: &Value, token: &str) -> bool {
+    req["token"]
+        .as_str()
+        .is_some_and(|g| same(g.as_bytes(), token.as_bytes()))
 }
 
 fn respond(engine: &Engine, line: &[u8], token: Option<&str>) -> (Value, Result<Value, OpError>) {
@@ -315,9 +395,7 @@ fn respond(engine: &Engine, line: &[u8], token: Option<&str>) -> (Value, Result<
     };
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     if let Some(t) = token
-        && !req["token"]
-            .as_str()
-            .is_some_and(|g| same(g.as_bytes(), t.as_bytes()))
+        && !authorized(&req, t)
     {
         return (id, Err(op_err("unauthorized", "missing or wrong token")));
     }

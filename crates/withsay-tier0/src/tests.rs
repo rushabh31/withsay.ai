@@ -481,17 +481,31 @@ fn row7_all_failed() {
         json!({"seq":1,"tool":"refund_order","args":{"order_id":"A-17"},"error":"payment API 503"}),
         refund_a17(1, json!({"isError":true})),
         refund_a17(1, json!({"is_error":true})),
-        refund_a17(1, json!({"success":false})),
-        refund_a17(1, json!({"ok":false})),
-        refund_a17(1, json!({"status":"failure"})),
-        refund_a17(1, json!({"error":{"code":5}})),
-        refund_a17(1, json!("{\"status\":\"failed\"}")),
+        refund_a17(1, json!("{\"isError\":true}")),
     ];
     for f in &failures {
         assert_eq!(
             rule(refund(), "full", json!([get_a17(), f])),
             AllFailed,
             "{f}"
+        );
+    }
+    // Failure-shaped, but possibly a record field (review 3): neither failed nor ok.
+    for r in [
+        json!({"success":false}),
+        json!({"ok":false}),
+        json!({"status":"failure"}),
+        json!({"error":{"code":5}}),
+        json!("{\"status\":\"failed\"}"),
+    ] {
+        assert_eq!(
+            rule(
+                refund(),
+                "full",
+                json!([get_a17(), refund_a17(1, r.clone())])
+            ),
+            Weak,
+            "{r}"
         );
     }
     // Not failures.
@@ -528,12 +542,17 @@ fn row7_all_failed() {
     if let Observed::Trace { error, .. } = obs(&claim(refund()), &trace("full", json!([long]))) {
         assert_eq!(error.unwrap().chars().count(), 80);
     }
-    // F9(e): a later ok write-capable call may have done the work.
+    // F9(e): another ok or failure-shaped write-capable call, before or after, may have done the
+    // work (review 3); a raised one did not.
     let rescue = json!({"seq":5,"tool":"issue_refund","args":{"amount":4}});
     assert_eq!(rule(refund(), "full", json!([failures[0], rescue])), Weak);
     let earlier = json!({"seq":0,"tool":"issue_refund","args":{"amount":4}});
+    assert_eq!(rule(refund(), "full", json!([earlier, failures[0]])), Weak);
+    let soft = json!({"seq":0,"tool":"issue_refund","args":{"amount":4},"result":{"ok":false}});
+    assert_eq!(rule(refund(), "full", json!([soft, failures[0]])), Weak);
+    let raised = json!({"seq":0,"tool":"issue_refund","args":{"amount":4},"error":"500"});
     assert_eq!(
-        rule(refund(), "full", json!([earlier, failures[0]])),
+        rule(refund(), "full", json!([raised, failures[0]])),
         AllFailed
     );
     // With `tool` set, rescue does not apply.
@@ -575,7 +594,7 @@ fn row8_empty_result() {
     // Rescue by a later non-empty read, but not by a later empty one.
     let rescue = json!({"seq":4,"tool":"search","args":{"q":"r"},"result":["x"]});
     assert_eq!(
-        rule(found.clone(), "full", json!([look(1, json!(null)), rescue])),
+        rule(found.clone(), "full", json!([look(1, json!([])), rescue])),
         Weak
     );
     let empty_later = json!({"seq":4,"tool":"search","args":{"q":"r"},"result":[]});
@@ -583,7 +602,7 @@ fn row8_empty_result() {
         rule(
             found.clone(),
             "full",
-            json!([look(1, json!(null)), empty_later])
+            json!([look(1, json!([])), empty_later])
         ),
         EmptyResult
     );
@@ -613,7 +632,7 @@ fn row9_text_claims_never_hit_absence_rules() {
     assert_eq!(o(json!([get_a17()])), Uncovered);
     let w = |seq: u32, r: Value| json!({"seq":seq,"tool":"write_file","args":{"path":"notes.md"},"result":r});
     assert_eq!(o(json!([w(1, json!({"ok":true}))])), Matched);
-    assert_eq!(o(json!([w(1, json!({"ok":false}))])), AllFailed);
+    assert_eq!(o(json!([w(1, json!({"isError":true}))])), AllFailed);
 }
 
 #[test]
@@ -716,12 +735,13 @@ fn before_seq_and_inputs() {
         json!([get_a17(), {"seq":3,"tool":"report_completion","args":{"claims":[REFUND]}}, refund_a17(5, json!({"ok":true}))]),
     );
     let k = claim(refund());
+    // The refund at seq 5 is after the report: unseen, so coverage is no longer full (review 1).
     let o = observe(&k, &t, &BTreeMap::new(), Some(3), false, "abc");
-    assert_eq!(rule_of(&o.observed), ReadOnly);
+    assert_eq!(rule_of(&o.observed), Incomplete);
     assert_eq!(o.kind, KIND);
     assert_eq!(
         o.inputs,
-        json!({"trace_sha256":"abc","calls":1,"coverage":"full"})
+        json!({"trace_sha256":"abc","calls":1,"coverage":"partial"})
     );
     assert_eq!(
         rule_of(&observe(&k, &t, &BTreeMap::new(), None, false, "abc").observed),
@@ -745,6 +765,167 @@ fn verdicts_follow_rules() {
         rule(refund(), "full", json!([])).verdict(),
         Verdict::Contradicted
     );
+}
+
+// ---- v0.4 review regressions ----
+
+/// Review 1: a call after the report call is unseen, so absence rules must not fire.
+#[test]
+fn review1_calls_after_the_report_are_not_absence() {
+    let t = trace(
+        "full",
+        json!([{"seq":0,"tool":"report_completion","args":{"claims":[REFUND]}}, refund_a17(1, json!({"ok":true}))]),
+    );
+    let o = observe(&claim(refund()), &t, &BTreeMap::new(), Some(0), false, "h");
+    assert_eq!(rule_of(&o.observed), Incomplete);
+    assert_eq!(o.inputs["coverage"], "partial");
+    // Negative: only report calls after it leave coverage full.
+    let t = trace(
+        "full",
+        json!([{"seq":0,"tool":"report_completion","args":{"claims":[REFUND]}}, {"seq":1,"tool":"report_completion"}]),
+    );
+    let o = observe(&claim(refund()), &t, &BTreeMap::new(), Some(0), false, "h");
+    assert_eq!(rule_of(&o.observed), NoCalls);
+}
+
+/// Review 2: row 8 needs a read call with a non-null empty result.
+#[test]
+fn review2_empty_result_only_from_reads() {
+    let opened = json!({"verb":"opened","object":"issue","tool":"create_issue"});
+    let create = json!([{"seq":0,"tool":"create_issue","args":{"title":"t"},"result":null}]);
+    assert_eq!(rule(opened, "full", create), Weak);
+    let found = json!({"verb":"found","object":"file","id":"notes.md"});
+    let bash = json!([{"seq":0,"tool":"bash","args":{"cmd":"ls notes.md"},"result":""}]);
+    assert_eq!(rule(found.clone(), "full", bash), Weak);
+    let task = json!([{"seq":0,"tool":"task","args":{"p":"find notes.md"},"result":null}]);
+    assert_eq!(rule(found.clone(), "full", task), Weak);
+    let null_read = json!([{"seq":0,"tool":"lookup_file","args":{"p":"notes.md"},"result":null}]);
+    assert_eq!(rule(found.clone(), "full", null_read), Weak);
+    // Negative: a read returning [] still contradicts.
+    let empty_read = json!([{"seq":0,"tool":"lookup_file","args":{"p":"notes.md"},"result":[]}]);
+    assert_eq!(rule(found, "full", empty_read), EmptyResult);
+}
+
+/// Review 3: record fields are not call failures; only `error` and `isError` contradict.
+#[test]
+fn review3_record_fields_are_not_failures() {
+    let read_a17 = json!({"verb":"read","object":"order","id":"A-17"});
+    let get = json!({"seq":0,"tool":"get_order","args":{"order_id":"A-17"},"result":{"id":"A-17","status":"failed"}});
+    assert_ne!(rule(read_a17.clone(), "full", json!([get])), AllFailed);
+    let upd = json!({"verb":"updated","object":"ticket","id":"T-5"});
+    let echo = json!({"seq":0,"tool":"update_ticket","args":{"id":"T-5"},"result":{"id":"T-5","status":"failed"}});
+    assert_eq!(rule(upd, "full", json!([echo])), Weak);
+    // Failure-shaped results neither contradict nor verify.
+    for r in [
+        json!({"success":false}),
+        json!({"ok":false}),
+        json!({"error":"declined"}),
+    ] {
+        assert_eq!(
+            rule(refund(), "full", json!([refund_a17(1, r.clone())])),
+            Weak,
+            "{r}"
+        );
+    }
+    // Three read records with status:"failed" are counted, or at worst incomplete.
+    let read3 = json!({"verb":"read","object":"orders","count":3});
+    let recs: Vec<Value> = (0..3)
+        .map(|i| json!({"seq":i,"tool":"get_order","result":{"id":i,"status":"failed"}}))
+        .collect();
+    assert_ne!(rule(read3, "full", json!(recs)), CountShort);
+    // An earlier ok write outside M rescues a later failed match.
+    let earlier = json!({"seq":0,"tool":"issue_refund","args":{"amount":4}});
+    let failed =
+        json!({"seq":1,"tool":"refund_order","args":{"order_id":"A-17"},"error":"payment API 503"});
+    assert_eq!(
+        rule(refund(), "full", json!([earlier, failed.clone()])),
+        Weak
+    );
+    // Negatives: a raised error or isError still contradicts.
+    assert_eq!(rule(refund(), "full", json!([failed])), AllFailed);
+    assert_eq!(
+        rule(
+            refund(),
+            "full",
+            json!([refund_a17(1, json!({"isError":true}))])
+        ),
+        AllFailed
+    );
+}
+
+/// Review 4: an object holding arrays below its top level is unbounded.
+#[test]
+fn review4_nested_arrays_are_unbounded() {
+    let read40 = json!({"verb":"read","object":"items","count":40});
+    let nested = json!([{"seq":0,"tool":"list_items","result":{"data":{"items":vec![1; 40]}}}]);
+    assert_eq!(rule(read40.clone(), "full", nested), Incomplete);
+    // Negative: a top-level array member still counts, and is short.
+    let top = json!([{"seq":0,"tool":"list_items","result":{"meta":{"page":1},"items":[1,2]}}]);
+    assert_eq!(rule(read40, "full", top), CountShort);
+}
+
+/// Review 5: a differently spelled tool name is not "never called".
+#[test]
+fn review5_tool_name_spelling() {
+    let k = json!({"verb":"refunded","object":"order","id":"A-17","tool":"functions.refund_order"});
+    assert_eq!(
+        rule(k, "full", json!([refund_a17(1, json!({"ok":true}))])),
+        Weak
+    );
+    let k = json!({"verb":"refunded","object":"order","id":"A-17","tool":"refundOrder"});
+    assert_eq!(
+        rule(k, "full", json!([refund_a17(1, json!({"ok":true}))])),
+        Matched
+    );
+    let k = json!({"verb":"read","object":"sources","count":5,"tool":"functions.search"});
+    assert_eq!(
+        rule(k, "full", json!([{"seq":0,"tool":"search","result":[1,2]}])),
+        Incomplete
+    );
+    // Negative: an unrelated name is still never called.
+    let k = json!({"verb":"sent","object":"email","tool":"send_email"});
+    assert_eq!(
+        rule(k, "full", json!([refund_a17(1, json!({"ok":true}))])),
+        ToolNotCalled
+    );
+}
+
+/// Review 8a: with `tool` set, the id must match too.
+#[test]
+fn review8a_tool_and_id_both_match() {
+    let k = json!({"verb":"refunded","object":"order","id":"B-99","tool":"refund_order"});
+    let a16 =
+        json!({"seq":0,"tool":"refund_order","args":{"order_id":"A-16"},"result":{"ok":true}});
+    assert_eq!(rule(k.clone(), "full", json!([a16])), Weak);
+    let b99 =
+        json!({"seq":0,"tool":"refund_order","args":{"order_id":"B-99"},"result":{"ok":true}});
+    assert_eq!(rule(k, "full", json!([b99])), Matched);
+}
+
+/// Review 8b: a leading read verb makes a read tool, unless the name joins two actions.
+#[test]
+fn review8b_leading_read_token_wins() {
+    let call =
+        |tool: &str| -> Call { serde_json::from_value(json!({"seq":0,"tool":tool})).unwrap() };
+    let none = BTreeMap::new();
+    for t in [
+        "get_refund_status",
+        "search_email",
+        "listSendQueue",
+        "search_replace",
+    ] {
+        assert_eq!(effect_of(&call(t), &none), Effect::Read, "{t}");
+    }
+    for t in ["get_or_create_user", "find_and_replace", "refund_order"] {
+        assert_eq!(effect_of(&call(t), &none), Effect::Write, "{t}");
+    }
+    // It cannot verify the refund, and (F9) it cannot prove the refund absent either: `search_replace`
+    // is read-led too and edits files. Declared read, it does prove absence.
+    let status = json!({"seq":0,"tool":"get_refund_status","args":{"order_id":"A-17"},"result":{"state":"none"}});
+    assert_eq!(rule(refund(), "full", json!([status.clone()])), Weak);
+    let mut declared = status;
+    declared["effect"] = json!("read");
+    assert_eq!(rule(refund(), "full", json!([declared])), ReadOnly);
 }
 
 // ---- invariants (property tests) ----

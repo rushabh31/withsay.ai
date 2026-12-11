@@ -1,5 +1,5 @@
 //! What the proxy knows: pending client requests, tool hints and the tier-0 trace (§9.2, §9.3).
-//! Pure except for the history file. Every method takes one raw line and never changes it.
+//! Pure except for the history file, which is written but never read back. Every method takes one raw line and never changes it.
 
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -26,7 +26,7 @@ const META_CLIENT: &str = "io.modelcontextprotocol/clientInfo";
 
 /// What a client request (by id) asked for, so its response can be read.
 enum Asked {
-    ToolsList,
+    ToolsList { first: bool },
     ToolsCall(u64),
     Task(String),
 }
@@ -54,8 +54,9 @@ pub(crate) struct State {
     history_failed: bool,
     read: HashSet<String>,
     write: HashSet<String>,
-    read_only: HashMap<String, bool>, // tool → readOnlyHint === true, from the tools/list pages seen
+    hints: HashMap<String, &'static str>, // tool → effect from a positive annotation, last complete tools/list
     upstream_owns_report: bool,
+    listing: (HashMap<String, &'static str>, bool), // hints and ownership of the tools/list being paged
     asked: HashMap<String, Asked>, // client→upstream request id (raw JSON) → what it asked
     tasks: HashMap<String, u64>,   // taskId → seq
     calls: Vec<Call>,              // ascending seq
@@ -65,65 +66,25 @@ pub(crate) struct State {
 }
 
 impl State {
+    /// History is not loaded: a later proxy with the same argv hash must not let an earlier
+    /// session's calls match this session's claims.
     pub(crate) fn new(opts: &Options) -> State {
-        let mut s = State {
+        State {
             session: opts.session.clone(),
             history: opts.history.clone(),
             history_failed: false,
             read: opts.read.iter().cloned().collect(),
             write: opts.write.iter().cloned().collect(),
-            read_only: HashMap::new(),
+            hints: HashMap::new(),
             upstream_owns_report: false,
+            listing: (HashMap::new(), false),
             asked: HashMap::new(),
             tasks: HashMap::new(),
             calls: Vec::new(),
             next_seq: 0,
             partial: false,
             agent: None,
-        };
-        s.load();
-        s
-    }
-
-    fn load(&mut self) {
-        let Some(text) = self
-            .history
-            .as_ref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-        else {
-            return;
-        };
-        // A call saved as pending and later resolved has two lines; the later one wins.
-        let mut by_seq = std::collections::BTreeMap::new();
-        for line in text.lines() {
-            let Ok(v) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            let Some(seq) = v.get("seq").and_then(Value::as_u64) else {
-                continue;
-            };
-            let same = |a: &Value| a["tool"] == v["tool"] && a["id"] == v["id"];
-            // A different call under the same seq: two proxies shared this file, so a call was lost.
-            if let Some(old) = by_seq.insert(seq, v.clone())
-                && !same(&old)
-            {
-                self.partial = true;
-            }
         }
-        self.calls = by_seq
-            .into_iter()
-            .map(|(seq, v)| Call {
-                seq,
-                v,
-                awaiting_input: false,
-                saved: true,
-            })
-            .collect();
-        if self.calls.len() > MAX_CALLS {
-            self.calls.drain(..self.calls.len() - MAX_CALLS);
-            self.partial = true;
-        }
-        self.next_seq = self.calls.last().map_or(0, |c| c.seq + 1);
     }
 
     pub(crate) fn client_line(&mut self, line: &[u8]) -> FromClient {
@@ -152,11 +113,8 @@ impl State {
         self.asked.remove(&key); // ids are reused after completion
         match method {
             "tools/list" => {
-                if !p.contains_key("cursor") {
-                    self.read_only.clear();
-                    self.upstream_owns_report = false;
-                }
-                self.asked.insert(key, Asked::ToolsList);
+                let first = !p.contains_key("cursor");
+                self.asked.insert(key, Asked::ToolsList { first });
             }
             "tools/call" => {
                 let Some(name) = p.get("name").and_then(Value::as_str) else {
@@ -187,7 +145,7 @@ impl State {
                         c.seq
                     }
                     None => {
-                        let effect = self.effect(name).into();
+                        let effect = self.effect(name);
                         self.push(name, args, truncated, effect, id)
                     }
                 };
@@ -225,7 +183,7 @@ impl State {
             return None;
         };
         match self.asked.remove(&id.to_string())? {
-            Asked::ToolsList => return self.tools_list(&mut m),
+            Asked::ToolsList { first } => return self.tools_list(first, &mut m),
             Asked::ToolsCall(seq) => self.call_response(seq, &m),
             Asked::Task(t) => {
                 let r = m.get("result").and_then(Value::as_object)?;
@@ -239,17 +197,32 @@ impl State {
         None
     }
 
-    fn tools_list(&mut self, m: &mut Map<String, Value>) -> Option<Vec<u8>> {
+    /// Ownership and hints change only when a listing's last page arrives, never on the request:
+    /// until then the previous listing holds (an upstream's own tool is never swallowed meanwhile).
+    fn tools_list(&mut self, first: bool, m: &mut Map<String, Value>) -> Option<Vec<u8>> {
         let r = m.get_mut("result")?.as_object_mut()?;
+        if first {
+            self.listing = (HashMap::new(), false);
+        }
         for t in r.get("tools")?.as_array()? {
             let Some(name) = t.get("name").and_then(Value::as_str) else {
                 continue;
             };
-            self.upstream_owns_report |= name == REPORT_TOOL;
-            let ro = t.pointer("/annotations/readOnlyHint") == Some(&Value::Bool(true));
-            self.read_only.insert(name.to_owned(), ro);
+            self.listing.1 |= name == REPORT_TOOL;
+            let hint =
+                |k: &str| t.pointer(&format!("/annotations/{k}")) == Some(&Value::Bool(true));
+            if hint("readOnlyHint") {
+                self.listing.0.insert(name.to_owned(), "read");
+            } else if hint("destructiveHint") {
+                self.listing.0.insert(name.to_owned(), "write");
+            }
         }
-        if self.upstream_owns_report || r.get("nextCursor").is_some_and(|c| !c.is_null()) {
+        if r.get("nextCursor").is_some_and(|c| !c.is_null()) {
+            return None;
+        }
+        self.hints = std::mem::take(&mut self.listing.0);
+        self.upstream_owns_report = self.listing.1;
+        if self.upstream_owns_report {
             return None;
         }
         let tool = json!({"name": REPORT_TOOL, "description": REPORT_DESCRIPTION,
@@ -358,14 +331,15 @@ impl State {
         self.save(seq);
     }
 
-    fn effect(&self, tool: &str) -> &'static str {
-        // Hints are untrusted and default to write; user overrides win, --write over --read.
-        if !self.write.contains(tool)
-            && (self.read.contains(tool) || self.read_only.get(tool) == Some(&true))
-        {
-            "read"
+    /// User overrides win, --write over --read; then a positive annotation; else null, so the
+    /// daemon classifies the tool by name (§4.3) instead of every unknown tool counting as a write.
+    fn effect(&self, tool: &str) -> Value {
+        if self.write.contains(tool) {
+            "write".into()
+        } else if self.read.contains(tool) {
+            "read".into()
         } else {
-            "write"
+            self.hints.get(tool).map_or(Value::Null, |&e| e.into())
         }
     }
 
@@ -497,6 +471,9 @@ fn cut(mut v: Value) -> (Value, bool) {
 fn append(path: &std::path::Path, line: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
+        // Private like the files in it; also tightens a directory an older withsay created 0755.
+        #[cfg(unix)]
+        std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
     }
     let mut o = std::fs::OpenOptions::new();
     o.create(true).append(true);

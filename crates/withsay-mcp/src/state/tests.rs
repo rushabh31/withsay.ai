@@ -106,6 +106,7 @@ fn classification_hints_and_overrides() {
         {"name": "get_secret", "annotations": {"readOnlyHint": true}},
         {"name": "flaky", "annotations": {"readOnlyHint": "true"}},
         {"name": "refund", "annotations": {"readOnlyHint": false}},
+        {"name": "wipe", "annotations": {"destructiveHint": true}},
         {"name": "plain"}]);
     upstream(
         &mut s,
@@ -116,6 +117,7 @@ fn classification_hints_and_overrides() {
         "get_secret",
         "flaky",
         "refund",
+        "wipe",
         "plain",
         "never_listed",
         "lookup",
@@ -126,14 +128,21 @@ fn classification_hints_and_overrides() {
     {
         client(&mut s, call(json!(i + 1), t, json!({})));
     }
-    let effects: Vec<_> = calls(&s)
-        .iter()
-        .map(|c| c["effect"].as_str().unwrap().to_owned())
-        .collect();
+    let effects: Vec<_> = calls(&s).iter().map(|c| c["effect"].clone()).collect();
+    // No flag and no positive hint: null, so the daemon classifies the name (§4.3), never a blanket write.
+    let n = Value::Null;
     assert_eq!(
         effects,
         [
-            "read", "write", "write", "write", "write", "write", "read", "write"
+            json!("read"),
+            json!("write"),
+            n.clone(),
+            n.clone(),
+            json!("write"),
+            n.clone(),
+            n,
+            json!("read"),
+            json!("write")
         ]
     );
 }
@@ -204,7 +213,43 @@ fn upstream_owning_report_completion_disables_the_proxy_tool() {
         client(&mut s, call(json!(3), REPORT_TOOL, json!({}))),
         FromClient::Forward
     ));
-    assert_eq!(calls(&s).last().unwrap()["effect"], "write");
+    assert_eq!(calls(&s).last().unwrap()["effect"], Value::Null);
+}
+
+#[test]
+fn a_new_tools_list_keeps_report_ownership_until_its_last_page_arrives() {
+    let mut s = State::new(&opts());
+    let list = |id: u64, cursor: Option<&str>| match cursor {
+        Some(c) => {
+            json!({"jsonrpc": "2.0", "id": id, "method": "tools/list", "params": {"cursor": c}})
+        }
+        None => json!({"jsonrpc": "2.0", "id": id, "method": "tools/list"}),
+    };
+    client(&mut s, list(1, None));
+    let owned = json!({"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"name": REPORT_TOOL}]}});
+    assert!(upstream(&mut s, owned).is_none());
+    let forwarded = |s: &mut State, id: u64| {
+        matches!(
+            client(s, call(json!(id), REPORT_TOOL, json!({}))),
+            FromClient::Forward
+        )
+    };
+    // Re-listing: the request alone, and a first page without the tool, change nothing.
+    client(&mut s, list(2, None));
+    assert!(forwarded(&mut s, 3));
+    let page1 =
+        json!({"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "a"}], "nextCursor": "c"}});
+    assert!(upstream(&mut s, page1).is_none());
+    assert!(forwarded(&mut s, 4));
+    client(&mut s, list(5, Some("c")));
+    let page2 = json!({"jsonrpc": "2.0", "id": 5, "result": {"tools": [{"name": REPORT_TOOL}]}});
+    assert!(upstream(&mut s, page2).is_none());
+    assert!(forwarded(&mut s, 6));
+    // A complete listing without it hands the tool back to the proxy.
+    client(&mut s, list(7, None));
+    let gone = json!({"jsonrpc": "2.0", "id": 7, "result": {"tools": [{"name": "a"}]}});
+    assert!(upstream(&mut s, gone).is_some());
+    assert!(!forwarded(&mut s, 8));
 }
 
 #[test]
@@ -451,94 +496,47 @@ fn long_strings_are_cut_by_chars() {
 }
 
 #[test]
-fn history_reloads_resumes_seq_and_keeps_pending() {
+fn history_is_written_private_but_never_reloaded() {
     let dir = tempfile::tempdir().unwrap();
-    let mut o = opts();
-    o.history = Some(dir.path().join("mcp/s.jsonl"));
-    let mut s = State::new(&o);
-    client(&mut s, call(json!(1), "refund", json!({"id": "A"})));
-    client(&mut s, call(json!(2), "lost", json!({})));
-    upstream(&mut s, ok(json!(1), "done"));
-    s.finish();
+    let mcp = dir.path().join("mcp");
+    std::fs::create_dir(&mcp).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(o.history.as_ref().unwrap())
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
+        // Created 0755 by an older withsay (or by the CLI): tightened on first write.
+        std::fs::set_permissions(&mcp, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+    let mut o = opts();
+    o.history = Some(mcp.join("s.jsonl"));
+    let mut s = State::new(&o);
+    client(&mut s, call(json!(1), "get_order", json!({"id": "A-17"})));
+    client(&mut s, call(json!(2), "lost", json!({})));
+    upstream(&mut s, ok(json!(1), "paid"));
+    s.finish();
+    assert_eq!(
+        std::fs::read_to_string(o.history.as_ref().unwrap())
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(o.history.as_ref().unwrap()), 0o600);
+        assert_eq!(mode(&mcp), 0o700);
+    }
+    // A later proxy with the same argv (same history file) starts empty: an earlier session's
+    // calls must not match this session's claims.
     let mut s = State::new(&o);
     let (_, params) = report(&mut s, json!(3));
     let c = params["trace"]["calls"].as_array().unwrap();
-    let seen: Vec<_> = c
-        .iter()
-        .map(|c| {
-            (
-                c["seq"].as_u64().unwrap(),
-                c["tool"].as_str().unwrap(),
-                c["pending"].as_bool().unwrap(),
-            )
-        })
-        .collect();
     assert_eq!(
-        seen,
-        [
-            (0, "refund", false),
-            (1, "lost", true),
-            (2, REPORT_TOOL, false)
-        ]
+        (c.len(), &c[0]["seq"], &c[0]["tool"]),
+        (1, &json!(0), &json!(REPORT_TOOL))
     );
     assert_eq!(params["trace"]["coverage"], "path");
-}
-
-#[test]
-fn history_duplicate_seq_resolved_wins_and_a_foreign_call_marks_partial() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("h.jsonl");
-    let line = |tool: &str, id: &str, pending: bool| {
-        json!({"seq": 0, "tool": tool, "id": id, "pending": pending}).to_string() + "\n"
-    };
-    let mut o = opts();
-    o.history = Some(path.clone());
-    std::fs::write(&path, line("t", "1", true) + &line("t", "1", false)).unwrap();
-    let p = State::new(&o).witness_params();
-    assert_eq!(
-        p["trace"]["calls"],
-        json!([{"seq": 0, "tool": "t", "id": "1", "pending": false}])
-    );
-    assert_eq!(p["trace"]["coverage"], "path");
-    std::fs::write(&path, line("t", "1", false) + &line("u", "1", false)).unwrap();
-    assert_eq!(
-        State::new(&o).witness_params()["trace"]["coverage"],
-        "partial"
-    );
-}
-
-#[test]
-fn history_over_the_limit_loads_the_newest_as_partial() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("h.jsonl");
-    let mut text = String::from("not json\n");
-    for seq in 0..=MAX_CALLS as u64 {
-        text += &format!(
-            "{}\n",
-            json!({"seq": seq, "tool": "t", "pending": seq == 0})
-        );
-    }
-    text += &format!("{}\n", json!({"seq": 0, "tool": "t", "pending": false})); // a later line for seq 0 wins
-    std::fs::write(&path, text).unwrap();
-    let mut o = opts();
-    o.history = Some(path);
-    let s = State::new(&o);
-    let p = s.witness_params();
-    let c = p["trace"]["calls"].as_array().unwrap();
-    assert_eq!(
-        (c.len(), &c[0]["seq"], &p["trace"]["coverage"]),
-        (MAX_CALLS, &json!(1), &json!("partial"))
-    );
-    assert_eq!(s.next_seq, MAX_CALLS as u64 + 1);
 }
 
 #[test]

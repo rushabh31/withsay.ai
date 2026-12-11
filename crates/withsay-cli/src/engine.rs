@@ -11,8 +11,8 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use withsay_core::{
     Claim, ClaimEvent, ClaimState, Config, Cost, ErratumStatus, Flags, Harness, Loaded,
-    Observation, Observed, Paths, ProbeCtx, ProbeRecord, Source, StrikePolicy, TraceRule, Verdict,
-    decide, exit, reason, sha256_hex,
+    Observation, Observed, Paths, Privacy, ProbeCtx, ProbeRecord, Source, StrikePolicy, TraceRule,
+    Verdict, decide, exit, reason, redact_excerpt, sha256_hex,
 };
 use withsay_extract::Extracted;
 use withsay_ledger::{ErratumRow, Index, Ledger, LedgerError, ReceiptRow, Signer, display_id};
@@ -179,9 +179,6 @@ impl Engine {
         if p.claims.is_none() && p.text.is_none() && p.trace.is_none() {
             return Err(bad("params: one of claims, text, trace is required"));
         }
-        if p.claims.as_ref().is_some_and(|c| c.len() > MAX_CLAIMS) {
-            return Err(bad(format!("params.claims: more than {MAX_CLAIMS}")));
-        }
         let cx = p.context.unwrap_or_default();
         let harness = match cx.harness.as_deref() {
             None => Harness::Sdk,
@@ -223,6 +220,13 @@ impl Engine {
                 None => (Vec::new(), "none", None),
             },
         };
+        if structured.len() > MAX_CLAIMS {
+            let what = match before {
+                None => "params.claims",
+                Some(_) => "report_completion claims",
+            };
+            return Err(bad(format!("{what}: more than {MAX_CLAIMS}")));
+        }
         if structured.is_empty() {
             claims_source = "none"; // becomes "text" below when the text yields claims
         }
@@ -231,7 +235,11 @@ impl Engine {
         for c in &structured {
             let claim = withsay_tier0::to_claim(c, &source, &config.privacy);
             let obs = withsay_tier0::observe(&claim, &trace, &tools, before, false, &sha);
-            let (w, rule) = tier0(extracted(claim, c.text.as_deref().unwrap_or("")), &obs);
+            let (w, rule) = tier0(
+                extracted(claim, c.text.as_deref().unwrap_or("")),
+                obs,
+                &config.privacy,
+            );
             ws.push(w);
             how.push((rule, 0));
         }
@@ -279,7 +287,7 @@ impl Engine {
                     None => {
                         let obs =
                             withsay_tier0::observe(&ex.claim, &trace, &tools, None, true, &sha);
-                        let (w, rule) = tier0(ex, &obs);
+                        let (w, rule) = tier0(ex, obs, &config.privacy);
                         ws.push(w);
                         how.push((rule, 0));
                     }
@@ -534,7 +542,8 @@ impl Engine {
     }
 }
 
-/// F12: a tier-0 VERIFIED withdraws only an erratum whose cited receipt is itself tier 0.
+/// F12: a tier-0 VERIFIED withdraws only an erratum whose cited receipt is itself tier 0, and
+/// (F15) whose claim came from the same session: another session's trace says nothing about it.
 fn may_withdraw(index: &Index, w: &Witnessed, row: &ErratumRow) -> bool {
     if w.probe.as_ref().is_some_and(|p| p.kind != KIND) {
         return true;
@@ -543,7 +552,12 @@ fn may_withdraw(index: &Index, w: &Witnessed, row: &ErratumRow) -> bool {
         .claim(&row.erratum.claim_id)
         .ok()
         .flatten()
-        .is_some_and(|r| r.hash == row.erratum.receipt && r.probe_kind.as_deref() == Some(KIND))
+        .is_some_and(|r| {
+            r.hash == row.erratum.receipt
+                && r.probe_kind.as_deref() == Some(KIND)
+                && r.claim
+                    .is_some_and(|c| c.source.session == w.extracted.claim.source.session)
+        })
 }
 
 fn claim_row(ledger: &Ledger, id: &str) -> Result<(ReceiptRow, Claim), OpError> {
@@ -588,7 +602,26 @@ fn witnessed(
     }
 }
 
-fn tier0(mut ex: Extracted, obs: &Observation) -> (Witnessed, Option<TraceRule>) {
+fn tier0(
+    mut ex: Extracted,
+    mut obs: Observation,
+    privacy: &Privacy,
+) -> (Witnessed, Option<TraceRule>) {
+    // §2.4 rule 4: matching used the raw fields; what is stored is redacted and capped like the excerpt.
+    let red = |f: &mut Option<String>| {
+        if let Some(s) = f {
+            *s = redact_excerpt(s, privacy);
+        }
+    };
+    let o = &mut ex.claim.object;
+    for f in [&mut o.verb, &mut o.noun, &mut o.id, &mut o.tool] {
+        red(f);
+    }
+    if let Observed::Trace { tool, error, .. } = &mut obs.observed {
+        red(tool);
+        red(error);
+    }
+    let obs = &obs;
     let v = decide(&ex.claim, obs);
     let why = reason(&ex.claim, obs, v);
     let pending = step(ClaimState::Unwitnessed, ClaimEvent::ProbeStarted);
@@ -662,7 +695,12 @@ pub fn mcp(
     let history = match &init {
         Some(dir) => {
             let d = dir.join("mcp");
-            std::fs::create_dir_all(&d).map_err(cmd::internal)?;
+            let mut b = std::fs::DirBuilder::new();
+            b.recursive(true);
+            // Private: the history holds tool arguments and results.
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+            b.create(&d).map_err(cmd::internal)?;
             Some(d.join(format!("{session}.jsonl")))
         }
         None => {
