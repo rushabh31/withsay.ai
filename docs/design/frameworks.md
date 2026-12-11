@@ -266,7 +266,7 @@ Required tests: one positive and one negative case per rule row; every word list
 Client discovery (same in every language): explicit `endpoint` argument (path to a `serve.json`) → `$WITHSAY_SERVE` → walk up from the cwd for `.withsay/run/serve.json`. Nothing found → `WithsayUnavailable`.
 
 ### 5.3 Framing and errors
-One request per line, one response line per request, UTF-8, `\n`-terminated, no embedded newlines. A connection carries any number of requests, handled in order. Idle connections close after 60 s. A TCP connection must send its first line, carrying the token, within 3 s in total, else it is closed; until then it holds no connection slot (at most 128 such pending peers; beyond that `busy`).
+One request per line, one response line per request, UTF-8, `\n`-terminated, no embedded newlines. A connection carries any number of requests, handled in order. Idle connections close after 60 s. A TCP connection must send its first line, carrying the token, within 3 s in total, else it is closed; until then it holds no connection slot (at most 128 such pending peers; beyond that `busy`). A local process that keeps 128 tokenless connections open can still make other TCP clients get `busy` (they fail open). That is inside the stated threat model: a process running as the same user can equally stop the daemon or read its token (README, "What it does not defend against"); prefer the Unix socket, which has no pending stage.
 ```json
 {"v":1,"id":"7","op":"witness","token":"<tcp only>","params":{…}}
 {"v":1,"id":"7","ok":true,"result":{…}}
