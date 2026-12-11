@@ -987,6 +987,25 @@ const CASES: &[Case] = &[
         text: "Revenue grew 12%.",
         truth: &[("12%", 'U')],
     },
+    Case {
+        name: "a region label before a colon",
+        source: "Regional results\nEurope: sales grew 5%.\nAsia: sales grew 9%.",
+        text: "Sales grew 7%. Sales grew 5%.",
+        // Each line is about one region; nothing states total sales.
+        truth: &[("7%", 'U'), ("5%", 'U')],
+    },
+    Case {
+        name: "a company label before a colon",
+        source: "Globex Q3: revenue grew 8%.",
+        text: "Revenue grew 12%.",
+        truth: &[("12%", 'U')],
+    },
+    Case {
+        name: "a generic heading before a colon",
+        source: "Key highlights: revenue grew 8%.\nNote: the office reopened in May.",
+        text: "Revenue grew 12%. Revenue grew 8%. The office reopened in March.",
+        truth: &[("12%", 'C'), ("8%", 'V'), ("March", 'C')],
+    },
 ];
 
 /// A source chunk; a first line `@trace` marks a tool result from a partial trace, `@trace-full` one from a

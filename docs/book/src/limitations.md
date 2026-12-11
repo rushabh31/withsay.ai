@@ -7,6 +7,9 @@ This chapter lists what is known not to work, not to exist yet, or not to be con
 | Item | State |
 | --- | --- |
 | Rekor anchoring (`ledger.anchor = "rekor"`) | Tested only against a local fake Rekor. (u) The SHA-512 digest with `PKIX_ED25519_PH`, and acceptance by the public Rekor instance, are not confirmed against a real Rekor. Rekor's checkpoint signature is checked only with `ledger.rekor_key`, and only for an Ed25519 log key. |
+| Source grounding: a Markdown table row whose cell text wraps onto a second row | Counted as two rows, so a row count can be wrongly VERIFIED. |
+| Source grounding: an exact quote attributed to a named speaker | Verified when the source states the same words as its own or in indirect speech, without checking who said them. |
+| Upgrading with `ledger.anchor` already set | Until v0.8, `init --anchor git-remote` stored a value that did nothing. From v0.8 that value is live: the next Stop that records something pushes `refs/withsay/checkpoints` to the remote. Set `anchor = "none"` to keep the old behaviour. |
 | `trace --embeddings`, paraphrase matching | Exit 64; `trace.embeddings` is parsed and unused |
 | Tracing claims in code comments | Deferred; it needs a parser this version does not include |
 | Content checks on `file.write` | Not implemented; the probe compares hashes only |

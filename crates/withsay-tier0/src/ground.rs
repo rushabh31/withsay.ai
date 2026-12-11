@@ -1289,6 +1289,7 @@ fn quote_norm(s: &str) -> String {
 /// §16.3 step 2.
 fn clauses(s: &str) -> Vec<Clause> {
     let mut parts: Vec<String> = Vec::new();
+    let mut seps: Vec<char> = Vec::new();
     let mut cur = String::new();
     let cs: Vec<char> = s.chars().collect();
     for (i, &ch) in cs.iter().enumerate() {
@@ -1298,11 +1299,27 @@ fn clauses(s: &str) -> Vec<Clause> {
             && cs.get(i + 1).is_some_and(char::is_ascii_digit);
         if matches!(ch, ';' | ':' | ',') && !digit_comma {
             parts.push(std::mem::take(&mut cur));
+            seps.push(ch);
         } else {
             cur.push(ch);
         }
     }
     parts.push(cur);
+    // A short label before the first colon scopes the clause after it ("Europe: sales grew 5%", "Globex Q3: ..."),
+    // unless it is only a generic heading ("Note:", "Key highlights:"), which says nothing about the subject.
+    if seps.first() == Some(&':') && parts[0].split_whitespace().count() <= 4 {
+        let label = parts.remove(0);
+        let generic = label.split_whitespace().all(|w| {
+            LABEL.contains(
+                &w.trim_matches(|c: char| !c.is_alphanumeric())
+                    .to_lowercase()
+                    .as_str(),
+            )
+        });
+        if !generic {
+            parts[0] = format!("{} {}", label.trim(), parts[0]);
+        }
+    }
     // A leading phrase ("In Europe,", "If approved,", "After five years of service,") scopes the clause after it.
     if parts.len() > 1
         && parts[0]
@@ -1622,6 +1639,47 @@ const HEDGE: &[&str] = &[
 /// Hedges only before "to" ("we plan to"); otherwise nouns ("paid plans").
 const HEDGE_TO: &[&str] = &[
     "plan", "plans", "aim", "aims", "target", "targets", "intend", "intends",
+];
+/// Words of a generic heading before a colon ("Key highlights:"), which does not scope what follows.
+const LABEL: &[&str] = &[
+    "note",
+    "notes",
+    "nb",
+    "fyi",
+    "summary",
+    "highlights",
+    "highlight",
+    "key",
+    "main",
+    "points",
+    "point",
+    "takeaways",
+    "takeaway",
+    "update",
+    "updates",
+    "status",
+    "result",
+    "results",
+    "overview",
+    "recap",
+    "headline",
+    "headlines",
+    "important",
+    "bottom",
+    "line",
+    "tldr",
+    "tl",
+    "dr",
+    "q",
+    "a",
+    "answer",
+    "finding",
+    "findings",
+    "conclusion",
+    "conclusions",
+    "outcome",
+    "outcomes",
+    "",
 ];
 /// Words that open a leading phrase scoping the rest of the sentence.
 const INTRO: &[&str] = &[
