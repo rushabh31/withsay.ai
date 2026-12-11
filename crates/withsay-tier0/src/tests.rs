@@ -485,6 +485,21 @@ fn read_led_tool_rescues_a_failed_write() {
     assert_eq!(rule(refund(), "full", json!([failed, retried])), Weak);
 }
 
+/// Recall cost of the rescue above, pinned: an undeclared read-led status check after a failed
+/// write gives Weak; declared `effect: read`, the failure still contradicts.
+#[test]
+fn read_led_status_check_after_failed_write() {
+    let failed =
+        json!({"seq":0,"tool":"refund_order","args":{"order_id":"A-17"},"error":"payment API 503"});
+    let mut check = json!({"seq":1,"tool":"get_refund_status","args":{"order_id":"A-17"},"result":{"state":"none"}});
+    assert_eq!(
+        rule(refund(), "full", json!([failed.clone(), check.clone()])),
+        Weak
+    );
+    check["effect"] = json!("read");
+    assert_eq!(rule(refund(), "full", json!([failed, check])), AllFailed);
+}
+
 #[test]
 fn row7_all_failed() {
     let failures = [

@@ -719,8 +719,9 @@ impl Writer<'_> {
     /// fsync'd once per batch: by `sync`, before every checkpoint, and when the writer drops (before the
     /// lock is released). Amended in v0.4 (frameworks.md §5.6 flagged risk): one fsync per append missed
     /// the serve latency budget on Linux CI. Callers `sync` before any side effect outside the ledger
-    /// (strike undo). A crash before the fsync can lose the batch's tail; the index then rebuilds and
-    /// drops occurrence and strike rows whose claim was lost.
+    /// (strike undo). A crash before the fsync can lose whole lines of the batch; the index then
+    /// rebuilds and drops occurrence and strike rows whose claim was lost. A torn last line still
+    /// refuses every writer (`Corrupt`) until it is removed by hand; there is no automatic repair.
     pub fn append(&mut self, body: &ReceiptBody) -> Result<Appended, LedgerError>;
     /// Signs and appends a checkpoint for the current size. No-op if nothing was appended since the last one.
     pub fn checkpoint(&mut self, config_sha256: &str) -> Result<(), LedgerError>;
