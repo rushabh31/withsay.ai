@@ -38,6 +38,10 @@
     "./mem0": {
       "types": "./dist/mem0.d.ts",
       "default": "./dist/mem0.js"
+    },
+    "./revocation": {
+      "types": "./dist/revocation.d.ts",
+      "default": "./dist/revocation.js"
     }
   },
   "scripts": {
