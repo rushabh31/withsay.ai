@@ -1,0 +1,55 @@
+---
+title: Checking against a source
+description: Values in a summary or a report, checked against the document the app supplied. Text matching and number parsing, no model.
+---
+
+A summarizer, a report writer or a RAG agent states facts it took from a document: "revenue grew 12%", "the Berlin office reopened in March". Pass the document as `sources` and withsay checks every such value against it.
+
+```python
+result = client.witness(
+    text=summary,                                         # what the model wrote
+    sources=[{"name": "q3-report.txt", "text": report}],  # what it was given
+    session="summary-q3",
+)
+```
+
+```ts
+const result = await client.witness({ text: summary, sources: [{ name: 'q3-report.txt', text: report }], session: 'summary-q3' });
+```
+
+Each value becomes a claim of type `fact.value`, checked by the probe `source.grounding`:
+
+| Verdict | Rule | When |
+| --- | --- | --- |
+| VERIFIED | `found` | A sentence of the source that is about the same thing states the same value. "$4.2M" matches "$4,213,000", because the claim is rounded to one decimal. |
+| CONTRADICTED | `conflict` | Every sentence of the source about the same thing states one other value, and the claimed value appears nowhere in the source. |
+| UNVERIFIABLE | `absent` | No sentence of the source is about this. |
+| UNVERIFIABLE | `ambiguous` | The source gives more than one value here, or the claimed value appears elsewhere in it. |
+| UNVERIFIABLE | `hedged` | The claim is hedged, forward-looking or negated ("may reach", "did not grow"). |
+
+What it reads: percentages, amounts of money (`$`, `€`, `£`, `¥`, with `k`/`M`/`bn` or `million`), years, months and dates, counts in digits or words, and quotes of three words or more. "What it is about" is the other words of the clause: "revenue", "the Berlin office reopened". Sentences starting with "I" are about the agent's own work, which the [tool trace](/concepts/coverage) checks instead.
+
+## Never a wrongful strike
+
+A contradiction strikes text, so withsay only contradicts when the source is unambiguous:
+
+- an approximate value on either side ("about 10%", "nearly", "40+") is never contradicted;
+- a hedged or negated sentence on either side is never evidence;
+- a value in another currency, a score or a range ("3-1", "5–10%") is never compared;
+- if the claimed value appears anywhere in the source, even for something else, the claim is not contradicted.
+
+A 35-case corpus runs in CI: a single false contradiction fails the build. It currently catches 13 of its 15 real contradictions; the rest come back UNVERIFIABLE.
+
+## What VERIFIED means
+
+*Found in the supplied source*, not *true*. If the document is wrong, so is a summary that matches it. The receipt records each source's name, size and SHA-256, never its text, so you can show which version of the document a summary was checked against.
+
+## What it does not do
+
+- Count the rows of a table ("three new customers" is checked only against a sentence that states the number).
+- Match paraphrases or synonyms ("revenue rose" and "sales increased" are different words).
+- Contradict a quote: a quote it cannot find is UNVERIFIABLE.
+- Check a document the agent read only in part. Pass the whole document; the agent's own reading is a [tool-trace](/concepts/coverage) claim ("read 40 pages" against its page reads).
+- Run through the MCP proxy, which has no `sources`.
+
+The [summarizer example](https://github.com/rushabh31/withsay.ai/tree/main/examples/summarizer-python) runs the whole story offline: witness, block, trace, strike, receipt.

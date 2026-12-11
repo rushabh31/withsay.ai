@@ -52,7 +52,8 @@ This is pre-release software. The name, the withsay.ai domain and the crates.io 
 | v0.4 | Library mode: `withsay serve`, tier-0 trace consistency, Python and TypeScript clients, adapters for the Claude Agent SDK, LangChain and Deep Agents, OpenAI Agents SDK and Google ADK; `withsay mcp` proxy | in progress |
 | v0.5 | OpenTelemetry GenAI trace ingest and verdict export; Mem0 strike and write-back refusal | in progress |
 | v0.6 | Memory connectors: Mem0 for TypeScript, Graphiti, LangGraph Store, pgvector | in progress |
-| v0.7+ | Checkpoint anchoring, receipt spec v1.0 | not started |
+| v0.7 | Source grounding: values in a summary checked against the document the app supplied | in progress |
+| v0.8+ | Checkpoint anchoring, receipt spec v1.0 | not started |
 
 ## Install from source
 
@@ -112,6 +113,10 @@ withsay serve
 The Python client is in [`clients/python`](clients/python) and the TypeScript client in [`clients/typescript`](clients/typescript); neither is published yet, so install from the path. Adapters gate the agent's final answer, send a contradicted one back, and keep errata in front of later runs. `withsay mcp -- <server>` puts the same check in front of any MCP server.
 
 Every framework has a runnable, offline example in [`examples/`](examples/): no API keys, no network, and nothing outside a temp directory.
+
+### Checking against a source
+
+A summarizer or a report writer states facts it took from a document. Pass the document as `sources` and each value in `text` (percentages, money, years, months and dates, counts, quotes) is checked against it, with no model: `witness(text=summary, sources=[{"name": "q3-report.txt", "text": report}])`. "Revenue grew 12%" against a report that says 8% is `CONTRADICTED` with the reason `the supplied source q3-report.txt gives 8%, not 12%`; a value the report states is `VERIFIED`, meaning *found in the supplied source*, not *true*. A value is contradicted only when the source clearly states another value for the same thing and never the claimed one; anything approximate, hedged or negated is `UNVERIFIABLE`. Receipts keep each source's name and SHA-256, never its text. It does not count table rows, match paraphrases or contradict a quote. See [`examples/summarizer-python`](examples/summarizer-python) and [frameworks.md §16](docs/design/frameworks.md).
 
 ### OpenTelemetry
 
