@@ -1,0 +1,73 @@
+---
+title: Install
+description: Build the withsay binary from source, and install the Python or TypeScript client from the repository.
+---
+
+Nothing is published yet: there is no crate on crates.io, no package on PyPI or npm, and no release binary. Install from the repository.
+
+## The `withsay` binary
+
+You need:
+
+- Rust 1.95 or newer (edition 2024).
+- `git` on your `PATH`. withsay reads local refs and objects itself, but asks the `git` binary for remote state, so your credential helpers and SSH config apply.
+- For the test re-run probe only: `sandbox-exec` on macOS (present by default) or `bwrap` (bubblewrap) on Linux. Without one, that probe refuses to run unless you allow unsandboxed runs. Windows has no sandbox in this version.
+
+```sh
+git clone https://github.com/rushabh31/withsay.ai
+cd withsay.ai
+cargo install --path crates/withsay-cli
+withsay --help
+```
+
+This installs one binary, `withsay`. Claude Code hooks call it by name, so it must be on the `PATH` your agent harness sees, not only on your interactive shell's.
+
+## The Python client
+
+The client talks to `withsay serve` and holds the framework adapters. It needs Python 3.10 or newer (3.11 or newer for the LangChain, Deep Agents and Google ADK extras) and imports no agent framework by itself.
+
+```sh
+pip install ./clients/python                       # the client only
+pip install "./clients/python[langchain]"          # plus an adapter's tested framework range
+```
+
+| Extra | Adapter module | Framework range |
+| --- | --- | --- |
+| `claude-agent-sdk` | `withsay.claude_agent_sdk` | `claude-agent-sdk>=0.2.191,<0.3` |
+| `langchain` | `withsay.langchain` | `langchain>=1.6,<2` |
+| `deepagents` | `withsay.langchain` | `langchain>=1.6,<2`, `deepagents>=0.7.49,<0.8` |
+| `openai-agents` | `withsay.openai_agents` | `openai-agents>=0.27.0,<0.28` |
+| `adk` | `withsay.adk` | `google-adk>=2.16.1,<2.17` |
+
+The memory connectors (`withsay.mem0`, `withsay.graphiti`, `withsay.langgraph_store`, `withsay.pgvector`) need no extra: they never import the store's package.
+
+## The TypeScript client
+
+Node 20 or newer. The package's `dist/` is not committed, so build it once, then install it from the path:
+
+```sh
+cd clients/typescript && npm ci && npm run build && cd ../..
+npm install ./clients/typescript                   # from your project, with the right relative path
+```
+
+Entry points: `withsay` (the client), `withsay/claude-agent-sdk`, `withsay/langchain`, `withsay/openai-agents`, `withsay/mem0`, `withsay/strike` and `withsay/testing`. The frameworks (`@anthropic-ai/claude-agent-sdk`, `langchain`, `@langchain/core`, `@openai/agents`, `zod`) are optional peer dependencies: install the ones you use.
+
+## Where files go
+
+| What | Where |
+| --- | --- |
+| User config | `$WITHSAY_HOME/config.toml`, else `$XDG_CONFIG_HOME/withsay/config.toml`, else `~/.config/withsay/config.toml` (Windows: `%APPDATA%\withsay`) |
+| Signing key | `key` and `key.pub` in the key directory: `$WITHSAY_KEY_DIR`, else the user config directory |
+| System config | `$WITHSAY_SYSTEM_CONFIG`, else `/etc/withsay/config.toml` |
+| Ledger | `.withsay/` at the ledger root: the git repository, or the directory given by `--root` / `WITHSAY_ROOT`. It contains its own `.gitignore`, so git ignores it. |
+| Claude Code settings | `$CLAUDE_CONFIG_DIR`, else `~/.claude` |
+
+Nothing is written until you run `withsay init`. `withsay check` never creates a key or a `.withsay/` directory.
+
+## Uninstall
+
+There is no uninstall command yet.
+
+1. Remove the `withsay` handler entries from the Claude Code settings file that `init` wrote (`.claude/settings.json` in the repository, or `~/.claude/settings.json`).
+2. Run `cargo uninstall withsay-cli`.
+3. Keep or archive `.withsay/` and the key directory as you like. The ledger can only be verified with the public key, so keep `key.pub` if you want to verify old receipts later.

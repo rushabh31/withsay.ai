@@ -1,0 +1,60 @@
+---
+title: Agent frameworks
+description: Library mode. A local daemon, a Python and a TypeScript client, and adapters that gate an agent's final answer against its own tool calls.
+---
+
+Coding agents have a world withsay can look at: git, files, tests, GitHub. An order-support agent's world is its own tools. So in library mode withsay checks the agent's claims against the tool calls of its run (tier 0, see [Verdicts](/concepts/verdicts#two-tiers)).
+
+## How it fits together
+
+1. **`withsay serve`** runs a local daemon at a ledger root that `withsay init --harness none` set up. It speaks newline-delimited JSON over a Unix socket (`.withsay/run/serve.sock`) or, with `--tcp`, over loopback TCP with a token. It writes `.withsay/run/serve.json` once it is listening.
+2. **A client** (`withsay` for Python or TypeScript) finds the daemon: an explicit `endpoint` (a path to a `serve.json`), else `$WITHSAY_SERVE`, else `.withsay/run/serve.json` in the current directory or a parent. A `serve.json` found by walking up is used only if it names a local endpoint and only you can write it.
+3. **An adapter** plugs the client into your framework. It records every tool call, gives the agent the `report_completion` tool, checks the claims when the agent gives its final answer, and sends a contradicted answer back to the model with the correction.
+
+```sh
+withsay init --harness none      # in your project; or --root <DIR> outside git
+withsay serve
+```
+
+No client starts the daemon for you. (`withsay.testing.Daemon`, used by the examples, does, in a temporary directory.)
+
+## Adapters
+
+| Framework | Python | TypeScript | Send back | Errata in prompt | Write-back refusal |
+| --- | --- | --- | --- | --- | --- |
+| [Claude Agent SDK](/frameworks/claude-agent-sdk) | `withsay.claude_agent_sdk` | `withsay/claude-agent-sdk` | yes | yes | yes |
+| [LangChain `create_agent` and Deep Agents](/frameworks/langchain) | `withsay.langchain` | `withsay/langchain` | yes | yes | yes |
+| [OpenAI Agents SDK](/frameworks/openai-agents) | `withsay.openai_agents` | `withsay/openai-agents` | yes | yes | no |
+| [Google ADK](/frameworks/google-adk) | `withsay.adk` | none | yes | yes | yes |
+| [MCP proxy](/frameworks/mcp) | `withsay mcp` (any client) | | as a failed tool call | no | no |
+| [OpenTelemetry GenAI](/frameworks/opentelemetry) | spans passed to `witness` | | no | no | no |
+
+For a hand-built LangGraph `StateGraph`, or any other loop, call `Client.witness` yourself with a trace you record with `TraceRecorder`.
+
+## Options every adapter takes
+
+Python names shown; TypeScript uses camelCase in an options object.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `client` | a new `Client()` | The daemon connection. Use `AsyncClient` under async frameworks where supported. |
+| `session` | the framework's session or thread id | The withsay session the claims and errata belong to. |
+| `tiers` | `(0,)`; `(0, 1)` for the Claude Agent SDK | `1` also runs the coding probes on text claims. |
+| `max_retries` | `2` | How many times one turn can be sent back. |
+| `on_exhausted` | `"allow"` | After the last retry: `"allow"` releases the answer, `"raise"` raises `WithsayContradicted`. Not supported by the Claude Agent SDK adapter. |
+| `strict` | `False` | Re-raise daemon errors instead of failing open. |
+| `errata_scope` | `"session"` | `"session"` injects this session's errata; `"all"` injects every active erratum of the ledger. |
+| `tools` | none | Tool effects, `{"get_order": "read", "refund_order": "write"}`. See [Coverage](/concepts/coverage#tool-effects). |
+
+## When the daemon is down
+
+An adapter never turns a daemon failure into a blocked answer. If the daemon cannot be reached, the adapter logs one warning per process and behaves as if nothing was contradicted. Pass `strict=True` to raise `WithsayUnavailable` instead.
+
+## What tier 0 can and cannot tell you
+
+- A claimed write with no write call, a tool error reported as success, and an empty result reported as found are CONTRADICTED.
+- VERIFIED means consistent with the run's own tool calls. A tool that reports success falsely still passes.
+- Claims about work done in the reply ("drafted the email", "analysed the logs") are UNVERIFIABLE, never struck.
+- The agent has to call `report_completion`. Without it, claims are extracted from the final text, but at tier 0 those come out UNVERIFIABLE (file writes aside): the structured report is what makes them checkable.
+
+Every adapter has a runnable, offline [example](/examples): no API keys, no network, nothing outside a temporary directory.

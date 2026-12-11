@@ -1,0 +1,120 @@
+---
+title: LangChain, LangGraph and Deep Agents
+description: One middleware for agents built with LangChain create_agent and Deep Agents create_deep_agent, in Python and TypeScript.
+---
+
+withsay attaches to LangChain 1.x agents as one middleware. It works on graphs built by `create_agent` (`createAgent`) and Deep Agents' `create_deep_agent` (`createDeepAgent`), both of which run on LangGraph.
+
+- **Trace.** `wrap_tool_call` records every tool call, including Deep Agents' built-in filesystem tools. The trace is never rebuilt from `state["messages"]`, which summarisation rewrites.
+- **`report_completion`.** The middleware adds the tool itself.
+- **Gate.** When the model gives a final answer, `after_model` checks the claims. A contradiction goes back to the model as a user message (`jump_to: "model"`).
+- **Errata.** Before every model call, `wrap_model_call` adds the thread's active errata to the system prompt.
+- **Write-back refusal.** For `write_file` and `edit_file`, a write that repeats a struck claim is refused before the tool runs; the tool's result is the erratum text. A struck copy (`~~…~~`) passes.
+- **Session.** The thread id is the withsay session, so errata follow the conversation across runs.
+
+Tested with `langchain` 1.6.0, `langgraph` 1.3.2 and `deepagents` 0.7.49 (Python); `langchain` 1.6.11, `@langchain/core` 1.5.4, `@langchain/langgraph` 1.7.8 and `deepagents` 1.17.3 (TypeScript).
+
+## Install
+
+<Tabs items={['Python', 'TypeScript']}>
+<Tab value="Python">
+
+```sh
+pip install "./clients/python[deepagents]"    # LangChain and Deep Agents; [langchain] for LangChain only. Python 3.11+
+```
+
+</Tab>
+<Tab value="TypeScript">
+
+```sh
+npm install ./clients/typescript langchain @langchain/core @langchain/langgraph deepagents zod
+```
+
+</Tab>
+</Tabs>
+
+## Attach it
+
+<Tabs items={['Python', 'TypeScript']}>
+<Tab value="Python">
+
+```python
+from deepagents import create_deep_agent
+from langchain.agents import create_agent
+from langchain.messages import HumanMessage
+from withsay import Client
+from withsay.langchain import WithsayMiddleware
+
+client = Client()
+TOOL_EFFECTS = {"get_order": "read", "refund_order": "write", "write_file": "write", "edit_file": "write"}
+
+support = create_agent(model, tools=[get_order, refund_order], system_prompt=PROMPT,
+                       middleware=[WithsayMiddleware(client=client, tools=TOOL_EFFECTS)])
+deep = create_deep_agent(model=model, tools=[get_order, refund_order], system_prompt=DEEP_PROMPT,
+                         middleware=[WithsayMiddleware(client=client, tools=TOOL_EFFECTS)])
+
+deep.invoke({"messages": [HumanMessage("Refund order A-19.")]}, {"configurable": {"thread_id": "t1"}})
+```
+
+</Tab>
+<Tab value="TypeScript">
+
+```ts
+import { createAgent, HumanMessage } from 'langchain';
+import { createDeepAgent } from 'deepagents';
+import { Client } from 'withsay';
+import { withsayMiddleware } from 'withsay/langchain';
+
+const client = new Client();
+const TOOL_EFFECTS = { get_order: 'read', refund_order: 'write', write_file: 'write', edit_file: 'write' } as const;
+
+const support = createAgent({ model, tools: [getOrder, refundOrder], systemPrompt: PROMPT,
+  middleware: [withsayMiddleware({ client, tools: TOOL_EFFECTS })] });
+const deep = createDeepAgent({ model, tools: [getOrder, refundOrder], systemPrompt: DEEP_PROMPT,
+  middleware: [withsayMiddleware({ client, tools: TOOL_EFFECTS })] });
+
+await deep.invoke({ messages: [new HumanMessage('Refund order A-19.')] },
+                  { configurable: { thread_id: 't1' }, recursionLimit: 100 });
+```
+
+</Tab>
+</Tabs>
+
+`middleware.last_result(thread_id)` (Python) or `lastResult(threadId)` from `withsay/langchain` returns the latest `WitnessResult` for a thread.
+
+## Options
+
+The [common options](/frameworks#options-every-adapter-takes), plus `write_tools` (default `("write_file", "edit_file")`) and `write_args` (default `("content", "new_string")`): which tools get write-back refusal, and which argument holds the text. In TypeScript: `writeTools`, `writeArgs`.
+
+## Notes
+
+- **Put the middleware first** in `middleware=[...]`. It is then the outermost tool wrapper, and its send-back jump skips no other middleware's `after_model`.
+- **One middleware per agent.** Instances that share a client and a thread id share the withsay session.
+- **TypeScript recursion limit.** Pass `recursionLimit: 100` to `createAgent` runs: the default of 25 counts every hook as a step. `createDeepAgent` sets its own limit.
+- **TypeScript errors.** With `strict` or `onExhausted: 'raise'`, LangChain wraps the thrown error in a `MiddlewareError`; look for `WithsayUnavailable` or `WithsayContradicted` at `error.cause`.
+- **Async.** Under `ainvoke` / `astream` the async hooks are used, and `withsay.AsyncClient` works there too.
+- **Deep Agents tools.** Filesystem tools not in `tools=` are classified by name: `ls`, `read_file`, `glob` and `grep` are reads, `delete` is a write. `task` and `execute` have unknown effect, so a run that used them is never `read_only`.
+- **Sub-agents.** Deep Agents sub-agents get your middleware only when a sub-agent spec uses `mode: "fork"` or lists it in its own `middleware`. Otherwise their work shows up only as the parent's `task` call.
+- **Summarisation** runs outside this middleware, so errata are appended after it.
+
+## Hand-built LangGraph graphs
+
+The middleware covers graphs built by `create_agent` and `create_deep_agent` only. Hand-built `StateGraph`s and the deprecated `create_react_agent` get no middleware. For those, record the calls with `TraceRecorder` and call `Client.witness` yourself:
+
+```python
+from withsay import Client, TraceRecorder
+
+rec = TraceRecorder()
+rec.start("call_1", "refund_order", {"order_id": "A-17"})
+rec.end("call_1", result={"ok": True})
+result = Client().witness(text=final_text, trace=rec.snapshot(), tools={"refund_order": "write"},
+                          harness="langchain", session=thread_id)
+if result.instruction:
+    ...  # send result.instruction back to the model as a user message
+```
+
+Give the recorder a `report_completion` call (or pass `claims=[…]`) so there are structured claims to check.
+
+## Examples
+
+[`examples/langchain-python`](https://github.com/rushabh31/withsay.ai/tree/main/examples/langchain-python), [`examples/langchain-typescript`](https://github.com/rushabh31/withsay.ai/tree/main/examples/langchain-typescript) and [`examples/deepagents-python`](https://github.com/rushabh31/withsay.ai/tree/main/examples/deepagents-python) run real agents, tools, middleware and daemon with a scripted chat model.

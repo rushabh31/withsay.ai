@@ -1,0 +1,21 @@
+{
+  "title": "withsay docs",
+  "description": "withsay checks what AI agents say they did against what actually happened, and strikes false claims.",
+  "pages": [
+    "index",
+    "install",
+    "quick-start",
+    "---Concepts---",
+    "...concepts",
+    "---Integrations---",
+    "frameworks",
+    "memory",
+    "---Reference---",
+    "cli",
+    "ledger",
+    "privacy-security",
+    "limitations",
+    "examples",
+    "contributing"
+  ]
+}

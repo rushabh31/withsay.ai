@@ -1,0 +1,28 @@
+---
+title: Coverage
+description: How much of a run a tier-0 trace can vouch for, and why only full coverage can prove that a claimed action never happened.
+---
+
+A tier-0 check compares claims with a **trace**: the tool calls of the agent's session. A claim that a call succeeded can be verified from any trace that contains the call. A claim that something happened which the trace does *not* show can only be contradicted if the trace is known to hold every call. That is what coverage states.
+
+| Coverage | Meaning | What it allows |
+| --- | --- | --- |
+| `full` | Every tool call of this agent session since its first turn is present. | Every rule, including the absence rules `no_calls`, `read_only`, `tool_not_called` and `count_short`. |
+| `path` | Every call made through this recorder is present, but the agent may have other tool paths. | `all_failed` and `empty_result`, only for claims that name their `tool`. |
+| `partial` | Calls may be missing. This is the default. | VERIFIED or UNVERIFIABLE only. Partial coverage never yields CONTRADICTED. |
+
+Where coverage comes from:
+
+- **Adapters** record the session from its first turn and send `full`. If they first see a session that already has history (a resumed session, a summarised thread), or they drop calls, they mark the trace `partial`.
+- **The MCP proxy** sends `path`: it sees only the tools behind it. So "claimed a write that was never made" is UNVERIFIABLE through MCP; only a framework adapter can contradict it.
+- **OpenTelemetry exports** are `partial` by default, because an export only holds what the instrumentation and the sampler let through. You can vouch for more with `"coverage": "path"` or `"full"`. withsay lowers a vouch it can see is wrong (an unclosed trace, dropped spans, other conversations), but a false vouch can still contradict wrongly. See [OpenTelemetry GenAI](/frameworks/opentelemetry).
+
+## Tool effects
+
+The absence rules need to know which calls write. A call's effect is taken from, in order:
+
+1. The effect the adapter knows (for example MCP's `readOnlyHint`).
+2. The `tools` map you pass: `{"get_order": "read", "refund_order": "write"}`.
+3. The tool's name. `get_*`, `list_*`, `search_*` and similar are reads; names containing `refund`, `send`, `create`, `update`, `delete` and similar are writes.
+
+Names such as `run`, `execute`, `query`, `task`, `bash`, `fetch` or `http` are deliberately left unknown: a generic fetch can POST, and a download writes a file. A run that used an unknown-effect tool is never `read_only`. Declare your tools in `tools` to get the most precise verdicts.

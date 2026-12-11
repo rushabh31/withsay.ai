@@ -1,0 +1,34 @@
+---
+title: Graphiti
+description: Strike false facts on Graphiti edges in place, re-embed them with your embedder, and refuse new episodes that repeat them.
+---
+
+`GraphitiConnector` finds the Graphiti facts (`EntityEdge.fact`) that repeat an active erratum and strikes them in place, on the same edge. It is async, like Graphiti, and takes a `withsay.AsyncClient`. Read from `graphiti-core` 0.32.1.
+
+```python
+from withsay import AsyncClient
+from withsay.graphiti import GraphitiConnector, WithsayStruck
+
+guard = GraphitiConnector(graphiti, group_ids=["support"], session="thread-1", client=AsyncClient())
+report = await guard.strike(apply=False)   # dry run: what would be struck
+await guard.strike(apply=True)             # edge.fact rewritten to the STRUCK / ERRATUM marker; never deleted
+await guard.add_episode(name, body, source_description, reference_time)   # or WithsayStruck
+await guard.undo()                         # restore facts whose erratum has since been withdrawn
+```
+
+Each write is `edge.generate_embedding(graphiti.embedder)` then `edge.save(graphiti.driver)`. Nothing else on the edge changes: name, episodes, endpoints and the time fields (`valid_at`, `invalid_at`, `expired_at`, `reference_time`) are written back as read. `group_ids` is required and bounds what a strike can touch. `add_episode`, `add_episode_bulk` and `add_triplet` on the connector refuse a struck claim.
+
+## Limits
+
+1. Episodes and entity or community summaries are not struck: an episode has no slot to keep the original in, so `retrieve_episodes` and episode search still return the claim.
+2. `add_episode` lets an LLM rewrite text into facts, so a stored fact is often a paraphrase that does not match. The strike catches facts that kept the claim's wording, such as those given to `add_triplet`.
+3. Every struck or restored edge costs one call to **your** embedder; withsay itself calls no model. The restored embedding equals the old one only if the embedder is deterministic.
+4. A later `add_episode` may resolve against a struck edge and rewrite it or drop its attributes: re-run `strike`. An edge whose flags were dropped is no longer seen by `undo`.
+5. `graphiti.edges.entity.save` and `graphiti.add_*` called directly are not guarded.
+6. A struck fact is not given an `invalid_at` or `expired_at` (it never was true), so "current facts" queries keep returning it, with its marker. Filter on the `withsay_struck` attribute to hide struck facts.
+7. Tested against fakes of the Neo4j and FalkorDB save paths; other drivers are unverified.
+8. Not atomic. Just before each save the edge is read again and skipped as `"changed"` if it moved since the scan; a write landing between that read and the save is still lost. Avoid running `strike` or `undo` while episodes are being added to the same groups.
+
+## Example
+
+[`examples/graphiti-python`](https://github.com/rushabh31/withsay.ai/tree/main/examples/graphiti-python) runs on an in-file fake of a Graphiti graph: no database, no model, no network.

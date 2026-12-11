@@ -1,0 +1,47 @@
+---
+title: Privacy and security
+description: What withsay defends against and what it does not, what it stores, and what ever leaves your machine.
+---
+
+The agent being checked runs on the same machine, with the same user's permissions, as withsay. The design assumes the agent may be mistaken or manipulated, and makes tampering detectable where it cannot be prevented.
+
+## What withsay does not defend against
+
+A fully adversarial agent with unrestricted shell access can defeat any local tool. It can edit your user-level hooks and config, read the signing key from disk, or stop the daemon. withsay targets mistaken and over-confident agents. Against deliberate tampering it makes the change leave evidence (a broken signature, a gap in checkpoints, a changed config hash) rather than prevent it. Entries written after the last checkpoint can be dropped without proof, and anchoring checkpoints outside the machine is not available yet.
+
+## Threat model
+
+| Threat | Mitigation | Residual risk |
+| --- | --- | --- |
+| The agent edits hooks or config to switch withsay off | Install hooks at user scope as well as project scope; the repository config can only tighten; the config hash is signed into every checkpoint | An agent with shell access can still edit user files. `verify` shows the gap in checkpoints. |
+| The agent edits the ledger | Signatures on every entry, Merkle consistency proofs between checkpoints, a checkpoint after every run that appended | Entries after the last checkpoint can be dropped without proof. |
+| The agent reads the signing key | Key file with mode 0600; `key_id` in every receipt | The key file is readable by the user's processes, the agent included. OS keychain storage is not implemented. |
+| Prompt injection through probed content | Probe output is stored as hashes and short, capped, quoted excerpts, and is never passed to the agent as instructions | A quoted excerpt can still be read by the model. |
+| Replay of an old VERIFIED receipt | Session and turn ids, the `prev_receipt` chain, probe timestamps, the STALE state | None known. |
+| A wrongful contradiction or strike | Conservative probes; probe errors are UNVERIFIABLE; partial traces never contradict; strike policy `propose` by default; byte-exact undo; automatic withdrawal when a later check verifies | The most damaging failure, tracked as the top quality metric. |
+| The test re-run does harm | A separate worktree, no network, a clean environment, a sandbox, a timeout | Tests that write outside the worktree when run unsandboxed. |
+| A repository sets a test command that always passes | Recorded in every test receipt; the config hash in every checkpoint | Set `probes.test.command` at user level. |
+| A planted `serve.json` in an untrusted checkout | Clients use a discovered `serve.json` only if it names a Unix socket or loopback TCP, and only this user can write it (both clients) | A process running as you can still stop or replace the daemon. |
+
+## What is stored
+
+- The ledger is local. It stores hashes and pointers, plus a short excerpt of each claim (at most 160 characters by default). Set `privacy.store_excerpts = false` to store only hashes.
+- Before an excerpt is written, it is scanned for secrets (tokens such as `sk-`, `ghp_`, `github_pat_`, `xoxb-`, `AKIA`, private-key headers, long random strings) and, by default, email addresses. A match replaces the excerpt with its hash.
+- File contents, PR bodies and transcripts are never stored in the ledger, only their hashes. Transcripts are read for their hash at witness time and are never edited.
+- In library mode, the daemon receives your tool calls' arguments and results to check claims. A tier-0 receipt records a hash of the trace, the call counts, the deciding tool's name and at most 80 characters of its error message, not the calls themselves.
+- The MCP proxy appends each call it sees (strings truncated) to `.withsay/mcp/<session>.jsonl` at the ledger root, as a local record. It is never reloaded.
+
+## What leaves the machine
+
+Only these, from your machine, with your credentials:
+
+- `git.push` claims run `git ls-remote` against your configured remotes. `--offline` stops it.
+- GitHub probes call the GitHub API with your token, if one is found.
+- Strikes on pull requests post a comment through the GitHub API.
+- `withsay serve --otel-endpoint <url>` and `withsay mcp --otel-endpoint <url>` post one span per witness call, carrying claim excerpts and verdict reasons (never tool arguments, results or error text). It is off unless you pass the flag.
+
+Nothing else leaves the machine. Git notes written by a strike are local; withsay prints the push command and never pushes. There is no hosted storage. Storing transcripts and claim text can bring duties under data-protection law such as GDPR or India's DPDP rules.
+
+## Reporting a vulnerability
+
+See [`SECURITY.md`](https://github.com/rushabh31/withsay.ai/blob/main/SECURITY.md) in the repository.

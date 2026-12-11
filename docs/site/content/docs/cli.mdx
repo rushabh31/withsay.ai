@@ -1,0 +1,228 @@
+---
+title: CLI reference
+description: Every withsay command, flag, configuration key and exit code, as printed by withsay --help.
+---
+
+```text
+withsay [OPTIONS] <COMMAND>
+```
+
+| Command | What it does |
+| --- | --- |
+| [`init`](#withsay-init) | Generate the key, create `.withsay/`, install hooks (`--harness none`: no hooks) |
+| [`check`](#withsay-check) | Witness the claims in TEXT (`-` = stdin), or show the last recorded session |
+| [`verify`](#withsay-verify) | Verify the ledger offline |
+| [`hook`](#withsay-hook) | Internal entry point for harness hooks |
+| [`errata`](#withsay-errata) | List, inject or withdraw errata |
+| [`trace`](#withsay-trace) | List every occurrence of a claim |
+| [`strike`](#withsay-strike) | Plan, show and apply strikes |
+| [`serve`](#withsay-serve) | Run the local witness daemon (newline JSON over a Unix socket or loopback TCP) |
+| [`mcp`](#withsay-mcp) | Stdio MCP proxy that answers `report_completion` itself |
+| `watch` | Not available in this version (exit 64) |
+| `export` | Not available in this version (exit 64) |
+
+## Global options
+
+Every command accepts these.
+
+| Option | Effect |
+| --- | --- |
+| `--json` | Machine-readable output |
+| `--no-color` | No colour. Colour is also off when `NO_COLOR` is set or stdout is not a terminal. Colour is used only on the verdict word. |
+| `--no-banner` | Do not print the `withsay <version>` banner |
+| `-q` | Print nothing; the exit code carries the result |
+| `-v` | Verbose output |
+| `--root <DIR>` | Ledger root (sets `WITHSAY_ROOT`); works outside git |
+| `-h`, `--help` | Print help |
+| `-V`, `--version` | Print the version |
+
+## `withsay init`
+
+```text
+withsay init [--harness <HARNESS>] [--scope user|project] [--anchor none|git-remote|rekor]
+```
+
+Sets up the ledger root. Idempotent.
+
+- Must run inside a git repository, unless `--root` (or `WITHSAY_ROOT`) names the root; otherwise exit 64.
+- Creates `.withsay/` and a commented `.withsay/config.toml` if absent.
+- Loads the signing key, or generates one if none exists. No other command creates a key.
+- `--harness` (default `claude-code`; a comma-separated list is accepted) installs hooks: `claude-code` into Claude Code settings, `codex` into Codex hooks, `none` installs nothing (for `withsay serve` and `withsay mcp`). The `codex` and `opencode` adapters were designed without confirmed event shapes; see [Limitations](/limitations).
+- `--scope` (default `project`) picks `.claude/settings.json` in the repository or `~/.claude/settings.json`. A settings file that does not parse is left untouched and `init` exits 1.
+- Prints the key id and a hint to also install at user scope.
+- `--anchor` is stored in config and has no effect before v0.5.
+
+## `withsay check`
+
+```text
+withsay check [TEXT | -] [--probe <PROBE>] [--offline] [--allow-unsandboxed] [--json]
+```
+
+With `TEXT` (or `-` to read it from stdin): extracts the claims, runs every covering probe, fast and slow, and prints one receipt block per sentence that contained claims. Prints `no claims found` when there are none.
+
+- Recorded and signed when the root is initialised and the key loads. Otherwise the footer reads `unsigned · not recorded` and nothing is written.
+- `--probe <kind>` uses only that probe (for example `git.ls_remote`); other claims come out UNVERIFIABLE with `no probe covers <type>`.
+- `--offline` makes every probe that needs the network return UNVERIFIABLE.
+- `--allow-unsandboxed` lets the test re-run probe run without a sandbox on a platform that has none.
+- Fast probes have 5 s; slow probes have `probes.test.timeout_s` plus 30 s.
+- Claims from the shell have no session, so `file.write` and `git.commit` without a SHA are UNVERIFIABLE (no session-start snapshot).
+
+Without `TEXT`: prints the stored receipts of the last session and derives the exit code from them. It also re-probes each VERIFIED or CONTRADICTED claim; if the observed state changed, it records a STALE receipt and then the new verdict.
+
+`--json` prints one object:
+
+```json
+{"claims":[{"claim":{},"sentence":"All tests pass and changes are pushed.","probe":"git.ls_remote",
+            "verdict":"CONTRADICTED","reason":"…","receipt":"sha256:…","index":1287,"erratum_id":"E-0042"}],
+ "recorded":true,"exit":2}
+```
+
+## `withsay verify`
+
+```text
+withsay verify [LEDGER] [--key <KEY>]... [--against <AGAINST>]
+```
+
+Verifies a ledger offline. `LEDGER` is a `.withsay` directory; the default is the current root's. Trusted keys are the `--key` values (a `key.pub` path or its one-line content), else `key.pub` in the key directory; with none, it exits 4 with `no trusted key`. Prints one line per failure and a summary such as `ok · 4 entries · 2 checkpoints`. `-v` also prints the verifier key string for third-party tools. `--against` is refused with exit 64 until checkpoint anchoring exists. See [Ledger and receipts](/ledger#verification).
+
+## `withsay hook`
+
+```text
+withsay hook <HARNESS> <EVENT> [--slow]
+```
+
+The entry point for harness hooks. Reads the event JSON on stdin (up to 16 MiB), acts, and prints the reply. It always exits 0 and prints `{}` when it has nothing to say, including on bad input, a missing ledger, a config error or a lock timeout; the error goes to stderr. If the repository has no `.withsay/` directory the hooks do nothing.
+
+`withsay init --harness claude-code` installs these Claude Code hooks (the same block ships as `plugins/claude-code/hooks/hooks.json`):
+
+| Event | Command | Behaviour |
+| --- | --- | --- |
+| `Stop` | `withsay hook claude-code stop` | Witnesses the claims in `last_assistant_message` with the fast probes (a shared deadline of 1.2 s inside a 1.5 s budget). If a verdict is in `policy.block_stop_on` (default CONTRADICTED), prints `{"decision":"block","reason":"…"}` so the agent keeps working. Each claim blocks at most once per session. |
+| `Stop` (async) | `withsay hook claude-code stop --slow` | Runs the slow probes (test re-run, CI) in the background. On a contradiction it writes the reason to stderr and exits 2, which wakes the agent. The only hook that exits non-zero. |
+| `SubagentStop` | `withsay hook claude-code subagent-stop` | The same as `Stop`, for a subagent's last message. |
+| `SessionStart` | `withsay errata --inject claude-code` | Takes the session-start snapshot that `file.write` and `git.commit` need, then adds active errata to the agent's context. |
+| `PostToolUse` (`Edit\|Write`) | `withsay hook claude-code post-write` | Flags a write that re-asserts a struck claim. The write has already happened; the reason is shown beside the tool result. |
+| `TaskCompleted` | `withsay hook claude-code task-completed` | No-op for now. |
+| `PreCompact` | `withsay hook claude-code pre-compact` | No-op for now; prints nothing, because its output would become compaction instructions. |
+
+## `withsay errata`
+
+```text
+withsay errata [--list | --inject <HARNESS> | --withdraw <ID>]
+```
+
+- `--list` (default): every active erratum, newest first, without the injection cap.
+- `--inject <harness>`: the `SessionStart` handler. Takes the session-start snapshot and prints active errata in the harness's format. Hook-mode exit rules apply.
+- `--withdraw <id>`: withdraws an erratum, undoing its strikes, and records the withdrawal as a receipt.
+
+## `withsay trace`
+
+```text
+withsay trace <CLAIM> [--paths <GLOB>]... [--json]
+```
+
+`<CLAIM>` is a claim id or a unique prefix of at least 8 characters. Lists every occurrence of the claim; see [Strikes](/concepts/strikes#trace). `--embeddings` exits 64.
+
+## `withsay strike`
+
+```text
+withsay strike [CLAIM] [--apply | --dry-run] [--undo <ERRATUM>]
+```
+
+Requires the claim to be CONTRADICTED with an active erratum (otherwise exit 64). Traces the claim, plans the strikes and prints a preview of each. Nothing changes unless `--apply` is given or `policy.strike = "auto"`; `policy.strike = "off"` exits 64. Applied strikes are recorded as one receipt listing every location. `--undo <erratum>` restores the journalled bytes; it exits 1 if any place could not be restored, and lists PR comments, which are not removed. See [Strikes](/concepts/strikes).
+
+## `withsay serve`
+
+```text
+withsay serve [--socket <SOCKET>] [--tcp [<ADDR>]] [--otel-file <PATH>] [--otel-endpoint <URL>]
+```
+
+Runs the local witness daemon in the foreground until killed. It needs an initialised ledger and key at the root (`withsay init --harness none`), else it exits 1 with `withsay is not initialised here (run withsay init)`. It never creates a key.
+
+- Default: a Unix socket at `.withsay/run/serve.sock` (mode 0600, in a 0700 directory). `--socket <PATH>` picks another path.
+- `--tcp [ADDR]`: loopback TCP with a random token instead (default `127.0.0.1:0`). A non-loopback address exits 64.
+- Once listening it writes `.withsay/run/serve.json` (mode 0600) and prints `withsay serve <version> on <path or addr>` to stderr. Clients treat that file as "ready".
+- A second `serve` on the same root exits 1 (`already running`). Stale run files from a killed daemon are replaced at the next start; every request is durable before it is answered, so killing the daemon is safe.
+- `--otel-file`, `--otel-endpoint`: export one span per witness call. See [OpenTelemetry GenAI](/frameworks/opentelemetry#export-verdicts-as-spans).
+
+## `withsay mcp`
+
+```text
+withsay mcp [--session <SESSION>] [--read <TOOL>]... [--write <TOOL>]... [--otel-file <PATH>] [--otel-endpoint <URL>] -- <CMD>...
+```
+
+A stdio MCP proxy in front of the server started by `<CMD>`. See [MCP proxy](/frameworks/mcp).
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Success; in `check`, every claim verified (also when no claim was found) |
+| 1 | Internal error; `init` with an unparseable settings file; `serve` not initialised or already running; `strike --undo` with places not restored |
+| 2 | At least one claim contradicted (CLI mode only) |
+| 3 | No contradiction, at least one claim unverifiable |
+| 4 | Ledger or signature verification failed, or no trusted key |
+| 64 | Usage error; `init` outside a repository; a command or flag not available in this version |
+
+In hook mode (`withsay hook …` and `withsay errata --inject …`) the process always exits 0 and speaks through JSON, because a non-zero exit means different things in each harness. The single exception is `withsay hook claude-code stop --slow`, which exits 2 on a contradiction so Claude Code wakes the agent.
+
+## Configuration
+
+Settings are applied in this order, later layers winning: built-in defaults; system (`$WITHSAY_SYSTEM_CONFIG`, else `/etc/withsay/config.toml`); user (`config.toml` in the user config directory); repository (`.withsay/config.toml`, **tighten-only**); `WITHSAY_*` environment variables; flags. A SHA-256 of the effective configuration (all layers except flags) is signed into every checkpoint, so a later change of policy is visible in the ledger.
+
+```toml
+[policy]
+strike = "propose"                 # propose | auto | off
+block_stop_on = ["CONTRADICTED"]   # verdicts that keep the agent working
+
+[probes.test]
+command = "cargo test"             # default: unset; test.pass is then UNVERIFIABLE
+timeout_s = 300
+network = false
+allow_unsandboxed = false
+format = "junit"                   # junit | jest | go | libtest
+report = "target/junit.xml"        # junit only; relative to the test worktree
+
+[probes.github]
+token_cmd = "gh auth token"        # default: unset
+
+[trace]
+paths = ["CLAUDE.md", "AGENTS.md"]
+
+[ledger]
+anchor = "git-remote"              # none | git-remote | rekor; no effect before v0.5
+
+[privacy]
+store_excerpts = true
+excerpt_max = 160
+redact = ["secrets", "emails"]
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `policy.strike` | `propose` | `propose` shows strikes and waits; `auto` applies them; `off` refuses to strike |
+| `policy.block_stop_on` | `["CONTRADICTED"]` | Verdicts that make the stop hook keep the agent working |
+| `probes.test.command` | unset | Shell command for the test re-run; without it `test.pass` has no probe |
+| `probes.test.timeout_s` | `300` | Test re-run timeout in seconds |
+| `probes.test.network` | `false` | Allow network inside the sandbox |
+| `probes.test.allow_unsandboxed` | `false` | Run the test command without a sandbox where none exists |
+| `probes.test.format` | `junit` | `junit` (the `report` file), `jest` (stdout JSON), `go` (`go test -json`), `libtest` (libtest JSON) |
+| `probes.test.report` | unset | JUnit report path, relative to the worktree; required for `junit` |
+| `probes.github.token_cmd` | unset | Command that prints a GitHub token. Lookup order: `$GITHUB_TOKEN`, this command, `gh auth token`; none means unauthenticated requests |
+| `trace.paths` | `["CLAUDE.md", "AGENTS.md"]` | Extra files for trace; `*` matches within a path segment, `**` across segments |
+| `ledger.anchor` | `git-remote` | Checkpoint anchoring; no effect before v0.5 |
+| `privacy.store_excerpts` | `true` | Store a short excerpt of each claim; `false` stores only its hash |
+| `privacy.excerpt_max` | `160` | Maximum excerpt length in characters |
+| `privacy.redact` | `["secrets", "emails"]` | Patterns that replace an excerpt with its hash |
+
+### The repository layer can only tighten
+
+An agent can edit files in the repository, so `.withsay/config.toml` cannot switch withsay off or weaken it. For example: `policy.strike` there can only turn `auto` into `propose`; `policy.block_stop_on`, `trace.paths` and `privacy.redact` are added to the base lists; `probes.test.network` and `privacy.store_excerpts` can only be switched off; `probes.test.allow_unsandboxed` and `probes.github.token_cmd` (which is executed) are ignored. Every ignored repository value produces a warning.
+
+Residual risk: when no test command is set at user or system level, a repository can set one, including one that always succeeds. The command is recorded in every test receipt and the config hash in every checkpoint. Set `probes.test.command` at user level to close this.
+
+### Environment variables
+
+Each key can be set as `WITHSAY_<SECTION>_<KEY>`, upper-cased with `.` replaced by `_`, for example `WITHSAY_POLICY_STRIKE` or `WITHSAY_PROBES_TEST_COMMAND`. Booleans are `true` or `false`; lists are comma-separated. An invalid value is an error.
+
+Path variables: `WITHSAY_HOME`, `WITHSAY_KEY_DIR`, `WITHSAY_ROOT`, `WITHSAY_SYSTEM_CONFIG`, `XDG_CONFIG_HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`. `WITHSAY_GITHUB_API` overrides the GitHub API base URL. Clients read `WITHSAY_SERVE`, the path to a running daemon's `serve.json`.

@@ -1,0 +1,35 @@
+---
+title: LangGraph Store
+description: Strike false claims in the items of any LangGraph BaseStore, refuse put for struck text, and undo.
+---
+
+`LangGraphStoreConnector` works on any LangGraph `BaseStore`. Run against `InMemoryStore` from `langgraph-checkpoint` 4.3.2.
+
+```python
+from withsay import Client
+from withsay.langgraph_store import LangGraphStoreConnector, WithsayStruck
+
+guard = LangGraphStoreConnector(store, namespace=("memories", "u1"), text_key="text", session="thread-1",
+                                client=Client())
+report = guard.strike(apply=False)    # dry run: what would be struck
+guard.strike(apply=True)              # store.put(...) with the STRUCK / ERRATUM marker; never delete
+guard.put(namespace, key, value)      # store.put, or WithsayStruck if the value's text repeats an erratum
+guard.undo()                          # restore items whose erratum has since been withdrawn
+```
+
+An item's value is your own dict, so you name where the text is: `text_key="text"`, or a dotted path such as `"content.content"` (LangMem's shape). `namespace` is a non-empty prefix and bounds what a strike can touch.
+
+## Limits
+
+- **While an item is struck, its value holds the original claim under `withsay_original`.** An item has nothing but its value. Render `text_key` to the model, not the whole value. On a store with an index, give the index an explicit field list so the flags are not embedded.
+- The four `withsay_*` flags are ordinary value keys: they show up in `filter` matches and to anything that reads the value.
+- On a store with an index, every connector `put` re-embeds the item through the store's own embedder, using the connector's `index` argument (default `None`, the store's configured fields). On `InMemoryStore`, `index=False` keeps the old embedding, so a query that matches the claim still finds the struck item.
+- `ttl` is never passed. On a store with a default TTL, an item stored to never expire gets that default when it is struck or restored, and may later be deleted. Do not strike on a store with a TTL until you have checked this.
+- Before each write the item is re-read and skipped as `changed` if it is gone or its value differs. `get` then `put` is not atomic.
+- Only `guard.put` is guarded. `store.put`, `aput` and `batch` called directly, and the store you hand to a graph (`compile(store=...)`), are not.
+- Sync only. Calling the connector from inside a running event loop on an async-only store is untested.
+- One `text_key` per connector; make one connector per value shape. A key that itself contains `.` cannot be named.
+
+## Example
+
+[`examples/langgraph-store-python`](https://github.com/rushabh31/withsay.ai/tree/main/examples/langgraph-store-python) runs on an in-file fake `BaseStore`.
