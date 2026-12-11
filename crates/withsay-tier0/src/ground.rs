@@ -421,9 +421,14 @@ fn decide(c: &GroundClaim, ix: &Index) -> Decided {
     if c.kind == Kind::Quote {
         let needle = format!(" {} ", c.val.quote);
         let padded = |s: &Span| format!(" {} ", s.norm);
-        // Found in the source's own words, or in a quote it attributes plainly to the claim's speaker.
+        // Found in the source's own words, or in a quote it attributes plainly to the claim's speaker. The source's own
+        // words verify only a quote the claim gives to no one or to the document itself ("the report says").
+        let own = c
+            .lead
+            .iter()
+            .all(|w| DOCUMENT.iter().any(|d| stem(d) == *w));
         let plain = |si: usize| {
-            ix.flat[si].matches(&needle).count()
+            own && ix.flat[si].matches(&needle).count()
                 > ix.spans[si]
                     .iter()
                     .map(|s| padded(s).matches(&needle).count())
@@ -792,9 +797,10 @@ fn find_tables(text: &str, src: u32, first_sent: &[u32]) -> (Vec<Table>, Vec<usi
             // A ragged row, a continuation or section row ("| **EU** | |"), an elided one ("| … |"), a second
             // separator, an aggregate row the rule does not know, a repeated header (a page break), a row listed
             // twice or one that is struck, negated, hedged or a placeholder ("Vacant", "withdrawn").
+            // A blank cell may be a cell wrapped onto the next line ("| took longer | than expected | |").
             ok &= cs.len() == header.len()
                 && cs[0].chars().any(char::is_alphanumeric)
-                && (cs.len() == 1 || cs[1..].iter().any(|c| !c.is_empty()))
+                && cs.iter().all(|c| !c.is_empty())
                 && !sep(l)
                 && quote_norm(&cs.join(" ")) != header_norm
                 && firsts.insert(first)
@@ -1639,6 +1645,29 @@ const HEDGE: &[&str] = &[
 /// Hedges only before "to" ("we plan to"); otherwise nouns ("paid plans").
 const HEDGE_TO: &[&str] = &[
     "plan", "plans", "aim", "aims", "target", "targets", "intend", "intends",
+];
+/// Words naming the supplied document itself as the speaker of a quote ("the report says").
+const DOCUMENT: &[&str] = &[
+    "report",
+    "document",
+    "paper",
+    "article",
+    "study",
+    "memo",
+    "filing",
+    "source",
+    "page",
+    "post",
+    "blog",
+    "minutes",
+    "notes",
+    "transcript",
+    "letter",
+    "abstract",
+    "summary",
+    "release",
+    "announcement",
+    "text",
 ];
 /// Words of a generic heading before a colon ("Key highlights:"), which does not scope what follows.
 const LABEL: &[&str] = &[

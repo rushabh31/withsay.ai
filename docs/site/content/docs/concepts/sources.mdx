@@ -45,7 +45,7 @@ A 109-case corpus runs in CI, many of them traps: a single false contradiction o
 
 ## Tables
 
-A count that no sentence states ("the table lists 4 open incidents") is checked against a Markdown table: lines that start and end with `|`, whose second line is `|---|`. The table's caption is the nearest line within the two above it, or its first header cell. Its rows are the lines after the separator, without empty rows and without a row whose first cell is `Total`, `Sum`, `Subtotal` or `All`.
+A count that no sentence states ("the table lists 4 open incidents") is checked against a Markdown table: lines that start and end with `|`, whose second line is `|---|`. The table's caption is the nearest line within the two above it, or its first header cell. Its rows are the lines after the separator, without empty rows and without a row whose first cell is `Total`, `Sum`, `Subtotal` or `All`. A table with a blank cell in any other row is not counted: the blank may be text wrapped from the row above.
 
 The count is checked only when exactly one table has a caption whose words are all in the claim, and every other word of the claim only says where the count is stated ("table", "lists", "shows", "recorded"). It is not checked when:
 
@@ -64,7 +64,7 @@ A quote found word for word is VERIFIED. One that is not is CONTRADICTED only wh
 
 A quote with a word added or removed ("we will not raise prices" against "we will raise prices") stays UNVERIFIABLE: a change of length is where a negation hides, and a text matcher cannot tell which reading was meant. So does a quote that differs only by a contraction ("we're"), a number written another way ("twelve" and "12"), an inflection or a spelling variant ("organise"), or one marked as edited with `[ ]` or `…`.
 
-The speaker matters too. "The CEO said "…"" is VERIFIED by the source's own words or by a quote the source gives plainly to the same speaker, and CONTRADICTED only by such a quote: never by one it gives to someone else ("A rival said"), frames as hypothetical ("If asked, she would say") or denies ("never said"). A summary that itself denies or hedges the quote ("did not say") is not checked.
+The speaker matters too. "The CEO said "…"" is VERIFIED only by a quote the source gives plainly to the same speaker (the source's own words verify a quote you give to no one or to the document itself: "the report says"), and CONTRADICTED only by such a quote: never by one it gives to someone else ("A rival said"), frames as hypothetical ("If asked, she would say") or denies ("never said"). A summary that itself denies or hedges the quote ("did not say") is not checked.
 
 ## Through the MCP proxy
 

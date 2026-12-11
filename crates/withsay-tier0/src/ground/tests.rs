@@ -548,6 +548,13 @@ fn g10_refusals() {
     // An aggregate row the rule does not know, a ragged row, a hedged caption.
     let grand = TABLES.replace("**Total**", "Grand total");
     assert_eq!(one("There were 5 open incidents.", &grand), Absent);
+    // A cell wrapped onto the next row leaves a blank cell: the rows cannot be counted.
+    let wrapped = TABLES.replace(
+        "| Slow search | Search | Low |",
+        "| Slow search after the | Search | Low |\n| reindex job | Search | |",
+    );
+    assert_eq!(one("There were 4 open incidents.", &wrapped), Absent);
+    assert_eq!(one("There were 3 open incidents.", &wrapped), Absent);
     let ragged = TABLES.replace("| Slow search | Search | Low |", "| Slow search | Search |");
     assert_eq!(one("There were 5 open incidents.", &ragged), Absent);
     let planned = TABLES.replace("Open incidents\n", "Open incidents we expect\n");
@@ -678,10 +685,12 @@ fn g11_the_source_must_quote_the_claims_speaker_plainly() {
     let ceo = |q: &str| format!("The CEO said \"{q}\".");
     let q = "we will cut costs sharply next year";
     let near = "we will cut costs slightly next year";
-    // The source's own words verify a quote but are no quotation to misquote.
+    // The source's own words are no quotation of the CEO: they neither verify nor misquote one. They verify a quote
+    // the claim gives to no one or to the document itself.
     let own = format!("Our view: {q}.");
-    assert_eq!(one(&ceo(q), &own), Found);
+    assert_eq!(one(&ceo(q), &own), Absent);
     assert_eq!(one(&ceo(near), &own), Absent);
+    assert_eq!(one(&format!("The report says \"{q}\"."), &own), Found);
     // Another speaker's words, or a quote the source frames as hypothetical or denied.
     for src in [
         format!("A rival said \"{q}\"."),

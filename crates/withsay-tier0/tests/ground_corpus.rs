@@ -1006,6 +1006,32 @@ const CASES: &[Case] = &[
         text: "Revenue grew 12%. Revenue grew 8%. The office reopened in March.",
         truth: &[("12%", 'C'), ("8%", 'V'), ("March", 'C')],
     },
+    Case {
+        name: "a table cell wrapped onto the next row",
+        source: "Q3 incident review\n\nOpen incidents\n| Incident | Team | Severity |\n|---|---|---|\n| Login outage after the | Auth | High |\n| password reset deploy | Auth | |\n| Slow search | Search | Low |",
+        text: "There were 3 open incidents. There were 2 open incidents.",
+        // Two incidents; the second row continues the first one's cells.
+        truth: &[("3", 'C'), ("2", 'V')],
+    },
+    Case {
+        name: "a quote given to a speaker the source does not name",
+        source: "Q3 letter to shareholders\nWe are building for the long term, not for the next quarter.",
+        text: "The CEO said \"we are building for the long term, not for the next quarter\".",
+        // The letter states it in its own voice; it never says the CEO said it.
+        truth: &[(
+            "\"we are building for the long term not for the next quarter\"",
+            'U',
+        )],
+    },
+    Case {
+        name: "a quote given to the document itself",
+        source: "Q3 letter to shareholders\nWe are building for the long term, not for the next quarter.",
+        text: "The letter says \"we are building for the long term, not for the next quarter\".",
+        truth: &[(
+            "\"we are building for the long term not for the next quarter\"",
+            'V',
+        )],
+    },
 ];
 
 /// A source chunk; a first line `@trace` marks a tool result from a partial trace, `@trace-full` one from a
