@@ -316,6 +316,7 @@ fn index_queries_and_rebuild() {
     assert_eq!(snap.8, snap.6);
     assert_eq!(snap.9.len(), 1);
 
+    drop(l); // Windows cannot delete a file another handle still has open
     fs::remove_file(dir.join("index.sqlite")).unwrap();
     let _ = fs::remove_file(dir.join("index.sqlite-wal"));
     let _ = fs::remove_file(dir.join("index.sqlite-shm"));

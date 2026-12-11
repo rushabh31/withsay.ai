@@ -239,7 +239,8 @@ mod tests {
             .iter()
             .map(|g| {
                 let p = Path::new(&g.locator).strip_prefix(t).unwrap();
-                (p.display().to_string(), g.kind, g.format)
+                // Compared with `/` on every platform.
+                (p.display().to_string().replace('\\', "/"), g.kind, g.format)
             })
             .collect();
         use ArtifactKind::*;
@@ -264,7 +265,7 @@ mod tests {
         ];
         let want: Vec<_> = want
             .iter()
-            .map(|(p, k, f)| (p.to_string(), *k, *f))
+            .map(|(p, k, f)| (p.replace('\\', "/"), *k, *f))
             .collect();
         assert_eq!(rel, want);
         assert!(

@@ -390,7 +390,12 @@ mod tests {
         // An empty PATH keeps a real `gh` from answering.
         env.0.insert("PATH".into(), String::new());
         assert_eq!(token(&config, &env), None);
-        config.probes.github.token_cmd = Some("/bin/echo tok123".into());
+        let echo = if cfg!(windows) {
+            r"C:\Windows\System32\cmd.exe /c echo tok123"
+        } else {
+            "/bin/echo tok123"
+        };
+        config.probes.github.token_cmd = Some(echo.into());
         assert_eq!(token(&config, &env).as_deref(), Some("tok123"));
         env.0.insert("GITHUB_TOKEN".into(), " envtok ".into());
         assert_eq!(token(&config, &env).as_deref(), Some("envtok"));
