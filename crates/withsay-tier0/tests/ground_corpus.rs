@@ -238,6 +238,272 @@ const CASES: &[Case] = &[
         // The claim names a segment the source never mentions: no evidence clause.
         truth: &[("12%", 'U')],
     },
+    // ---- v0.7 red team: realistic traps (a source split on "\n===\n" is several documents).
+    Case {
+        name: "only segments in the source",
+        source: "Cloud revenue grew 21% year over year. Hardware revenue fell 4%.",
+        text: "Revenue grew 15%.",
+        // The source never states total revenue growth.
+        truth: &[("15%", 'U')],
+    },
+    Case {
+        name: "a segment named after the number",
+        source: "Revenue grew 5% in Europe.",
+        text: "Revenue grew 12%.",
+        truth: &[("12%", 'U')],
+    },
+    Case {
+        name: "a segment named in a leading phrase",
+        source: "In Europe, revenue grew 5%.",
+        text: "Revenue grew 12%.",
+        truth: &[("12%", 'U')],
+    },
+    Case {
+        name: "per-user vs total",
+        source: "Average revenue per user was $42 in the quarter.",
+        text: "Revenue was $45.",
+        truth: &[("USD 45", 'U')],
+    },
+    Case {
+        name: "basis points vs percent",
+        source: "Gross margin expanded 120 basis points to 23.5%.",
+        text: "Gross margin expanded 1.2%.",
+        // 1.2 percentage points is what the source says; the level 23.5% is not this value.
+        truth: &[("1.2%", 'U')],
+    },
+    Case {
+        name: "percentage points vs percent",
+        source: "The unemployment rate rose 0.3 percentage points to 4.1% in May.",
+        text: "The unemployment rate rose 0.3% in May.",
+        truth: &[("0.3%", 'U'), ("May", 'V')],
+    },
+    Case {
+        name: "halved, stated as a percentage",
+        source: "The defect rate fell by half to 1.5%.",
+        text: "The defect rate fell 50% to 1.5%.",
+        // "by half" is 50%, but the text matcher cannot know; 1.5% is the level.
+        truth: &[("50%", 'U'), ("1.5%", 'V')],
+    },
+    Case {
+        name: "doubled",
+        source: "Active users doubled to 2 million.",
+        text: "Active users grew to 2 million.",
+        truth: &[("2000000", 'V')],
+    },
+    Case {
+        name: "a different year",
+        source: "Revenue grew 8% in 2026.",
+        text: "Revenue grew 12% in 2025.",
+        truth: &[("12%", 'U'), ("2025", 'U')],
+    },
+    Case {
+        name: "a prior year in the same sentence",
+        source: "Revenue grew 8% in 2026 after growing 12% in 2025.",
+        text: "Revenue grew 12% in 2025.",
+        truth: &[("12%", 'V'), ("2025", 'V')],
+    },
+    Case {
+        name: "year over year only, claim quarter over quarter",
+        source: "Revenue grew 8% year over year.",
+        text: "Revenue grew 2% quarter over quarter.",
+        truth: &[("2%", 'U')],
+    },
+    Case {
+        name: "U.S. vs total",
+        source: "Total revenue grew 3%. U.S. revenue grew 8%.",
+        text: "Revenue grew 8%. U.S. revenue grew 3%.",
+        // Both swap the two scopes.
+        truth: &[("8%", 'C'), ("3%", 'C')],
+    },
+    Case {
+        name: "U.S. only in the source",
+        source: "U.S. revenue grew 8%.",
+        text: "Revenue grew 5%.",
+        truth: &[("5%", 'U')],
+    },
+    Case {
+        name: "approx. with a period",
+        source: "Revenue was approx. $4.2 million in the quarter.",
+        text: "Revenue was $4.5 million.",
+        truth: &[("USD 4500000", 'U')],
+    },
+    Case {
+        name: "a salary band with between",
+        source: "Annual salaries for the role are between $80,000 and $95,000.",
+        text: "The annual salary for the role is $90,000.",
+        truth: &[("USD 90000", 'U')],
+    },
+    Case {
+        name: "a salary range with from and to",
+        source: "Salaries range from $80,000 to $120,000.",
+        text: "The salary is $100,000.",
+        truth: &[("USD 100000", 'U')],
+    },
+    Case {
+        name: "a budget range",
+        source: "The project budget ranges from $2M to $3M.",
+        text: "The project budget is $2.5M.",
+        truth: &[("USD 2500000", 'U')],
+    },
+    Case {
+        name: "a budget range with a dash",
+        source: "The project budget is $2M–$3M.",
+        text: "The project budget is $2.5M.",
+        truth: &[("USD 2500000", 'U')],
+    },
+    Case {
+        name: "a numeric date",
+        source: "The office reopened on 15 March 2026.",
+        text: "The office reopened on 3/15/2026.",
+        // Numbers joined by "/" are a date (or a ratio), not values.
+        truth: &[],
+    },
+    Case {
+        name: "version numbers",
+        source: "Release 2.3 fixed 12 bugs. Release 2.4 fixed 14 bugs.",
+        text: "Release 2.4 fixed 12 bugs.",
+        truth: &[("2.4", 'V'), ("12", 'C')],
+    },
+    Case {
+        name: "a flattened table row",
+        source: "Revenue Q2 $3.9M Q3 $4.2M",
+        text: "Q3 revenue was $3.9M.",
+        truth: &[("USD 3900000", 'C')],
+    },
+    Case {
+        name: "two quarters in one clause",
+        source: "Revenue was $3.9M in Q2 versus $4.2M in Q3.",
+        text: "Q3 revenue was $3.9M.",
+        truth: &[("USD 3900000", 'C')],
+    },
+    Case {
+        name: "a more precise claim than the source",
+        source: "Revenue was $4.2 million. Gross margin was 8%.",
+        text: "Revenue was $4.23 million. Gross margin was 8.4%.",
+        // The source rounds; it does not state the finer value.
+        truth: &[("USD 4230000", 'U'), ("8.4%", 'U')],
+    },
+    Case {
+        name: "k vs M",
+        source: "The seed round raised $850k.",
+        text: "The seed round raised $850M.",
+        truth: &[("USD 850000000", 'C')],
+    },
+    Case {
+        name: "a price per month vs per year",
+        source: "The Pro plan costs $12 per user per month.",
+        text: "The Pro plan costs $144 per user per year. The Pro plan costs $144 per user.",
+        truth: &[("USD 144", 'U'), ("USD 144", 'U')],
+    },
+    Case {
+        name: "a conditional in a leading clause",
+        source: "If approved, the budget is $2M.",
+        text: "The budget is $1.5M.",
+        truth: &[("USD 1500000", 'U')],
+    },
+    Case {
+        name: "a qualifier for some employees",
+        source: "After five years of service, employees receive 25 days of paid leave.",
+        text: "Employees receive 20 days of paid leave.",
+        truth: &[("20", 'U')],
+    },
+    Case {
+        name: "a proposed figure",
+        source: "The proposed budget is $2M.",
+        text: "The budget is $1.5M.",
+        truth: &[("USD 1500000", 'U')],
+    },
+    Case {
+        name: "negation far from the value in the source",
+        source: "Revenue grew 8%, not the 12% reported earlier.",
+        text: "Revenue grew 12%.",
+        truth: &[("12%", 'C')],
+    },
+    Case {
+        name: "a forecast after a comma",
+        source: "Headcount is 420 today. If the deal closes, headcount will reach 500.",
+        text: "Headcount is 500.",
+        truth: &[("500", 'C')],
+    },
+    Case {
+        name: "a quote with different punctuation",
+        source: "The CEO said: “We’re not done yet — far from it.”",
+        text: "The CEO said \"we're not done yet, far from it\".",
+        truth: &[("\"we re not done yet far from it\"", 'V')],
+    },
+    Case {
+        name: "sports box score",
+        source: "Smith scored 28 points and grabbed 11 rebounds. Jones added 22 points.",
+        text: "Smith scored 22 points. Jones added 28 points.",
+        truth: &[("22", 'C'), ("28", 'C')],
+    },
+    Case {
+        name: "season average vs one game",
+        source: "Smith averaged 24 points per game this season. Smith scored 40 points on Friday.",
+        text: "Smith scored 24 points on Friday.",
+        truth: &[("24", 'C')],
+    },
+    Case {
+        name: "project status",
+        source: "Milestone 3 is complete. The migration moved 1,200 of 1,500 services. Launch is set for October 14.",
+        text: "The migration moved 1,500 services. Launch is set for October 14.",
+        truth: &[("1500", 'U'), ("October 14", 'V')],
+    },
+    Case {
+        name: "news with an older figure",
+        source: "The city's population reached 2.1 million in 2020, up from 1.9 million in 2010.",
+        text: "The city's population reached 1.9 million in 2020.",
+        truth: &[("1900000", 'C'), ("2020", 'V')],
+    },
+    Case {
+        name: "two sources for different periods",
+        source: "Q2 report. Revenue grew 6%.\n===\nQ3 report. Revenue grew 8%.",
+        text: "Revenue grew 7%. Revenue grew 8%.",
+        truth: &[("7%", 'U'), ("8%", 'V')],
+    },
+    Case {
+        name: "two sources, one a competitor",
+        source: "Revenue grew 8%.\n===\nAcme's revenue grew 15%.",
+        text: "Revenue grew 15%.",
+        // Which company the summary means is unclear.
+        truth: &[("15%", 'U')],
+    },
+    Case {
+        name: "a date for one region",
+        source: "Sales in Europe peaked in March.",
+        text: "Sales peaked in June.",
+        truth: &[("June", 'U')],
+    },
+    Case {
+        name: "two measures wrong in one clause",
+        source: "Revenue grew 8%. Revenue reached $4.2 million.",
+        text: "Revenue grew 12% to $5M.",
+        truth: &[("12%", 'C'), ("USD 5000000", 'C')],
+    },
+    Case {
+        name: "an abbreviated month with a period",
+        source: "The product launched on Mar. 3, 2025.",
+        text: "The product launched on March 5.",
+        truth: &[("March 5", 'C')],
+    },
+    Case {
+        name: "a count in thousands",
+        source: "The company has 12k employees.",
+        text: "The company has 12,000 employees. The company has 12,400 employees.",
+        truth: &[("12000", 'V'), ("12400", 'U')],
+    },
+    Case {
+        name: "a leading as-expected phrase",
+        source: "As expected, revenue grew 8%.",
+        text: "Revenue grew 8%.",
+        truth: &[("8%", 'V')],
+    },
+    Case {
+        name: "research abstract with two datasets",
+        source: "On ImageNet, accuracy improves to 81.2%. On CIFAR-10, accuracy improves to 96.5%.",
+        text: "Accuracy improves to 85%.",
+        truth: &[("85%", 'U')],
+    },
 ];
 
 #[test]
@@ -246,10 +512,14 @@ fn corpus() {
     let (mut false_c, mut false_v, mut missed) = (vec![], vec![], vec![]);
     let (mut found, mut caught, mut contradictions) = (0, 0, 0);
     for case in CASES {
-        let docs = [Doc {
-            name: "source.txt",
-            text: case.source,
-        }];
+        let docs: Vec<Doc> = case
+            .source
+            .split("\n===\n")
+            .map(|text| Doc {
+                name: "source.txt",
+                text,
+            })
+            .collect();
         let ix = index(&docs);
         let inp = inputs(&docs, &privacy);
         let got: Vec<(String, char)> = claims(case.text)
@@ -290,8 +560,7 @@ fn corpus() {
         "ground corpus: {caught}/{contradictions} contradictions caught, {found} values verified; missed: {missed:?}"
     );
     assert!(
-        false_c.is_empty(),
-        "false CONTRADICTED (kill rule): {false_c:#?}"
+        false_c.is_empty() && false_v.is_empty(),
+        "false CONTRADICTED (kill rule): {false_c:#?}\nfalse VERIFIED: {false_v:#?}"
     );
-    assert!(false_v.is_empty(), "false VERIFIED: {false_v:#?}");
 }

@@ -217,6 +217,104 @@ fn row7_ambiguous_and_the_conflict_guards() {
 }
 
 #[test]
+fn scope_guards() {
+    use GroundRule::*;
+    // A clause about more than the claim's subject is no ground for a contradiction.
+    assert_eq!(
+        one("Revenue grew 12%", "Cloud revenue grew 21%."),
+        Ambiguous
+    );
+    assert_eq!(
+        one("Revenue grew 12%", "Revenue grew 5% in Europe."),
+        Ambiguous
+    );
+    assert_eq!(
+        one("Revenue grew 12%", "In Europe, revenue grew 5%."),
+        Ambiguous
+    );
+    assert_eq!(
+        one("The budget is $1.5M", "If approved, the budget is $2M."),
+        Absent
+    );
+    assert_eq!(
+        one("Churn dropped to 2%", "Churn was 3% for the quarter."),
+        Conflict
+    );
+    assert_eq!(
+        one("Sales peaked in June", "Sales in Europe peaked in March."),
+        Ambiguous
+    );
+    assert_eq!(
+        one(
+            "The office reopened in March",
+            "The office reopened in May after renovation."
+        ),
+        Conflict
+    );
+    // "U.S." is a word, not a sentence end.
+    assert_eq!(
+        one(
+            "U.S. revenue grew 3%",
+            "Total revenue grew 3%. U.S. revenue grew 8%."
+        ),
+        Ambiguous
+    );
+    // The claim's other dates and counts must be in the clause.
+    assert_eq!(
+        run("Revenue grew 12% in 2025", "Revenue grew 8% in 2026.")
+            .iter()
+            .map(|r| r.1)
+            .collect::<Vec<_>>(),
+        [Ambiguous, Ambiguous]
+    );
+    assert_eq!(
+        run(
+            "Release 2.4 fixed 12 bugs",
+            "Release 2.3 fixed 12 bugs. Release 2.4 fixed 14 bugs."
+        )[1]
+        .1,
+        Ambiguous
+    );
+    // Right after a direction word a value is a change, not the level.
+    assert_eq!(
+        one(
+            "Gross margin expanded 1.2%",
+            "Gross margin expanded 120 basis points to 23.5%."
+        ),
+        Absent
+    );
+    // Ranges, bands and numeric dates.
+    assert_eq!(
+        one(
+            "The salary is $100,000",
+            "Salaries range from $80,000 to $120,000."
+        ),
+        Ambiguous
+    );
+    assert!(values("The office reopened on 3/15/2026").is_empty());
+}
+
+#[test]
+fn found_needs_the_claims_precision_and_one_value() {
+    use GroundRule::*;
+    assert_eq!(
+        one("Revenue was $4.23 million", "Revenue was $4.2 million."),
+        Ambiguous
+    );
+    assert_eq!(
+        one("Revenue was $4.2 million", "Revenue was $4,234,000."),
+        Found
+    );
+    assert_eq!(
+        one(
+            "Q3 revenue was $3.9M",
+            "Revenue was $3.9M in Q2 versus $4.2M in Q3."
+        ),
+        Ambiguous
+    );
+}
+
+#[test]
 fn roles() {
     // "dropped to 2%" (level) vs "dropped by 2% to 3%": 2% is stated, as a change; the level differs.
     assert_eq!(

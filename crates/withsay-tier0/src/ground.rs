@@ -98,6 +98,18 @@ impl Val {
         }
     }
 
+    /// Row 4: a source value supports the claim only within the claim's own precision ("$4.2M" does not state "$4.23M").
+    fn supports(&self, claim: &Val) -> bool {
+        match self.kind {
+            Kind::Percent | Kind::Money | Kind::Number => {
+                self.kind == claim.kind
+                    && self.cur == claim.cur
+                    && (self.num - claim.num).abs() <= claim.prec + f64::EPSILON * claim.num.abs()
+            }
+            _ => self.same(claim),
+        }
+    }
+
     fn canonical(&self) -> String {
         match self.kind {
             Kind::Quote => format!("\"{}\"", self.quote),
@@ -140,6 +152,8 @@ struct Clause {
     text: String,
     vals: Vec<Val>,
     anchor: BTreeSet<String>,
+    /// The anchor words stated before the clause's first value.
+    lead: BTreeSet<String>,
     dir: Dir,
     hedged: bool,
 }
@@ -153,6 +167,8 @@ pub struct GroundClaim {
     /// Sorted anchor stems.
     pub anchor: Vec<String>,
     val: Val,
+    /// The other values of its clause: the claim's context ("12% in 2025").
+    co: Vec<Val>,
     dir: Dir,
     hedged: bool,
 }
@@ -177,6 +193,7 @@ pub fn claims(text: &str) -> Vec<GroundClaim> {
                 kind: Kind::Quote,
                 anchor: Vec::new(),
                 val: q.0,
+                co: Vec::new(),
                 dir: Dir::None,
                 hedged: false,
             });
@@ -185,12 +202,13 @@ pub fn claims(text: &str) -> Vec<GroundClaim> {
             if c.anchor.is_empty() {
                 continue;
             }
-            for v in &c.vals {
+            for (k, v) in c.vals.iter().enumerate() {
                 out.push(GroundClaim {
                     excerpt: c.text.clone(),
                     kind: v.kind,
                     anchor: c.anchor.iter().cloned().collect(),
                     val: v.clone(),
+                    co: [&c.vals[..k], &c.vals[k + 1..]].concat(),
                     dir: c.dir,
                     hedged: c.hedged,
                 });
@@ -308,11 +326,26 @@ fn decide(c: &GroundClaim, ix: &Index) -> Decided {
         .map(|e| (*e, cands(&e.2, c)))
         .filter(|(_, v)| !v.is_empty())
         .collect();
+    // A clause that also states the claim's dates and counts ("release 2.4", "in 2025") outranks one that does not;
+    // with none, the claim may be about another period or item, so it is not contradicted. For a date, every other
+    // value says which event it dates ("grew 12% in 2025").
+    let date = matches!(c.kind, Kind::Year | Kind::Month);
+    let scope: Vec<&Val> =
+        c.co.iter()
+            .filter(|v| date || !matches!(v.kind, Kind::Percent | Kind::Money))
+            .collect();
+    let has_scope = |e: &Located| scope.iter().all(|v| e.2.vals.iter().any(|x| x.same(v)));
+    let ctx: Vec<(&Located, Vec<&Val>)> = with.iter().filter(|w| has_scope(w.0)).cloned().collect();
+    let in_ctx = !ctx.is_empty() || scope.is_empty();
+    let with = if ctx.is_empty() { with } else { ctx };
     let pairs = |w: &[(&Located, Vec<&Val>)]| -> Vec<[u32; 2]> {
         w.iter().map(|(e, _)| [e.0, e.1]).take(16).collect()
     };
-    // Row 4.
-    if let Some((e, _)) = with.iter().find(|(_, v)| v.iter().any(|v| v.same(&c.val))) {
+    // Row 4. A clause giving several different candidates ("$3.9M in Q2 versus $4.2M in Q3") cannot say which is meant.
+    if let Some((e, _)) = with
+        .iter()
+        .find(|(_, v)| v.iter().all(|x| x.same(v[0])) && v.iter().any(|v| v.supports(&c.val)))
+    {
         return (Found, None, Some(e.0), pairs(&with));
     }
     // Row 5.
@@ -321,7 +354,19 @@ fn decide(c: &GroundClaim, ix: &Index) -> Decided {
     }
     // Row 6.
     let v0 = with[0].1[0];
+    // Only clauses about exactly the claim's subject count: a quantity's scope may follow it ("revenue grew 5% in
+    // Europe"), apart from the reporting period ("for the quarter"); a date's may not precede it ("sales in Europe
+    // peaked in March"), but an event's circumstances may follow ("reopened in May after renovation").
+    let same_subject = |s: &Clause| {
+        s.anchor.iter().all(|w| {
+            c.anchor.contains(w)
+                || matches!(w.as_str(), "quarter" | "end")
+                || (date && !s.lead.contains(w))
+        })
+    };
     let conflict = !c.val.approx
+        && in_ctx
+        && with.iter().all(|(e, _)| same_subject(&e.2))
         && with
             .iter()
             .all(|(_, v)| v.len() == 1 && !v[0].approx && v[0].same(v0))
@@ -370,7 +415,10 @@ fn sentences(text: &str) -> Vec<String> {
         let mut it = line.chars().peekable();
         while let Some(ch) = it.next() {
             cur.push(ch);
-            if matches!(ch, '.' | '!' | '?') && it.peek().is_none_or(|n| n.is_whitespace()) {
+            if matches!(ch, '.' | '!' | '?')
+                && it.peek().is_none_or(|n| n.is_whitespace())
+                && !(ch == '.' && abbreviation(&cur))
+            {
                 push_sentence(&mut out, &cur);
                 cur.clear();
             }
@@ -378,6 +426,44 @@ fn sentences(text: &str) -> Vec<String> {
         push_sentence(&mut out, &cur);
     }
     out
+}
+
+/// `text` ends in an abbreviation's period ("U.S.", "e.g.", "approx."), which does not end a sentence.
+fn abbreviation(text: &str) -> bool {
+    let w = text[..text.len() - 1]
+        .rsplit(|c: char| c.is_whitespace() || c == '(')
+        .next()
+        .unwrap_or("");
+    let dotted = w.len() >= 3 && w.split('.').all(|p| p.chars().count() == 1);
+    dotted
+        || matches!(
+            w.to_lowercase().as_str(),
+            "approx"
+                | "vs"
+                | "inc"
+                | "corp"
+                | "ltd"
+                | "co"
+                | "no"
+                | "est"
+                | "mr"
+                | "mrs"
+                | "ms"
+                | "dr"
+                | "st"
+                | "jan"
+                | "feb"
+                | "mar"
+                | "apr"
+                | "jun"
+                | "jul"
+                | "aug"
+                | "sep"
+                | "sept"
+                | "oct"
+                | "nov"
+                | "dec"
+        )
 }
 
 fn push_sentence(out: &mut Vec<String>, s: &str) {
@@ -481,6 +567,17 @@ fn clauses(s: &str) -> Vec<Clause> {
         }
     }
     parts.push(cur);
+    // A leading phrase ("In Europe,", "If approved,", "After five years of service,") scopes the clause after it.
+    if parts.len() > 1
+        && parts[0]
+            .split_whitespace()
+            .next()
+            .is_some_and(|w| INTRO.contains(&w.to_lowercase().as_str()))
+    {
+        let rest = parts.remove(1);
+        parts[0].push(' ');
+        parts[0].push_str(&rest);
+    }
     let mut out = Vec::new();
     let mut first = true;
     for p in parts {
@@ -533,6 +630,21 @@ fn tokens(s: &str) -> Vec<(Tok, bool)> {
         }
         let glued = !space;
         space = false;
+        // "U.S.", "e.g.": one word, kept apart from "us" and from single letters.
+        let dotted = |k: usize| cs[k].is_alphabetic() && cs.get(k + 1) == Some(&'.');
+        if (i == 0 || !cs[i - 1].is_alphanumeric())
+            && dotted(i)
+            && i + 2 < cs.len()
+            && dotted(i + 2)
+        {
+            let start = i;
+            while i + 1 < cs.len() && dotted(i) {
+                i += 2;
+            }
+            let w: String = cs[start..i].iter().collect();
+            out.push((Tok::Word(w.to_lowercase(), w), glued));
+            continue;
+        }
         if ch.is_alphanumeric() {
             let start = i;
             while i < cs.len()
@@ -552,10 +664,11 @@ fn tokens(s: &str) -> Vec<(Tok, bool)> {
         if matches!(ch, '%' | '$' | '€' | '£' | '¥' | '~' | '+') {
             out.push((Tok::Sym(ch), glued));
         }
-        // "3-1", "5–10%", "$3-$5": a score or a range, marked so neither number is read as a value.
-        if matches!(ch, '-' | '–' | '—')
+        // "3-1", "5–10%", "$3M-$5M", "3/15/2026", "CIFAR-10": a score, range, date or name, marked so neither
+        // number is read as a value.
+        if matches!(ch, '-' | '–' | '—' | '/')
             && i > 0
-            && cs[i - 1].is_ascii_digit()
+            && cs[i - 1].is_alphanumeric()
             && cs
                 .get(i + 1)
                 .is_some_and(|n| n.is_ascii_digit() || *n == '$')
@@ -774,6 +887,38 @@ const HEDGE: &[&str] = &[
 const HEDGE_TO: &[&str] = &[
     "plan", "plans", "aim", "aims", "target", "targets", "intend", "intends",
 ];
+/// Words that open a leading phrase scoping the rest of the sentence.
+const INTRO: &[&str] = &[
+    "in",
+    "on",
+    "at",
+    "for",
+    "after",
+    "before",
+    "during",
+    "among",
+    "across",
+    "within",
+    "outside",
+    "excluding",
+    "including",
+    "except",
+    "if",
+    "unless",
+    "when",
+    "once",
+    "under",
+    "with",
+    "without",
+    "since",
+    "until",
+    "assuming",
+    "pending",
+    "following",
+    "by",
+    "from",
+    "as",
+];
 const NEG: &[&str] = &["not", "no", "never", "without", "none", "nor"];
 const APPROX: &[&str] = &[
     "about",
@@ -794,6 +939,11 @@ const APPROX: &[&str] = &[
     "less",
     "fewer",
     "upwards",
+    "between",
+    "range",
+    "ranges",
+    "ranged",
+    "ranging",
 ];
 
 fn is_dir(w: &str) -> bool {
@@ -861,6 +1011,8 @@ fn clause(text: &str, first: bool) -> Option<Clause> {
         Some("by") => Role::Change,
         Some("from") => Role::Start,
         Some(w) if ROLE_LEVEL.contains(&w) => Role::Level,
+        // "grew 12%", "expanded 1.2%": right after a direction word a value is the change, not the level.
+        Some(w) if is_dir(w) => Role::Change,
         _ => Role::Unknown,
     };
     // §16.3 step 6: one approximation word anywhere marks every value of the clause ("year over year" is not one).
@@ -1031,44 +1183,52 @@ fn clause(text: &str, first: bool) -> Option<Clause> {
     } else {
         Dir::None
     };
-    let anchor: BTreeSet<String> = words
+    let content = |w: &&&str| {
+        w.chars().count() >= 2
+            && !STOP.contains(w)
+            && !is_dir(w)
+            && !HEDGE.contains(w)
+            && !NEG.contains(w)
+            && !APPROX.contains(w)
+            && !ROLE_LEVEL.contains(w)
+            && !matches!(
+                **w,
+                "by" | "from"
+                    | "up"
+                    | "usd"
+                    | "eur"
+                    | "gbp"
+                    | "jpy"
+                    | "dollars"
+                    | "dollar"
+                    | "euros"
+                    | "euro"
+                    | "pounds"
+                    | "pound"
+                    | "thousand"
+                    | "million"
+                    | "millions"
+                    | "billion"
+                    | "billions"
+                    | "trillion"
+            )
+    };
+    let anchor: BTreeSet<String> = words.iter().filter(content).map(|w| stem(w)).collect();
+    // Words before the first value: the subject and its modifiers ("Sales in Europe peaked in March").
+    let first = used.iter().position(|u| *u).unwrap_or(n);
+    let n_lead = (0..first)
+        .filter(|k| matches!(toks[*k].0, Tok::Word(..)))
+        .count();
+    let lead = words[..n_lead.min(words.len())]
         .iter()
-        .filter(|w| {
-            w.chars().count() >= 2
-                && !STOP.contains(w)
-                && !is_dir(w)
-                && !HEDGE.contains(w)
-                && !NEG.contains(w)
-                && !APPROX.contains(w)
-                && !ROLE_LEVEL.contains(w)
-                && !matches!(
-                    **w,
-                    "by" | "from"
-                        | "up"
-                        | "usd"
-                        | "eur"
-                        | "gbp"
-                        | "jpy"
-                        | "dollars"
-                        | "dollar"
-                        | "euros"
-                        | "euro"
-                        | "pounds"
-                        | "pound"
-                        | "thousand"
-                        | "million"
-                        | "millions"
-                        | "billion"
-                        | "billions"
-                        | "trillion"
-                )
-        })
+        .filter(content)
         .map(|w| stem(w))
         .collect();
     Some(Clause {
         text: t.to_string(),
         vals,
         anchor,
+        lead,
         dir,
         hedged,
     })
