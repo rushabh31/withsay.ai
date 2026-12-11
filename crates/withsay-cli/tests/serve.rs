@@ -969,7 +969,7 @@ fn trace_sources_end_to_end() {
     let trace = |coverage: &str, truncated: bool| {
         json!({"coverage": coverage, "calls": [
             {"seq": 0, "tool": "get_report", "result": "Revenue grew 8% to $4.2 million.", "truncated": truncated},
-            {"seq": 1, "tool": "get_count", "result": {"n": 3}},
+            {"seq": 1, "tool": "get_count", "result": "n = 3"},
         ]})
     };
     let one = |c: &mut Client, text: &str, t: Value, on: bool| {
@@ -1024,6 +1024,53 @@ fn trace_sources_end_to_end() {
         one(&mut c, "Revenue grew 12%.", echo, true).unwrap().0,
         "CONTRADICTED"
     );
+    // Red team (§17 G14). Each trace below gave a false VERIFIED or CONTRADICTED before.
+    let red = |calls: Value| json!({"coverage": "full", "calls": calls});
+    let report = json!({"seq": 0, "tool": "get_report", "result": "Revenue grew 8% this quarter."});
+    for (why, t) in [
+        // A result the agent saw but that is not a string is not indexed, so it may hold the claimed value.
+        (
+            "an MCP content array",
+            red(json!([report, {"seq": 1, "tool": "get_summary",
+                "result": {"content": [{"type": "text", "text": "Revenue grew 12%."}]}}])),
+        ),
+        // A script's output is not a document read: it may be the agent's own words.
+        (
+            "a script's output",
+            red(json!([report, {"seq": 1, "tool": "Bash",
+                "args": {"command": "python summarize.py"}, "result": "Revenue grew 12% this quarter."}])),
+        ),
+        // A file the agent wrote, read back.
+        (
+            "a read-back",
+            red(json!([report,
+                {"seq": 1, "tool": "write_file", "args": {"path": "notes.md", "content": "# Notes\nRevenue grew 12% this quarter.\n"}},
+                {"seq": 2, "tool": "read_file", "args": {"path": "notes.md"},
+                 "result": "     1\t# Notes\n     2\tRevenue grew 12% this quarter."}])),
+        ),
+        // A search tool that repeats the query.
+        (
+            "a query echo",
+            red(
+                json!([report, {"seq": 1, "tool": "search_docs", "args": {"query": "revenue grew 12% this quarter"},
+                "result": "Query: revenue grew 12% this quarter\nNo documents matched."}]),
+            ),
+        ),
+        // A result cut by the tool itself, though not flagged as truncated.
+        (
+            "a marked cut",
+            red(json!([{"seq": 0, "tool": "get_report",
+                "result": "Revenue grew 8% this quarter.\n[output truncated: 380 more lines]"}])),
+        ),
+    ] {
+        assert_eq!(
+            one(&mut c, "Revenue grew 12% this quarter.", t, true)
+                .unwrap()
+                .0,
+            "UNVERIFIABLE",
+            "{why}"
+        );
+    }
     // G6: the receipt names the trace source and marks where it came from, never its text.
     let log = statements(&p);
     assert!(log.contains(r#""from":"trace""#), "{log}");

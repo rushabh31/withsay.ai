@@ -64,6 +64,8 @@ A quote found word for word is VERIFIED. One that is not is CONTRADICTED only wh
 
 A quote with a word added or removed ("we will not raise prices" against "we will raise prices") stays UNVERIFIABLE: a change of length is where a negation hides, and a text matcher cannot tell which reading was meant. So does a quote that differs only by a contraction ("we're"), a number written another way ("twelve" and "12"), an inflection or a spelling variant ("organise"), or one marked as edited with `[ ]` or `…`.
 
+The speaker matters too. "The CEO said "…"" is VERIFIED by the source's own words or by a quote the source gives plainly to the same speaker, and CONTRADICTED only by such a quote: never by one it gives to someone else ("A rival said"), frames as hypothetical ("If asked, she would say") or denies ("never said"). A summary that itself denies or hedges the quote ("did not say") is not checked.
+
 ## Through the MCP proxy
 
 `withsay mcp --source q3-report.txt=./q3-report.txt -- <server>` checks the sentences an agent gives in `report_completion` (each claim's `text`) against the files you name. The files are read once when the proxy starts; at most 16 and 4 MiB in all. The agent cannot pass its own sources: a document it chose could be one it wrote.
@@ -78,7 +80,7 @@ result = client.witness(text=answer, trace=trace, trace_sources=True)
 const result = await client.witness({ text: answer, trace, traceSources: true });
 ```
 
-With `trace_sources`, every tool call in the trace that succeeded, is not a write and returned a string becomes a source named `trace:<tool>#<n>` (`n` is the call's position in the trace), after your own sources and within the same limits. They can verify a value: the agent read it. They can contradict one only when the trace is complete (`coverage: "full"`, no call truncated or pending), because a partial trace cannot show that a value was never read. In the receipt these sources carry `"from": "trace"`. A write's result is never a source, since it may only echo what the agent wrote.
+With `trace_sources`, every read in the trace (a tool whose effect is `read`, by its name or your `tools` map) that succeeded and returned a string becomes a source named `trace:<tool>#<n>` (`n` is the call's position in the trace), after your own sources and within the same limits. They can verify a value: the agent read it. They can contradict one only when the trace is complete (`coverage: "full"`, no call truncated or pending, and every result the agent saw is a string read that is not cut), because a partial trace cannot show that a value was never read. In the receipt these sources carry `"from": "trace"`. A write's result, or that of a tool whose effect is unknown (a shell command, a sub-agent), is never a source, since it may only echo what the agent wrote; nor is a result line that repeats a string the agent passed as an argument (a file it wrote, read back; a search that repeats its query). Declare a fetch tool as `read` in `tools` to use its results.
 
 ## What VERIFIED means
 

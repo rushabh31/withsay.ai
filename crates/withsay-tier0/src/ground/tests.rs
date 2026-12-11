@@ -585,6 +585,46 @@ fn g10_refusals() {
 }
 
 #[test]
+fn g10_red_team_refusals() {
+    use GroundRule::*;
+    let five = "There were 5 open incidents.";
+    // The table goes on after a page break: its header again, or rows of its width without one.
+    let again = format!(
+        "{TABLES}\n\nPage 2\n\n| Incident | Team | Severity |\n|---|---|---|\n| Stale cache | Platform | Low |"
+    );
+    assert_eq!(one(five, &again), Absent);
+    let rows = format!("{TABLES}\n-- page 2 --\n| Stale cache | Platform | Low |");
+    assert_eq!(one(five, &rows), Absent);
+    // A repeated header, a row listed twice, a struck, negated, hedged or placeholder row.
+    for row in [
+        "| Incident | Team | Severity |",
+        "| Login outage | Auth | Low |",
+        "| ~~Stale cache~~ | Platform | Low |",
+        "| Stale cache | Platform | not an incident |",
+        "| Stale cache | Platform | may be closed |",
+        "| Vacant | Platform | Low |",
+        "| Other | Platform | Low |",
+    ] {
+        let t = TABLES.replace("| Slow search | Search | Low |", row);
+        assert_eq!(one(five, &t), Absent, "{row}");
+    }
+    // Another column names the captioned thing; a line below says only some rows are shown.
+    let opened = TABLES.replace("| Severity |", "| Opened |");
+    assert_eq!(one(five, &opened), Absent);
+    let shown = TABLES.replace(
+        "| **Total** |  |  |",
+        "| **Total** |  |  |\nShowing the first 3 of many.",
+    );
+    assert_eq!(one(five, &shown), Absent);
+    // A template in a code fence; a number that names a row.
+    let fenced = format!("```\n{TABLES}\n```");
+    assert_eq!(one(five, &fenced), Absent);
+    assert_eq!(one("Open incident 5 was reported.", TABLES), Absent);
+    // None of these block the count of a plain table.
+    assert_eq!(one(five, TABLES), RowsConflict);
+}
+
+#[test]
 fn g11_misquote() {
     use GroundRule::*;
     assert_eq!(
@@ -629,6 +669,82 @@ fn g11_misquote() {
     assert_eq!(
         run_docs(q, &[(REPORT, Origin::App), (next, PARTIAL)])[0].1,
         Absent
+    );
+}
+
+#[test]
+fn g11_the_source_must_quote_the_claims_speaker_plainly() {
+    use GroundRule::*;
+    let ceo = |q: &str| format!("The CEO said \"{q}\".");
+    let q = "we will cut costs sharply next year";
+    let near = "we will cut costs slightly next year";
+    // The source's own words verify a quote but are no quotation to misquote.
+    let own = format!("Our view: {q}.");
+    assert_eq!(one(&ceo(q), &own), Found);
+    assert_eq!(one(&ceo(near), &own), Absent);
+    // Another speaker's words, or a quote the source frames as hypothetical or denied.
+    for src in [
+        format!("A rival said \"{q}\"."),
+        format!("If asked, the CEO would say \"{q}\"."),
+        format!("The CEO never said \"{q}\"."),
+        format!("The CFO said \"{q}\" but the CEO said \"we will hold costs flat next year\"."),
+    ] {
+        assert_eq!(one(&ceo(q), &src), Absent, "{src}");
+        assert_eq!(one(&ceo(near), &src), Absent, "{src}");
+    }
+    // Attributed plainly, before or after, or by a pronoun after the speaker was named.
+    for src in [
+        ceo(q),
+        format!("\"{q},\" the CEO said."),
+        format!("The CEO took questions. She added \"{q}\"."),
+    ] {
+        assert_eq!(one(&ceo(q), &src), Found, "{src}");
+        assert_eq!(one(&ceo(near), &src), Misquote, "{src}");
+    }
+    // A quote wrapped over two lines is found; a misquote must lie in one line.
+    let wrapped = "The CEO said \"we will cut costs sharply\nnext year\".";
+    assert_eq!(one(&ceo(q), wrapped), Found);
+    assert_eq!(one(&ceo(near), wrapped), Absent);
+    // A claim that denies or hedges the quote is not checked; a fixed typo is not a different wording.
+    assert_eq!(
+        one(&format!("The CEO did not say \"{q}\"."), &ceo(q)),
+        Hedged
+    );
+    assert_eq!(
+        one(
+            &ceo("patients and staff were moved east"),
+            &ceo("patients adn staff were moved east")
+        ),
+        Absent
+    );
+}
+
+#[test]
+fn g14_trace_text() {
+    let own = [
+        "notes.md",
+        "# Notes\nRevenue grew 12% this quarter.\n",
+        "revenue grew 12% in Europe",
+    ];
+    // A line the agent wrote, or one holding its query, is dropped; other lines stay.
+    let (t, cut) = trace_text(
+        "     1\t# Notes\n     2\tRevenue grew 12% this quarter.\nChurn was 3%.",
+        &own,
+    );
+    assert_eq!((t.as_str(), cut), ("     1\t# Notes\nChurn was 3%.", true));
+    let (t, cut) = trace_text("Query: revenue grew 12% in Europe\nNo results.", &own);
+    assert_eq!((t.as_str(), cut), ("No results.", true));
+    // A marked or trailing cut.
+    assert!(trace_text("Revenue grew 8%.\n[output truncated]", &own).1);
+    assert!(trace_text("Revenue grew 8% …", &own).1);
+    assert_eq!(
+        trace_text("Revenue grew 8%.", &own),
+        ("Revenue grew 8%.".into(), false)
+    );
+    // An elided sentence (a search snippet) is no evidence either way.
+    assert_eq!(
+        one("Revenue grew 12%.", "… revenue grew 12% …"),
+        GroundRule::Absent
     );
 }
 

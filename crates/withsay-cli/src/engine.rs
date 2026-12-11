@@ -131,6 +131,16 @@ struct UnstrikeParams {
     reason: String,
 }
 
+/// Every string in a call's arguments: the agent's own words (G14).
+fn strings<'a>(v: &'a Value, out: &mut Vec<&'a str>) {
+    match v {
+        Value::String(s) => out.push(s),
+        Value::Array(a) => a.iter().for_each(|x| strings(x, out)),
+        Value::Object(o) => o.values().for_each(|x| strings(x, out)),
+        _ => {}
+    }
+}
+
 /// How a claim was decided: its tier-0 or grounding rule (None at tier 1) and tier.
 type How = (Option<&'static str>, u8);
 
@@ -264,20 +274,27 @@ impl Engine {
             return Err(bad(format!("params.trace.calls: more than {MAX_CALLS}")));
         }
         let tools = p.tools.unwrap_or_default();
-        // §17 G14: each string result of a trace call is a source, after the app's, within the same limits. Unless
-        // the trace is complete, nothing truncated or pending, they may verify a value but never contradict one.
-        let from_trace: Vec<(String, &str, bool)> = match (p.trace_sources && traced, &p.text) {
+        // §17 G14: each string result of a read is a source, after the app's, within the same limits. Unless the
+        // trace is complete, nothing truncated or pending and every result the agent saw indexed, they may verify a
+        // value but never contradict one.
+        // A write's result may echo what the agent wrote, and one of a tool that is not a read (a shell `echo`, a
+        // sub-agent, a scratchpad) may hold the agent's own words: neither grounds the agent's claim.
+        let seen = |c: &withsay_tier0::Call| {
+            c.error.is_none()
+                && !withsay_tier0::is_report(c)
+                && withsay_tier0::effect_of(c, &tools) != Effect::Write
+        };
+        let mut own: Vec<&str> = Vec::new();
+        let from_trace: Vec<(String, String, bool)> = match (p.trace_sources && traced, &p.text) {
             (true, Some(_)) => trace
                 .calls
                 .iter()
                 .enumerate()
-                // A write's result may echo what the agent wrote: it must not ground the agent's own claim.
-                .filter(|(_, c)| {
-                    c.error.is_none()
-                        && !withsay_tier0::is_report(c)
-                        && withsay_tier0::effect_of(c, &tools) != Effect::Write
-                })
                 .filter_map(|(i, c)| {
+                    strings(&c.args, &mut own);
+                    if !seen(c) || withsay_tier0::effect_of(c, &tools) != Effect::Read {
+                        return None;
+                    }
                     let name = format!("trace:{}#{i}", c.tool);
                     // The name is capped as an app source's is; the index stays at its end.
                     let keep = name.chars().count().saturating_sub(128);
@@ -285,7 +302,9 @@ impl Engine {
                         0 => name,
                         k => format!("trace:{}#{i}", c.tool.chars().skip(k).collect::<String>()),
                     };
-                    Some((name, c.result.as_str()?, c.truncated))
+                    // A line that echoes the agent's own arguments is dropped, and the result counts as cut.
+                    let (text, cut) = ground::trace_text(c.result.as_str()?, &own);
+                    Some((name, text, c.truncated || cut))
                 })
                 .collect(),
             _ => Vec::new(),
@@ -303,8 +322,11 @@ impl Engine {
                 "params.trace_sources: with the trace's results, more than 4 MiB of text",
             ));
         }
+        // Complete: every call the agent saw a result of is a source, and none is cut.
         let complete = trace.coverage == withsay_tier0::Coverage::Full
-            && !trace.calls.iter().any(|c| c.truncated || c.pending);
+            && !trace.calls.iter().any(|c| c.truncated || c.pending)
+            && from_trace.len() == trace.calls.iter().filter(|c| seen(c)).count()
+            && !from_trace.iter().any(|t| t.2);
         let sha = trace_sha.clone().unwrap_or_default();
         let source = Source {
             harness,

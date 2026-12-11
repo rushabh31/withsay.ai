@@ -184,6 +184,8 @@ pub struct GroundClaim {
     co: Vec<Val>,
     dir: Dir,
     hedged: bool,
+    /// The anchor words before the clause's first value (G10); for a quote, the speaker words around it (G11).
+    lead: Vec<String>,
 }
 
 impl GroundClaim {
@@ -195,12 +197,21 @@ impl GroundClaim {
 /// §16.3: every groundable value in `text`, in order.
 pub fn claims(text: &str) -> Vec<GroundClaim> {
     let mut out = Vec::new();
+    let mut spans = quote_spans(text);
     for sentence in sentences(text) {
         if starts_with_i(&sentence) {
             continue;
         }
         let (rest, quotes) = take_quotes(&sentence);
         for q in quotes {
+            // Who the text says spoke, and whether it says so plainly ("The CEO said", not "may have said").
+            let (hedged, frame) = match spans.iter().position(|s| s.norm == q.0.quote) {
+                Some(k) => {
+                    let s = spans.remove(k);
+                    (s.hedged, s.frame)
+                }
+                None => frame(&rest),
+            };
             out.push(GroundClaim {
                 excerpt: q.1,
                 kind: Kind::Quote,
@@ -208,7 +219,8 @@ pub fn claims(text: &str) -> Vec<GroundClaim> {
                 val: q.0,
                 co: Vec::new(),
                 dir: Dir::None,
-                hedged: false,
+                hedged,
+                lead: frame.iter().cloned().collect(),
             });
         }
         for c in clauses(&rest) {
@@ -224,6 +236,7 @@ pub fn claims(text: &str) -> Vec<GroundClaim> {
                     co: [&c.vals[..k], &c.vals[k + 1..]].concat(),
                     dir: c.dir,
                     hedged: c.hedged,
+                    lead: c.lead.clone(),
                 });
             }
         }
@@ -243,7 +256,22 @@ pub struct Index {
     /// Per source: may it be conflict evidence (G14)?
     conflicts: Vec<bool>,
     tables: Vec<Table>,
+    /// Cell counts of piped lines outside any table, in every source (G10).
+    strays: Vec<usize>,
+    /// Per source: its quoted spans, with who the source says spoke (G11).
+    spans: Vec<Vec<Span>>,
     n: u32,
+}
+
+/// A double-quoted span of a source and the words around it.
+struct Span {
+    norm: String,
+    /// The words outside the quotes are hedged or negated ("never said", "would say").
+    hedged: bool,
+    /// Their content stems, minus reporting verbs; a bare "He added" takes the sentence before's.
+    frame: BTreeSet<String>,
+    /// The sentence quotes more than once, so its frame may name several speakers.
+    shared: bool,
 }
 
 pub fn index(docs: &[Doc]) -> Index {
@@ -252,6 +280,8 @@ pub fn index(docs: &[Doc]) -> Index {
     let mut flat = Vec::new();
     let mut sents = Vec::new();
     let mut tables = Vec::new();
+    let mut strays = Vec::new();
+    let mut spans = Vec::new();
     for (si, d) in docs.iter().enumerate() {
         flat.push(format!(" {} ", quote_norm(d.text)));
         let mut norm = Vec::new();
@@ -264,17 +294,26 @@ pub fn index(docs: &[Doc]) -> Index {
                 norm.push(quote_norm(&s));
                 let (rest, quotes) = take_quotes(&s);
                 all.extend(quotes.into_iter().map(|q| q.0));
+                // An elided sentence ("… revenue grew 12% …", a search snippet) may have lost its scope or hedge.
+                let elided = s.contains('…') || s.contains("...");
                 for c in clauses(&rest) {
                     all.extend(c.vals.iter().cloned());
-                    found.push((si as u32, ti, c));
+                    if !elided {
+                        found.push((si as u32, ti, c));
+                    }
                 }
             }
         }
-        // A cut trace result may end inside a table, so its row count says nothing.
-        if !matches!(d.origin, Origin::Trace { cut: true, .. }) {
-            tables.extend(find_tables(d.text, si as u32, &first_sent));
-        }
+        let (t, s) = find_tables(d.text, si as u32, &first_sent);
+        strays.extend(s);
+        // A cut trace result may end inside a table, so its row count says nothing; it still names the table.
+        let cut = matches!(d.origin, Origin::Trace { cut: true, .. });
+        tables.extend(t.into_iter().map(|t| Table {
+            rows: t.rows.filter(|_| !cut),
+            ..t
+        }));
         sents.push(norm);
+        spans.push(quote_spans(d.text));
     }
     Index {
         clauses: found,
@@ -295,8 +334,41 @@ pub fn index(docs: &[Doc]) -> Index {
             })
             .collect(),
         tables,
+        strays,
+        spans,
         n: docs.len() as u32,
     }
+}
+
+/// G14: a trace result without the lines that echo the agent's own words (`own`: every string it passed as an
+/// argument, up to and including this call), and whether it lost any or looks cut ("[truncated]", a trailing "…").
+pub fn trace_text(result: &str, own: &[&str]) -> (String, bool) {
+    let words = |s: &str| quote_norm(s).split(' ').filter(|w| !w.is_empty()).count();
+    let padded = |s: &str| format!(" {} ", quote_norm(s));
+    let whole: Vec<String> = own.iter().map(|s| padded(s)).collect();
+    let lines: Vec<String> = own
+        .iter()
+        .flat_map(|s| s.lines())
+        .filter(|l| words(l) >= 3)
+        .map(padded)
+        .collect();
+    let mut cut = false;
+    let mut kept = Vec::new();
+    for l in result.lines() {
+        let n = padded(l);
+        // A line the agent wrote ("Saved: …", a file it wrote read back), or one holding its query or command.
+        if words(l) >= 3
+            && (whole.iter().any(|w| w.contains(&n))
+                || lines.iter().any(|o| n.contains(o.as_str())))
+        {
+            cut = true;
+        } else {
+            kept.push(l);
+        }
+    }
+    let t = result.trim_end();
+    cut |= result.to_lowercase().contains("truncat") || t.ends_with('…') || t.ends_with("...");
+    (kept.join("\n"), cut)
 }
 
 /// `inputs` of a grounding observation: each source's name, hash and size, never its text (G6).
@@ -347,7 +419,21 @@ fn decide(c: &GroundClaim, ix: &Index) -> Decided {
     // Rows 2-3.
     if c.kind == Kind::Quote {
         let needle = format!(" {} ", c.val.quote);
-        return match ix.flat.iter().position(|f| f.contains(&needle)) {
+        let padded = |s: &Span| format!(" {} ", s.norm);
+        // Found in the source's own words, or in a quote it attributes plainly to the claim's speaker.
+        let plain = |si: usize| {
+            ix.flat[si].matches(&needle).count()
+                > ix.spans[si]
+                    .iter()
+                    .map(|s| padded(s).matches(&needle).count())
+                    .sum::<usize>()
+        };
+        let quoted = |si: usize| {
+            ix.spans[si]
+                .iter()
+                .any(|s| padded(s).contains(&needle) && said(s, c))
+        };
+        return match (0..ix.flat.len()).find(|&si| plain(si) || quoted(si)) {
             Some(i) => (Found, None, Some(i as u32), vec![]),
             None => match misquote(c, ix) {
                 Some((si, ti)) => (Misquote, None, Some(si), vec![[si, ti]]),
@@ -490,7 +576,60 @@ struct Table {
     noun: bool,
     /// None = the rows cannot be counted safely (hedged caption, ragged rows, an aggregate row it does not know).
     rows: Option<u32>,
+    /// Its normalised header row and column count, to find its continuation after a page break.
+    header: String,
+    cols: usize,
 }
+
+/// Cell words that say a row is not one of the captioned thing, not yet, or stands for several ("Other").
+const NOT_A_ROW: &[&str] = &[
+    "vacant",
+    "vacancy",
+    "unfilled",
+    "tbd",
+    "tba",
+    "tbc",
+    "placeholder",
+    "pending",
+    "withdrawn",
+    "cancelled",
+    "canceled",
+    "rescinded",
+    "declined",
+    "duplicate",
+    "dup",
+    "merged",
+    "apologies",
+    "absent",
+    "excused",
+    "regrets",
+    "other",
+    "others",
+    "misc",
+    "miscellaneous",
+    "remaining",
+    "rest",
+    "various",
+];
+/// Words of a line just below a table that say it shows only some of its rows.
+const ELIDED: &[&str] = &[
+    "more",
+    "showing",
+    "shown",
+    "truncated",
+    "continued",
+    "cont",
+    "page",
+    "next",
+    "remaining",
+    "omitted",
+    "first",
+    "rest",
+    "others",
+    "additional",
+    "partial",
+    "excerpt",
+];
 
 /// Claim words beyond the caption that only say where the count is stated ("the table lists 5 incidents").
 const NEUTRAL: &[&str] = &[
@@ -558,13 +697,26 @@ fn cells(line: &str) -> Vec<String> {
         .collect()
 }
 
-/// G10: every Markdown table in `text`. `first_sent[l]` = index of line `l`'s first sentence.
-fn find_tables(text: &str, src: u32, first_sent: &[u32]) -> Vec<Table> {
+/// G10: every Markdown table in `text`, and the cell counts of piped lines outside one (a table's rows continued
+/// after a page break). `first_sent[l]` = index of line `l`'s first sentence.
+fn find_tables(text: &str, src: u32, first_sent: &[u32]) -> (Vec<Table>, Vec<usize>) {
     let lines: Vec<&str> = text.lines().collect();
-    let piped = |l: &str| {
-        let t = l.trim();
-        t.len() >= 2 && t.starts_with('|') && t.ends_with('|')
+    // A table inside a code fence is an example or a template, not data.
+    let mut fenced = false;
+    let in_fence: Vec<bool> = lines
+        .iter()
+        .map(|l| {
+            let t = l.trim_start();
+            let fence = t.starts_with("```") || t.starts_with("~~~");
+            fenced ^= fence;
+            fenced || fence
+        })
+        .collect();
+    let piped = |k: usize| {
+        let t = lines[k].trim();
+        !in_fence[k] && t.len() >= 2 && t.starts_with('|') && t.ends_with('|')
     };
+    let mut strays = Vec::new();
     let sep = |l: &str| {
         cells(l).iter().all(|c| {
             let d = c.trim_matches(':');
@@ -574,10 +726,9 @@ fn find_tables(text: &str, src: u32, first_sent: &[u32]) -> Vec<Table> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < lines.len() {
-        let end = (i..lines.len())
-            .find(|&k| !piped(lines[k]))
-            .unwrap_or(lines.len());
+        let end = (i..lines.len()).find(|&k| !piped(k)).unwrap_or(lines.len());
         if end - i < 2 || !sep(lines[i + 1]) {
+            strays.extend((i..end).map(|k| cells(lines[k]).len()));
             i = end.max(i + 1);
             continue;
         }
@@ -585,10 +736,9 @@ fn find_tables(text: &str, src: u32, first_sent: &[u32]) -> Vec<Table> {
         // The nearest non-empty line within the two above, else the first header cell.
         let above = (i.saturating_sub(2)..i)
             .rev()
-            .map(|k| lines[k].trim())
-            .find(|l| !l.is_empty());
+            .find(|&k| !lines[k].trim().is_empty());
         let caption = match above {
-            Some(l) if !piped(l) => l.trim_start_matches('#').to_string(),
+            Some(k) if !piped(k) => lines[k].trim().trim_start_matches('#').to_string(),
             _ => header[0].clone(),
         };
         let cap = clause(&caption, true);
@@ -596,8 +746,16 @@ fn find_tables(text: &str, src: u32, first_sent: &[u32]) -> Vec<Table> {
         // One row is one of the captioned thing only when the first column names it ("Open incidents" over
         // "Incident", not over "Team"), and no column counts several of it ("Count", "Qty", "#").
         let first_col = stems_of(&header[0]);
+        let header_norm = quote_norm(&header.join(" "));
+        // Another column naming the captioned thing ("Customer orders" over "Customer | Orders") leaves open what
+        // one row is.
         let mut ok = cap.as_ref().is_some_and(|c| {
-            !c.hedged && !first_col.is_empty() && first_col.iter().all(|w| c.anchor.contains(w))
+            !c.hedged
+                && !first_col.is_empty()
+                && first_col.iter().all(|w| c.anchor.contains(w))
+                && !header[1..]
+                    .iter()
+                    .any(|h| stems_of(h).iter().any(|w| c.anchor.contains(w)))
         }) && cells(lines[i + 1]).len() == header.len()
             && !header.iter().any(|h| {
                 h == "#"
@@ -605,7 +763,15 @@ fn find_tables(text: &str, src: u32, first_sent: &[u32]) -> Vec<Table> {
                         .split(' ')
                         .any(|w| COUNTISH.contains(&w) || AGGREGATE.contains(&w))
             });
+        // A line just below that says only some rows are shown ("Showing first 20", "continued on page 2").
+        ok &= !(end..(end + 2).min(lines.len())).any(|k| {
+            let l = lines[k];
+            l.contains('…')
+                || l.contains("...")
+                || quote_norm(l).split(' ').any(|w| ELIDED.contains(&w))
+        });
         let mut n = 0u32;
+        let mut firsts = BTreeSet::new();
         for l in &lines[i + 2..end] {
             let cs = cells(l);
             if cs.iter().all(String::is_empty) {
@@ -616,14 +782,21 @@ fn find_tables(text: &str, src: u32, first_sent: &[u32]) -> Vec<Table> {
                 continue;
             }
             // A ragged row, a continuation or section row ("| **EU** | |"), an elided one ("| … |"), a second
-            // separator or an aggregate row the rule does not know.
+            // separator, an aggregate row the rule does not know, a repeated header (a page break), a row listed
+            // twice or one that is struck, negated, hedged or a placeholder ("Vacant", "withdrawn").
             ok &= cs.len() == header.len()
                 && cs[0].chars().any(char::is_alphanumeric)
                 && (cs.len() == 1 || cs[1..].iter().any(|c| !c.is_empty()))
                 && !sep(l)
-                && !cs
-                    .iter()
-                    .any(|c| quote_norm(c).split(' ').any(|w| AGGREGATE.contains(&w)));
+                && quote_norm(&cs.join(" ")) != header_norm
+                && firsts.insert(first)
+                && !cs.iter().any(|c| {
+                    c.contains("~~")
+                        || clause(c, true).is_some_and(|x| x.hedged)
+                        || quote_norm(c)
+                            .split(' ')
+                            .any(|w| AGGREGATE.contains(&w) || NOT_A_ROW.contains(&w))
+                });
             n += 1;
         }
         let (stems, vals) = cap.map(|c| (c.anchor, c.vals)).unwrap_or_default();
@@ -637,10 +810,12 @@ fn find_tables(text: &str, src: u32, first_sent: &[u32]) -> Vec<Table> {
             vals,
             noun,
             rows: ok.then_some(n),
+            header: header_norm,
+            cols: header.len(),
         });
         i = end;
     }
-    out
+    (out, strays)
 }
 
 /// G10: a whole count checked against the one table its caption names; None = row 5 stands.
@@ -664,6 +839,19 @@ fn rows(c: &GroundClaim, ix: &Index) -> Option<Decided> {
         return None;
     }
     let n = t.rows?;
+    // Its rows may go on after a page break: the same header again, or piped rows of its width with none.
+    if ix
+        .tables
+        .iter()
+        .any(|o| !std::ptr::eq(o, t) && o.header == t.header)
+        || ix.strays.contains(&t.cols)
+    {
+        return None;
+    }
+    // A number after a word of the caption names one of its rows, not how many ("incident 3 was reported").
+    if c.lead.iter().any(|w| t.stems.contains(w)) {
+        return None;
+    }
     // Every other claim word only says where it is stated ("5 critical incidents" is not the incidents table),
     // and the claim and the caption name the same dates and numbers ("incidents in 2025").
     let neutral: BTreeSet<String> = NEUTRAL.iter().map(|w| stem(w)).collect();
@@ -741,7 +929,7 @@ fn misquote(c: &GroundClaim, ix: &Index) -> Option<(u32, u32)> {
     if !ix.conflicts[si] {
         return None;
     }
-    let (ti, words, diff) = ix.sents[si].iter().enumerate().find_map(|(ti, s)| {
+    let (ti, words, diff, win) = ix.sents[si].iter().enumerate().find_map(|(ti, s)| {
         let w: Vec<&str> = s.split(' ').collect();
         w.windows(q.len())
             .find(|win| (1..=2).contains(&subs(&q, win, 3)))
@@ -752,25 +940,194 @@ fn misquote(c: &GroundClaim, ix: &Index) -> Option<(u32, u32)> {
                     .filter(|(x, y)| x != y)
                     .map(|(x, y)| (*x, *y))
                     .collect();
-                (ti, w.clone(), d)
+                (ti, w.clone(), d, format!(" {} ", win.join(" ")))
             })
     })?;
+    // Only a quotation the source attributes plainly to the claim's speaker can be misquoted: not the source's own
+    // words ("Our view: the plan would cut traffic"), nor another person's ("A rival said").
+    if !ix.spans[si]
+        .iter()
+        .any(|s| format!(" {} ", s.norm).contains(&win) && said(s, c))
+    {
+        return None;
+    }
     let number = |w: &str| {
         w.chars().any(|ch| ch.is_ascii_digit()) || NUMBER_WORDS.iter().any(|(n, _)| *n == w)
     };
     // Not a different wording: a contraction ("we're" / "we are"), a number written another way, an inflection
     // or a spelling variant ("organise" / "organize").
+    let letters = |w: &str| {
+        let mut l: Vec<char> = w.chars().collect();
+        l.sort_unstable();
+        l
+    };
     let variant = |(a, b): (&str, &str)| {
         [a, b]
             .iter()
             .any(|w| number(w) || matches!(*w, "s" | "t" | "re" | "ll" | "ve" | "d" | "m"))
             || stem(a) == stem(b)
             || (a.len() >= 4 && b.len() >= 4 && edits(a, b) <= 2)
+            // A transposed typo fixed ("adn" / "and", "teh" / "the").
+            || letters(a) == letters(b)
     };
     if diff.iter().any(|&p| variant(p)) || diff.iter().any(|(a, _)| words.contains(a)) {
         return None;
     }
     Some((si as u32, ti as u32))
+}
+
+/// Reporting verbs: they say that someone spoke, not who.
+const SPEECH: &[&str] = &[
+    "say",
+    "said",
+    "says",
+    "saying",
+    "told",
+    "tell",
+    "tells",
+    "add",
+    "added",
+    "adds",
+    "wrote",
+    "write",
+    "writes",
+    "stated",
+    "state",
+    "states",
+    "claimed",
+    "claim",
+    "claims",
+    "asked",
+    "ask",
+    "asks",
+    "replied",
+    "reply",
+    "replies",
+    "answered",
+    "noted",
+    "explained",
+    "commented",
+    "declared",
+    "insisted",
+    "argued",
+    "warned",
+    "according",
+    "quoted",
+    "quote",
+    "remarked",
+    "recalled",
+    "continued",
+    "put",
+    "read",
+    "reads",
+    "announced",
+    "posted",
+    "tweeted",
+    "later",
+    "once",
+    "again",
+    "then",
+];
+
+/// The words around a quote: hedged or negated, and their content stems minus reporting verbs.
+fn frame(rest: &str) -> (bool, BTreeSet<String>) {
+    let speech: BTreeSet<String> = SPEECH.iter().map(|w| stem(w)).collect();
+    clause(rest, true).map_or((false, BTreeSet::new()), |c| {
+        (
+            c.hedged,
+            c.anchor
+                .into_iter()
+                .filter(|w| !speech.contains(w))
+                .collect(),
+        )
+    })
+}
+
+/// The source quotes the claim's speaker plainly: its frame is not hedged and names every speaker word the claim
+/// does (a claim's "He said" names none).
+fn said(s: &Span, c: &GroundClaim) -> bool {
+    !s.hedged
+        && c.lead.iter().all(|w| s.frame.contains(w))
+        // "A said "X" but B said "Y"": only a claim naming every speaker of the sentence.
+        && (!s.shared || s.frame.iter().all(|w| c.lead.contains(w)))
+}
+
+/// Every double-quoted span of a source with its frame. A quote wrapped over lines is joined first; sentences end
+/// outside quotes only.
+fn quote_spans(text: &str) -> Vec<Span> {
+    let mut out = Vec::new();
+    let mut prev = BTreeSet::new();
+    let mut buf = String::new();
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        if !buf.is_empty() {
+            buf.push(' ');
+        }
+        buf.push_str(line.trim());
+        let open = buf.matches('"').count() % 2 == 1
+            || buf.matches('“').count() > buf.matches('”').count();
+        if open && lines.peek().is_some() && buf.len() < 4096 {
+            continue;
+        }
+        for s in quoted_sentences(&buf) {
+            let (rest, quotes) = take_quotes(&s);
+            let (hedged, own) = frame(&rest);
+            let frame = if own.is_empty() { prev.clone() } else { own };
+            let shared = quotes.len() > 1;
+            for q in quotes {
+                out.push(Span {
+                    norm: q.0.quote,
+                    hedged,
+                    frame: frame.clone(),
+                    shared,
+                });
+            }
+            prev = frame;
+        }
+        buf.clear();
+    }
+    out
+}
+
+/// Sentences of one line that end only outside double quotes, or at a quote closed after its own full stop when a
+/// capital follows ("… long term." The CFO said …).
+fn quoted_sentences(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut inq = false;
+    let cs: Vec<char> = line.chars().collect();
+    for (i, &ch) in cs.iter().enumerate() {
+        let stop = i > 0 && matches!(cs[i - 1], '.' | '!' | '?');
+        let next_capital = || {
+            cs.get(i + 1).is_some_and(|n| n.is_whitespace())
+                && cs[i + 1..]
+                    .iter()
+                    .find(|n| !n.is_whitespace())
+                    .is_some_and(|n| n.is_uppercase())
+        };
+        cur.push(ch);
+        let end = match ch {
+            '"' | '”' if inq => {
+                inq = false;
+                stop && next_capital()
+            }
+            '"' | '“' => {
+                inq = true;
+                false
+            }
+            '.' | '!' | '?' => {
+                !inq && cs.get(i + 1).is_none_or(|n| n.is_whitespace())
+                    && !(ch == '.' && abbreviation(&cur))
+            }
+            _ => false,
+        };
+        if end {
+            out.push(std::mem::take(&mut cur));
+        }
+    }
+    out.push(cur);
+    out.retain(|s| s.chars().any(char::is_alphanumeric));
+    out
 }
 
 // ------------------------------------------------------------------ splitting

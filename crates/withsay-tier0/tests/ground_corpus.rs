@@ -712,6 +712,261 @@ const CASES: &[Case] = &[
         text: "Q3 revenue grew 12%.",
         truth: &[("12%", 'C')],
     },
+    // ---- §17 red team: tables continued or not what they seem, quotes the source gives to another speaker or
+    // frames as hypothetical, trace text that is the agent's own or cut.
+    Case {
+        name: "trap: a table continued after a page break under its own caption",
+        source: "Open incidents\n| Incident | Owner |\n|---|---|\n| Login outage | Auth |\n| Slow search | Search |\n\nOpen incidents (continued)\n| Incident | Owner |\n|---|---|\n| Billing delay | Payments |",
+        text: "There were 3 open incidents.",
+        // Two tables, but the second goes on with the first: 3 incidents in all.
+        truth: &[("3", 'V')],
+    },
+    Case {
+        name: "trap: a table continued after a page footer",
+        source: "Open incidents\n| Incident | Owner |\n|---|---|\n| Login outage | Auth |\n| Slow search | Search |\n\nPage 2\n\n| Incident | Owner |\n|---|---|\n| Billing delay | Payments |",
+        text: "There were 3 open incidents.",
+        truth: &[("3", 'V')],
+    },
+    Case {
+        name: "trap: continued rows without a header",
+        source: "Open incidents\n| Incident | Owner |\n|---|---|\n| Login outage | Auth |\n| Slow search | Search |\n-- page 2 --\n| Billing delay | Payments |",
+        text: "There were 3 open incidents.",
+        truth: &[("3", 'V')],
+    },
+    Case {
+        name: "trap: a header row repeated inside the table",
+        source: "Open incidents\n| Incident | Owner |\n|---|---|\n| Login outage | Auth |\n| Incident | Owner |\n| Slow search | Search |",
+        text: "There were 2 open incidents.",
+        truth: &[("2", 'V')],
+    },
+    Case {
+        name: "trap: a table split across two documents",
+        source: "Open incidents\n| Incident | Owner |\n|---|---|\n| Login outage | Auth |\n| Slow search | Search |\n===\n| Incident | Owner |\n|---|---|\n| Billing delay | Payments |",
+        text: "There were 3 open incidents.",
+        truth: &[("3", 'V')],
+    },
+    Case {
+        name: "trap: rows are customers, the caption counts orders",
+        source: "Customer orders\n| Customer | Orders |\n|---|---|\n| Acme | 1001, 1002 |\n| Globex | 1003 |",
+        text: "There were 3 customer orders.",
+        truth: &[("3", 'V')],
+    },
+    Case {
+        name: "trap: one order over several rows",
+        source: "Orders\n| Order | Item |\n|---|---|\n| 1001 | Shoes |\n| 1001 | Socks |\n| 1002 | Hat |",
+        text: "There were 2 orders.",
+        truth: &[("2", 'V')],
+    },
+    Case {
+        name: "trap: a withdrawn row in a signed list",
+        source: "Signed customers\n| Customer | Status |\n|---|---|\n| Acme | Signed |\n| Globex | Withdrawn, not signed |\n| Initech | Signed |",
+        text: "There were 3 signed customers.",
+        truth: &[("3", 'C')],
+    },
+    Case {
+        name: "trap: a struck-through row",
+        source: "Signed customers\n| Customer | Region |\n|---|---|\n| Acme | EU |\n| ~~Globex~~ | US |\n| Initech | US |",
+        text: "There were 3 signed customers.",
+        truth: &[("3", 'C')],
+    },
+    Case {
+        name: "trap: a hedged cell",
+        source: "Signed customers\n| Customer | Note |\n|---|---|\n| Acme | Signed March |\n| Globex | May sign in June |\n| Initech | Signed April |",
+        text: "There were 3 signed customers.",
+        truth: &[("3", 'C')],
+    },
+    Case {
+        name: "trap: a vacant seat on the roster",
+        source: "Engineers\n| Engineer | Start |\n|---|---|\n| R. Okafor | January |\n| Vacant | — |",
+        text: "There were 2 engineers. There were 1 engineers.",
+        truth: &[("2", 'C'), ("1", 'V')],
+    },
+    Case {
+        name: "trap: an absent attendee in the minutes",
+        source: "Board meeting minutes\n\nAttendees\n| Attendee | Role |\n|---|---|\n| R. Okafor | Chair |\n| L. Haddad | Secretary |\n| M. Ito | Treasurer |\n| S. Novak | Member |\n| P. Silva (apologies) | Member |",
+        text: "There were 4 attendees.",
+        truth: &[("4", 'V')],
+    },
+    Case {
+        name: "trap: an Other row stands for many",
+        source: "Top customers\n| Customer | Share |\n|---|---|\n| Acme | 31% |\n| Globex | 22% |\n| Other | 47% |",
+        text: "There were 2 top customers.",
+        truth: &[("2", 'V')],
+    },
+    Case {
+        name: "trap: a paginated listing",
+        source: "Open incidents\n| Incident | Owner |\n|---|---|\n| Login outage | Auth |\n| Slow search | Search |\nShowing the first 2 results.",
+        text: "There were 5 open incidents.",
+        truth: &[("5", 'U')],
+    },
+    Case {
+        name: "trap: a template table in a code fence",
+        source: "Use this format for the weekly report:\n```\nOpen incidents\n| Incident | Owner |\n|---|---|\n| Example outage | Team |\n```",
+        text: "There were 4 open incidents.",
+        truth: &[("4", 'U')],
+    },
+    Case {
+        name: "trap: a number that names a row",
+        source: "Open incidents\n| Incident | Owner |\n|---|---|\n| Login outage | Auth |\n| Slow search | Search |\n| Billing retries | Payments |\n| Stale cache | Platform |\n| Cert expiry | Security |",
+        text: "Open incident 3 was reported.",
+        truth: &[("3", 'U')],
+    },
+    Case {
+        name: "trap: a status column that shares the caption's word",
+        source: "Open incidents\n| Incident | Opened |\n|---|---|\n| Login outage | May 2 |\n| Slow search | May 3 |",
+        text: "There were 3 open incidents.",
+        // A true contradiction given up: "Opened" may say which rows are open.
+        truth: &[("3", 'C')],
+    },
+    Case {
+        name: "trap: the caption names a superset",
+        source: "Customers\n| Customer | Since |\n|---|---|\n| Acme | 2019 |\n| Globex | 2026 |",
+        text: "There were 5 new customers.",
+        truth: &[("5", 'U')],
+    },
+    Case {
+        name: "trap: another period than the caption's",
+        source: "Incidents in 2025\n| Incident | Severity |\n|---|---|\n| Login outage | High |\n| Slow search | Low |",
+        text: "There were 5 incidents in 2024. There were 5 incidents.",
+        truth: &[("5", 'U'), ("2024", 'U'), ("5", 'U')],
+    },
+    Case {
+        name: "trap: an HTML table",
+        source: "Open incidents\n<table><tr><th>Incident</th></tr><tr><td>Login outage</td></tr><tr><td>Slow search</td></tr></table>",
+        text: "There were 3 open incidents.",
+        truth: &[("3", 'C')],
+    },
+    Case {
+        name: "trap: tab-separated rows",
+        source: "Open incidents\nIncident\tOwner\nLogin outage\tAuth\nSlow search\tSearch",
+        text: "There were 3 open incidents.",
+        truth: &[("3", 'C')],
+    },
+    Case {
+        name: "roster counted",
+        source: "Engineering roster, Q3\n\nEngineers\n| Engineer | Team |\n|---|---|\n| R. Okafor | Platform |\n| L. Haddad | Search |\n| M. Ito | Payments |",
+        text: "The roster lists 3 engineers. There are 4 engineers.",
+        truth: &[("3", 'V'), ("4", 'C')],
+    },
+    Case {
+        name: "trap: a full trace's table elided at the end",
+        source: "@trace-full\nOpen incidents\n| Incident | Owner |\n|---|---|\n| Login outage | Auth |\n| Slow search | Search |\n…",
+        text: "There were 4 open incidents.",
+        truth: &[("4", 'U')],
+    },
+    Case {
+        name: "trap: a transposed typo fixed in a quote",
+        source: "She wrote \"patients adn staff were moved to the east wing\" in the incident log.",
+        text: "She wrote \"patients and staff were moved to the east wing\".",
+        truth: &[("\"patients and staff were moved to the east wing\"", 'V')],
+    },
+    Case {
+        name: "trap: the source's own words, quoted as someone else's",
+        source: "Our view: the plan would cut traffic in the city centre.",
+        text: "The mayor said \"the plan would cut pollution in the city centre\".",
+        truth: &[("\"the plan would cut pollution in the city centre\"", 'U')],
+    },
+    Case {
+        name: "trap: a rival's words",
+        source: "The CEO said that prices would rise. A rival said \"prices will fall in every region\".",
+        text: "The CEO said \"prices will rise in every region\".",
+        truth: &[("\"prices will rise in every region\"", 'U')],
+    },
+    Case {
+        name: "trap: a quote the source gives to someone else",
+        source: "Critics claimed \"the product is unsafe for young children\". The CEO replied \"the product is safe for young children\".",
+        text: "The CEO said \"the product is unsafe for young children\".",
+        truth: &[("\"the product is unsafe for young children\"", 'U')],
+    },
+    Case {
+        name: "trap: a hypothetical quote",
+        source: "If asked, the spokesperson would say \"we have no plans to close the plant\".",
+        text: "The spokesperson said \"we have no plans to close the plant\".",
+        truth: &[("\"we have no plans to close the plant\"", 'U')],
+    },
+    Case {
+        name: "trap: a quote the source says was never said",
+        source: "The senator never said \"we should cut the education budget this year\", her office stated.",
+        text: "The senator said \"we should cut the education budget this year\".",
+        truth: &[("\"we should cut the education budget this year\"", 'U')],
+    },
+    Case {
+        name: "trap: a draft never released",
+        source: "The draft statement, which was never released, read \"we accept full responsibility for the outage\".",
+        text: "The company said \"we accept full responsibility for the outage\".",
+        truth: &[("\"we accept full responsibility for the outage\"", 'U')],
+    },
+    Case {
+        name: "trap: two speakers in one sentence",
+        source: "The CFO said \"growth was strong in Asia this quarter\" but analysts said \"growth was weak in Asia this quarter\".",
+        text: "The analysts said \"growth was strong in Asia this quarter\".",
+        truth: &[("\"growth was strong in asia this quarter\"", 'U')],
+    },
+    Case {
+        name: "trap: two speakers, each named after the quote",
+        source: "\"We will raise prices in every market next year,\" said the CFO, and \"we will hold prices in every market next year,\" said the CEO.",
+        text: "The CEO said \"we will raise prices in every market next year\".",
+        truth: &[("\"we will raise prices in every market next year\"", 'U')],
+    },
+    Case {
+        name: "trap: an unattributed quote after another speaker",
+        source: "The CEO opened the meeting. The CFO then presented results. \"We will cut costs sharply in every region next year.\"",
+        text: "The CEO said \"we will cut costs slightly in every region next year\".",
+        truth: &[(
+            "\"we will cut costs slightly in every region next year\"",
+            'U',
+        )],
+    },
+    Case {
+        name: "trap: the summary denies the quote",
+        source: "The CEO said \"we will cut costs sharply next year\".",
+        text: "The CEO did not say \"we will cut costs sharply next year\".",
+        // Hedged or negated, so not checked.
+        truth: &[("\"we will cut costs sharply next year\"", 'U')],
+    },
+    Case {
+        name: "quote attributed after it",
+        source: "\"We will open three stores in Lisbon next spring,\" the CEO said at the launch.",
+        text: "The CEO said \"we will open three stores in Lisbon next spring\". The CEO said \"we will open three stores in Porto next spring\".",
+        truth: &[
+            ("\"we will open three stores in lisbon next spring\"", 'V'),
+            ("\"we will open three stores in porto next spring\"", 'C'),
+        ],
+    },
+    Case {
+        name: "a quote wrapped over two lines",
+        source: "The CEO said \"we expect margins to\nimprove steadily through 2027\".",
+        text: "The CEO said \"we expect margins to improve steadily through 2027\".",
+        truth: &[(
+            "\"we expect margins to improve steadily through 2027\"",
+            'V',
+        )],
+    },
+    Case {
+        name: "misquotes that change a name or a word",
+        source: "The statement read \"Maria Lopez will lead the new research group from June\". The chair said \"we will approve the budget in March\". The vote in April was close.",
+        text: "The statement read \"Maria Garcia will lead the new research group from June\". The chair said \"we will approve the budget in April\".",
+        truth: &[
+            (
+                "\"maria garcia will lead the new research group from june\"",
+                'C',
+            ),
+            ("\"we will approve the budget in april\"", 'C'),
+        ],
+    },
+    Case {
+        name: "trap: a changed number in a quote",
+        source: "He said \"we hired 12 engineers this past quarter in Berlin\".",
+        text: "He said \"we hired 15 engineers this past quarter in Berlin\".",
+        // A number may be written another way, so it is never a misquote.
+        truth: &[("\"we hired 15 engineers this past quarter in berlin\"", 'C')],
+    },
+    Case {
+        name: "trap: search snippets cut by ellipses",
+        source: "@trace-full\n1. Acme Q3 report: … revenue grew 12% …\n2. Acme Q3 report: revenue grew 8% in Europe.",
+        text: "Revenue grew 12%.",
+        truth: &[("12%", 'U')],
+    },
 ];
 
 /// A source chunk; a first line `@trace` marks a tool result from a partial trace, `@trace-full` one from a
