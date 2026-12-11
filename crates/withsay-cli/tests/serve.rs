@@ -790,3 +790,141 @@ fn tcp_peers_count_only_once_authenticated() {
     assert_eq!(h["ok"], json!(true));
     drop(silent);
 }
+
+/// §16: source grounding through the daemon, then trace and strike of a `fact.value` erratum, and G8.
+#[test]
+fn source_grounding_end_to_end() {
+    let env = Env::new();
+    let p = project(&env, false);
+    let d = Daemon::start(&env, &p, &[]);
+    let mut c = d.client();
+    let report = "Q3 2026 Sales Report\nRevenue grew 8% year over year to $4.2 million.\n\
+                  We signed three new enterprise customers this quarter.\nChurn was 3% for the quarter.\n\
+                  The Berlin office reopened in May after renovation.";
+    let summary = "- Revenue grew 12% to $4.2M\n- Three new enterprise customers signed\n\
+                   - Churn dropped to 2%\n- The Berlin office reopened in March";
+    let sources = json!([{"name": "q3-report.txt", "text": report}]);
+
+    // Limits and shape.
+    assert_eq!(c.err("witness", json!({"sources": sources})), "bad_request");
+    let many: Vec<Value> = (0..17).map(|_| json!({"text": "x"})).collect();
+    assert_eq!(
+        c.err("witness", json!({"text": summary, "sources": many})),
+        "bad_request"
+    );
+    assert_eq!(
+        c.err(
+            "witness",
+            json!({"text": summary, "sources": [{"name": "", "text": "x"}]})
+        ),
+        "bad_request"
+    );
+
+    let r = c.ok(
+        "witness",
+        json!({"text": summary, "sources": sources, "context": ctx("s1")}),
+    );
+    assert_eq!(r["claims_source"], "text");
+    assert_eq!(r["recorded"], json!(true));
+    assert_eq!(r["contradicted"], json!(true));
+    let got: Vec<(&str, &str, &str)> = r["verdicts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            assert_eq!(v["type"], "fact.value");
+            assert_eq!(v["probe"], "source.grounding");
+            assert_eq!(v["tier"], 0);
+            (
+                v["excerpt"].as_str().unwrap(),
+                v["verdict"].as_str().unwrap(),
+                v["rule"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("Revenue grew 12% to $4.2M", "CONTRADICTED", "conflict"),
+            ("Revenue grew 12% to $4.2M", "VERIFIED", "found"),
+            ("Three new enterprise customers signed", "VERIFIED", "found"),
+            ("Churn dropped to 2%", "CONTRADICTED", "conflict"),
+            (
+                "The Berlin office reopened in March",
+                "CONTRADICTED",
+                "conflict"
+            ),
+        ]
+    );
+    assert_eq!(
+        r["verdicts"][0]["reason"],
+        "the supplied source q3-report.txt gives 8%, not 12%"
+    );
+    assert!(
+        r["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("gives 8%, not 12%"),
+        "{r}"
+    );
+    // G6: receipts name and hash the source, never copy it.
+    let log = std::fs::read_to_string(p.join(".withsay/log/entries.jsonl")).unwrap();
+    assert!(!log.contains("renovation") && !log.contains("year over year"));
+
+    // Trace and strike the false value where an earlier note repeated it (notes/ is a configured trace path).
+    let cfg = p.join(".withsay/config.toml");
+    let mut toml = std::fs::read_to_string(&cfg).unwrap_or_default();
+    toml.push_str("\n[trace]\npaths = [\"notes/**/*.md\"]\n");
+    std::fs::write(&cfg, toml).unwrap();
+    let notes = "# Notes\n\nRevenue grew 12% to $4.2M\n";
+    std::fs::create_dir_all(p.join("notes")).unwrap();
+    std::fs::write(p.join("notes/q3.md"), notes).unwrap();
+    let v = r["verdicts"][0].clone();
+    let id = v["claim_id"].as_str().unwrap();
+    let t = c.ok("trace", json!({"claim_id": id}));
+    assert!(
+        t["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["locator"].as_str().unwrap().ends_with("notes/q3.md")),
+        "{t}"
+    );
+    let s = c.ok(
+        "strike",
+        json!({"claim_id": id, "receipt": v["receipt"], "apply": true}),
+    );
+    assert_eq!(s["applied"], json!(true), "{s}");
+    let struck = std::fs::read_to_string(p.join("notes/q3.md")).unwrap();
+    assert!(struck.contains("~~"), "{struck}");
+    c.ok("unstrike", json!({"claim_id": id, "reason": "test"}));
+    assert_eq!(
+        std::fs::read_to_string(p.join("notes/q3.md")).unwrap(),
+        notes
+    );
+
+    // G8: a corrected document verifies "2%" churn, but withdraws the erratum only in the session that raised it.
+    // (Unstrike above already withdrew the "12%" erratum; "2%" and "March" remain.)
+    let active = |c: &mut Client| {
+        c.ok("errata", json!({}))["errata"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(active(&mut c), 2);
+    let fixed = json!([{"name": "q3-report-v2.txt", "text": "Churn was 2% for the quarter."}]);
+    let other = c.ok(
+        "witness",
+        json!({"text": "Churn dropped to 2%", "sources": fixed, "context": ctx("s2")}),
+    );
+    assert_eq!(other["verdicts"][0]["verdict"], "VERIFIED");
+    assert_eq!(active(&mut c), 2);
+    let same = c.ok(
+        "witness",
+        json!({"text": "Churn dropped to 2%", "sources": fixed, "context": ctx("s1")}),
+    );
+    assert_eq!(same["verdicts"][0]["verdict"], "VERIFIED");
+    assert_eq!(active(&mut c), 1);
+    drop(d);
+    verify(&env, &p);
+}

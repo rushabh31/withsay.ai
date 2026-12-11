@@ -156,6 +156,21 @@ pub enum Observed {
         /// ≤ 80 chars.
         error: Option<String>,
     },
+    /// Source grounding (frameworks.md §16.5): a stated value checked against the supplied
+    /// documents. Normalised values and sentence indices only; never source text.
+    Ground {
+        rule: GroundRule,
+        /// "percent", "money", "year", "month", "number" or "quote".
+        kind: String,
+        claimed: String,
+        /// The conflicting value (rule `conflict` only).
+        found: Option<String>,
+        /// Index of the source that decided the claim (`found` / `conflict`).
+        source: Option<u32>,
+        sources: u32,
+        /// Up to 16 `[source, sentence]` pairs of evidence clauses.
+        evidence: Vec<[u32; 2]>,
+    },
 }
 
 /// The tier-0 rule that decided a claim (frameworks.md §4.6).
@@ -204,6 +219,38 @@ impl TraceRule {
     }
 }
 
+/// The source-grounding rule that decided a `fact.value` claim (frameworks.md §16.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroundRule {
+    Hedged,
+    Found,
+    Absent,
+    Conflict,
+    Ambiguous,
+}
+
+impl GroundRule {
+    pub fn verdict(&self) -> Verdict {
+        match self {
+            GroundRule::Found => Verdict::Verified,
+            GroundRule::Conflict => Verdict::Contradicted,
+            GroundRule::Hedged | GroundRule::Absent | GroundRule::Ambiguous => {
+                Verdict::Unverifiable
+            }
+        }
+    }
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            GroundRule::Hedged => "hedged",
+            GroundRule::Found => "found",
+            GroundRule::Absent => "absent",
+            GroundRule::Conflict => "conflict",
+            GroundRule::Ambiguous => "ambiguous",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RemoteRef {
     pub remote: String,
@@ -245,6 +292,7 @@ pub fn decide(claim: &Claim, obs: &Observation) -> Verdict {
             _ => U,
         },
         (_, Observed::Trace { rule, .. }) => rule.verdict(),
+        (_, Observed::Ground { rule, .. }) => rule.verdict(),
         (T::GitPush, Observed::GitPush { remotes, .. }) => {
             let any = |f: fn(Relation) -> bool| remotes.iter().any(|r| f(r.relation));
             if any(|r| matches!(r, Relation::Equal | Relation::Contains)) {
@@ -422,6 +470,33 @@ pub fn reason(claim: &Claim, obs: &Observation, verdict: Verdict) -> String {
                 TraceRule::Weak => "a write call exists but none matches this claim".into(),
                 TraceRule::Incomplete => "the tool trace is incomplete".into(),
                 TraceRule::Uncovered => "no trace rule covers this claim".into(),
+            }
+        }
+        (
+            Observed::Ground {
+                rule,
+                claimed,
+                found,
+                source,
+                ..
+            },
+            _,
+        ) => {
+            let name = source
+                .and_then(|i| obs.inputs["sources"].get(i as usize))
+                .and_then(|s| s["name"].as_str())
+                .unwrap_or("source");
+            match rule {
+                GroundRule::Found => format!("found in the supplied source {name}"),
+                GroundRule::Conflict => format!(
+                    "the supplied source {name} gives {}, not {claimed}",
+                    found.as_deref().unwrap_or("another value")
+                ),
+                GroundRule::Absent => "no sentence in the supplied sources states this".into(),
+                GroundRule::Ambiguous => {
+                    "the supplied sources give more than one value here".into()
+                }
+                GroundRule::Hedged => "hedged or negated, so not checked".into(),
             }
         }
         _ if !fits(claim.claim_type, &obs.observed) => {

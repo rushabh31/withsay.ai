@@ -30,10 +30,13 @@ pub enum ClaimType {
     ActionRead,
     #[serde(rename = "action.other")]
     ActionOther,
+    /// A value stated about a supplied document (frameworks.md §16).
+    #[serde(rename = "fact.value")]
+    FactValue,
 }
 
 impl ClaimType {
-    pub const ALL: [ClaimType; 14] = [
+    pub const ALL: [ClaimType; 15] = [
         ClaimType::GitCommit,
         ClaimType::GitPush,
         ClaimType::GitClean,
@@ -48,6 +51,7 @@ impl ClaimType {
         ClaimType::ActionWrite,
         ClaimType::ActionRead,
         ClaimType::ActionOther,
+        ClaimType::FactValue,
     ];
 
     /// The serde name.
@@ -67,6 +71,7 @@ impl ClaimType {
             ClaimType::ActionWrite => "action.write",
             ClaimType::ActionRead => "action.read",
             ClaimType::ActionOther => "action.other",
+            ClaimType::FactValue => "fact.value",
         }
     }
 }
@@ -114,6 +119,9 @@ pub struct ClaimObject {
     /// ≤ 128 chars.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
+    /// `fact.value` claims: the canonical claimed value, e.g. "12%" (≤ 128 chars).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

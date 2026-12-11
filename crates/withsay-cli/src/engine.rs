@@ -12,12 +12,12 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 use withsay_core::{
     Claim, ClaimEvent, ClaimState, Config, Cost, ErratumStatus, Flags, Harness, Loaded,
-    Observation, Observed, Paths, Privacy, ProbeCtx, ProbeRecord, Source, StrikePolicy, TraceRule,
-    Verdict, decide, exit, reason, redact_excerpt, sha256_hex,
+    Observation, Observed, Paths, Privacy, ProbeCtx, ProbeRecord, Source, StrikePolicy, Verdict,
+    decide, exit, reason, redact_excerpt, sha256_hex,
 };
 use withsay_extract::Extracted;
 use withsay_ledger::{ErratumRow, Index, Ledger, LedgerError, ReceiptRow, Signer, display_id};
-use withsay_tier0::{Effect, KIND, StructuredClaim, Trace, otel::to_trace};
+use withsay_tier0::{Effect, KIND, StructuredClaim, Trace, ground, otel::to_trace};
 
 /// Every ledger access of this process holds this, then the ledger's own file lock (F6).
 static LEDGER: Mutex<()> = Mutex::new(());
@@ -29,6 +29,9 @@ fn lock() -> MutexGuard<'static, ()> {
 
 const MAX_CALLS: usize = 5000;
 const MAX_CLAIMS: usize = 64;
+/// §16.2 limits on `sources`.
+const MAX_SOURCES: usize = 16;
+const MAX_SOURCE_BYTES: usize = 4 << 20;
 
 #[derive(Debug)]
 pub struct OpError {
@@ -71,8 +74,17 @@ struct WitnessParams {
     text: Option<String>,
     trace: Option<Value>,
     tools: Option<BTreeMap<String, Effect>>,
+    /// §16.2: documents the app supplied, for source grounding.
+    #[serde(default)]
+    sources: Option<Vec<SourceDoc>>,
     #[serde(default)]
     context: Option<Context>,
+}
+
+#[derive(Deserialize)]
+struct SourceDoc {
+    name: Option<String>,
+    text: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -116,8 +128,8 @@ struct UnstrikeParams {
     reason: String,
 }
 
-/// How a claim was decided: its tier-0 rule (None at tier 1) and tier.
-type How = (Option<TraceRule>, u8);
+/// How a claim was decided: its tier-0 or grounding rule (None at tier 1) and tier.
+type How = (Option<&'static str>, u8);
 
 impl Engine {
     pub fn new(ctx: &Ctx) -> Result<Engine, Fail> {
@@ -204,6 +216,31 @@ impl Engine {
             return Err(bad("params.context.tiers: only 0 and 1 exist"));
         }
         let tier1 = tiers.contains(&1);
+        let sources = p.sources.unwrap_or_default();
+        if !sources.is_empty() && p.text.is_none() {
+            return Err(bad("params.sources: needs params.text"));
+        }
+        if sources.len() > MAX_SOURCES {
+            return Err(bad(format!("params.sources: more than {MAX_SOURCES}")));
+        }
+        if sources.iter().map(|s| s.text.len()).sum::<usize>() > MAX_SOURCE_BYTES {
+            return Err(bad("params.sources: more than 4 MiB of text"));
+        }
+        let names: Vec<String> = sources
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                s.name
+                    .clone()
+                    .unwrap_or_else(|| format!("source-{}", i + 1))
+            })
+            .collect();
+        if names
+            .iter()
+            .any(|n| n.is_empty() || n.chars().count() > 128)
+        {
+            return Err(bad("params.sources[].name: 1 to 128 characters"));
+        }
         // §14.2: an OTLP document is converted first; everything below sees only the §4.1 trace.
         let (raw, converted) = match p.trace {
             Some(t) if withsay_tier0::otel::is_otlp(&t) => {
@@ -316,6 +353,36 @@ impl Engine {
                         how.push((rule, 0));
                     }
                 }
+            }
+        }
+
+        // §16.2 step 3b: source grounding, whenever sources are supplied.
+        if let (false, Some(text)) = (sources.is_empty(), p.text.as_deref()) {
+            let found = ground::claims(text);
+            if found.len() > MAX_CLAIMS {
+                return Err(bad(format!(
+                    "text: more than {MAX_CLAIMS} groundable values"
+                )));
+            }
+            if claims_source == "none" && !found.is_empty() {
+                claims_source = "text";
+            }
+            let docs: Vec<ground::Doc> = sources
+                .iter()
+                .zip(&names)
+                .map(|(s, name)| ground::Doc {
+                    name,
+                    text: &s.text,
+                })
+                .collect();
+            let ix = ground::index(&docs);
+            let inputs = ground::inputs(&docs, &config.privacy);
+            for g in &found {
+                let claim = ground::to_claim(g, &source, &config.privacy);
+                let obs = ground::observe(g, &ix, &inputs);
+                let (w, rule) = tier0(extracted(claim, &g.excerpt), obs, &config.privacy);
+                ws.push(w);
+                how.push((rule, 0));
             }
         }
 
@@ -586,16 +653,18 @@ impl Engine {
 /// F12: a tier-0 VERIFIED withdraws only an erratum whose cited receipt is itself tier 0, and
 /// (F15) whose claim came from the same session: another session's trace says nothing about it.
 fn may_withdraw(index: &Index, w: &Witnessed, row: &ErratumRow) -> bool {
-    if w.probe.as_ref().is_some_and(|p| p.kind != KIND) {
-        return true;
-    }
+    // F12 / G8: a tier-0 or grounding VERIFIED withdraws only an erratum its own kind raised, in its session.
+    let kind = match w.probe.as_ref().map(|p| p.kind.as_str()) {
+        Some(k @ (KIND | ground::KIND)) => k,
+        _ => return true,
+    };
     index
         .claim(&row.erratum.claim_id)
         .ok()
         .flatten()
         .is_some_and(|r| {
             r.hash == row.erratum.receipt
-                && r.probe_kind.as_deref() == Some(KIND)
+                && r.probe_kind.as_deref() == Some(kind)
                 && r.claim
                     .is_some_and(|c| c.source.session == w.extracted.claim.source.session)
         })
@@ -647,7 +716,7 @@ fn tier0(
     mut ex: Extracted,
     mut obs: Observation,
     privacy: &Privacy,
-) -> (Witnessed, Option<TraceRule>) {
+) -> (Witnessed, Option<&'static str>) {
     // §2.4 rule 4: matching used the raw fields; what is stored is redacted and capped like the excerpt.
     let red = |f: &mut Option<String>| {
         if let Some(s) = f {
@@ -655,12 +724,25 @@ fn tier0(
         }
     };
     let o = &mut ex.claim.object;
-    for f in [&mut o.verb, &mut o.noun, &mut o.id, &mut o.tool] {
+    for f in [
+        &mut o.verb,
+        &mut o.noun,
+        &mut o.id,
+        &mut o.tool,
+        &mut o.value,
+    ] {
         red(f);
     }
-    if let Observed::Trace { tool, error, .. } = &mut obs.observed {
-        red(tool);
-        red(error);
+    match &mut obs.observed {
+        Observed::Trace { tool, error, .. } => {
+            red(tool);
+            red(error);
+        }
+        Observed::Ground { claimed, found, .. } => {
+            *claimed = redact_excerpt(claimed, privacy);
+            red(found);
+        }
+        _ => {}
     }
     let obs = &obs;
     let v = decide(&ex.claim, obs);
@@ -668,10 +750,17 @@ fn tier0(
     let pending = step(ClaimState::Unwitnessed, ClaimEvent::ProbeStarted);
     ex.claim.state = step(pending, pipeline::event_for(v));
     let rule = match &obs.observed {
-        Observed::Trace { rule, .. } => Some(*rule),
+        Observed::Trace { rule, .. } => Some(rule.as_str()),
+        Observed::Ground { rule, .. } => Some(rule.as_str()),
         _ => None,
     };
-    let w = witnessed(ex, Some(KIND.into()), v, why, Some(ProbeRecord::from(obs)));
+    let w = witnessed(
+        ex,
+        Some(obs.kind.clone()),
+        v,
+        why,
+        Some(ProbeRecord::from(obs)),
+    );
     (w, rule)
 }
 
@@ -680,7 +769,7 @@ fn verdict_json((w, (rule, tier)): (&Witnessed, &How)) -> Value {
     let a = w.appended.as_ref();
     json!({
         "claim_id": c.id, "type": c.claim_type.as_str(), "excerpt": c.excerpt,
-        "verdict": w.verdict, "reason": w.reason, "rule": rule.map(|r| r.as_str()),
+        "verdict": w.verdict, "reason": w.reason, "rule": rule,
         "tier": tier, "probe": w.probe_kind,
         "receipt": a.map(|a| &a.receipt), "index": a.map(|a| a.index),
         "display": a.map(|a| display_id(a.index)),
