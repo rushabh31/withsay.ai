@@ -1,6 +1,6 @@
 # withsay.ai website
 
-- `index.html`: the site. One self-contained file with seven hash-routed views (home, try it, examples, product, study, pricing, a receipt). It is built from `docs/source/website-mockup.html`; the copy is unchanged; the top "Mockup of withsay.ai" banner was removed at the owner's request, and the in-page specimen notes stay.
+- `index.html`: the site. One self-contained file with seven hash-routed views (home, try it, examples, product, study, pricing, a receipt). It is built from `docs/source/website-mockup.html`. The copy is unchanged except for the framework changes (items 18 to 22 below); the top "Mockup of withsay.ai" banner was removed at the owner's request, and the in-page specimen notes stay.
 - `brand.html`: the brand style guide, copied from `docs/source/brand-style-guide.html` with one bug fix (item 12 below).
 
 ## View locally
@@ -32,5 +32,12 @@ The Auto / Light / Dark control at the right of the header switches the theme an
 15. Terminal `pre` blocks get a `2px solid var(--ink)` border. Rule: terminal blocks are always ink in both themes; on the dark ground (#101214) the ink block (#15171A) had no visible edge. In light the border is the same colour as the block.
 16. Added `::selection{background:var(--blue);color:var(--paper)}`. Rule: Access, 4.5:1. The browser default kept light terminal text on a light highlight inside `pre`.
 17. The ink band's dashed rule moved from an inline `style="--rule:#3A3D42"` into the band's per-theme variables (`#3A3D42` in light, `#C9CCC4` in dark), like its `--mute` and `--blue`. Rule: no hard-coded colours outside the token set; the band takes the other theme's palette.
+18. Positioning, per `docs/design/frameworks.md` §12: the hero lead now says Withsay checks what "coding agents and agent frameworks" say they did, and that it "starts with the transcript's own receipts and ends with the world". The hero footnote names the four supported frameworks.
+19. Home has a new section 03, "Two tiers", with the §12 required copy: what tier 0 is, the three things it catches, that VERIFIED at tier 0 is not an observation of the world (a tool that reports success falsely passes), and that UNVERIFIABLE claims are never struck. Later home sections are renumbered 04 to 06. The "Works beside" chips drop OpenTelemetry (out of scope, F17) and add the four frameworks.
+20. Examples has a new section D, "In your framework", after "Who runs it, and when?". Seven tabs: Start, Claude Agent SDK, LangChain create_agent · Deep Agents, OpenAI Agents SDK, Google ADK, MCP, Any code, each with the §12 caption. A Python / TypeScript switch (`.seg`) appears on the tabs that have a TypeScript adapter. The tabs reuse `.tabs` but are a real tablist: `role="tab"`, `aria-selected`, roving `tabindex`, Arrow / Home / End keys. Without JavaScript every panel shows. Install lines use repository paths (`pip install ./clients/python`, `npm install ./clients/typescript`) until the clients are published.
+21. The hero sample-claim script now binds only `#home .tabs button`. Bug: with a second `.tabs` on the site it would also have bound the framework tabs.
+22. Product "What it does not do" gains a "Tier 0 is not the world" row.
+
+Snippets follow §7 to §9 of the design. §12 asks that each be copied from a marked region of an `examples/` file; those files did not exist when this was written, so the snippets must be re-checked against `examples/` once it lands.
 
 Noted and not changed, because they are design drift and not rule breaks: the receipt's top edge is solid where the guide shows it dashed, and some sizes and durations are slightly off the type and motion scales. In `brand.html`, mute on paper is stated as 6.6:1 but computes to 6.25:1 (it is 6.65:1 on sheet). It still passes 4.5:1, so the figure was left as it is.

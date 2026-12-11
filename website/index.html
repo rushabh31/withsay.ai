@@ -126,6 +126,12 @@ button:active,.btn:active{transform:translateY(1px)}
 .uc pre span.l{display:block}
 .uc pre span.l.new{animation:up .22s ease-out both}
 .uc .seg{flex-wrap:wrap}
+/* frameworks: .tabs is a real tablist here; panels and the language switch are hidden by JS */
+.fw .ex .hd[hidden],.fw .ex .bd[hidden]{display:none}
+.fw .cap{font-weight:500;font-size:1.05rem}
+.fw pre{white-space:pre}
+.fw .f{max-width:none}
+.fw,.fw .bd>*{min-width:0}
 /* verify */
 .vf{border:2px solid var(--ink);background:var(--sheet);display:grid;gap:12px;padding:16px}
 .vf pre{background:var(--paper);color:var(--ink);border:1px solid var(--rule);white-space:pre-wrap;word-break:break-all;padding:12px;font-size:.76rem;line-height:1.6}
@@ -169,7 +175,7 @@ button:active,.btn:active{transform:translateY(1px)}
 .inst button{border:0;border-left:2px solid var(--ink)}
 .tabs{display:flex;flex-wrap:wrap;gap:0;margin-bottom:-2px;position:relative}
 .tabs button{border-bottom:0;margin-right:-2px;padding:10px 12px;font-weight:500;text-transform:none;letter-spacing:0;background:var(--paper)}
-.tabs button[aria-pressed="true"],.tabs button:hover{background:var(--ink);color:var(--paper)}
+.tabs button[aria-pressed="true"],.tabs button[aria-selected="true"],.tabs button:hover{background:var(--ink);color:var(--paper)}
 .rc{background:var(--sheet);border:2px solid var(--ink);padding:18px 18px 16px;font:400 .82rem/1.6 var(--mono)}
 .rc .h{display:flex;justify-content:space-between;gap:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;padding-bottom:10px;border-bottom:1px solid var(--rule)}
 .rc .q{font:500 1.12rem/1.35 var(--sans);padding:16px 0 6px;min-height:3.6em}
@@ -247,10 +253,10 @@ pre .d{color:#8F959D}pre .bl{color:#8FA9F5}pre .vm{color:#FF7C64}pre .yy{color:#
   <section class="hero">
     <div class="l">
       <h1>Trust the world, not the <em>transcript</em>.</h1>
-      <p class="lead">Withsay checks what your agents say they did against the world. When a claim is false, it finds everywhere the claim was written down and strikes it on the record.</p>
+      <p class="lead">Withsay checks what coding agents and agent frameworks say they did. It starts with the transcript's own receipts and ends with the world. When a claim is false, it finds everywhere the claim was written down and strikes it on the record.</p>
       <div class="cta"><a class="btn p" href="#study">Read the study</a><a class="btn" href="#demo">Follow one claim</a></div>
       <div class="inst"><code id="inst">cargo install withsay &amp;&amp; withsay watch</code><button data-copy="inst">Copy</button></div>
-      <p class="f">Open source. One binary. Works beside Claude Code, Codex and OpenCode. Unverifiable means unverifiable: it never strikes what it cannot check.</p>
+      <p class="f">Open source. One binary. Works beside Claude Code, Codex and OpenCode, and inside the Claude Agent SDK, LangChain, the OpenAI Agents SDK and Google ADK. Unverifiable means unverifiable: it never strikes what it cannot check.</p>
     </div>
     <div class="r">
       <div class="tabs" role="group" aria-label="Sample claims">
@@ -299,7 +305,26 @@ pre .d{color:#8F959D}pre .bl{color:#8FA9F5}pre .vm{color:#FF7C64}pre .yy{color:#
   </section>
 
   <section class="leaf">
-    <aside class="stub"><span class="no">03</span><span class="big">Struck, not erased</span><span class="v">Text is never removed</span></aside>
+    <aside class="stub"><span class="no">03</span><span class="big">Two tiers</span><span class="v">Tool calls first · then the world</span></aside>
+    <div class="page">
+      <h2>Starts with the transcript's own receipts. Ends with the world.</h2>
+      <div class="three">
+        <div><b>Tier 0</b><p>Tier 0 compares the agent's structured claims with its own tool calls. It needs no credentials and uses no model.</p></div>
+        <div><b>Tier 1</b><p>Probes read state the agent did not write: the git remote, a fresh test run, the file. A claim a probe covers is never decided by tier 0.</p></div>
+        <div><b>Neither</b><p>UNVERIFIABLE claims are never struck. When no rule and no probe covers a claim, it is marked and left as written.</p></div>
+      </div>
+      <div class="rows">
+        <div><span class="fl">Claimed a write</span><span>The agent says it refunded, sent or updated something, but the run only read.</span></div>
+        <div><span class="fl">Claimed success</span><span>The agent reports a step as done after the tool call for it failed.</span></div>
+        <div><span class="fl">Claimed N sources</span><span>The agent says it read 8 sources, and the run fetched fewer.</span></div>
+        <div><span class="fl">Cannot catch</span><span>At tier 0, VERIFIED means consistent with the run's own tool calls. It is not an observation of the world; a tool that reports success falsely passes.</span></div>
+      </div>
+      <div class="cta"><a class="btn" href="#examples">See it in your framework</a></div>
+    </div>
+  </section>
+
+  <section class="leaf">
+    <aside class="stub"><span class="no">04</span><span class="big">Struck, not erased</span><span class="v">Text is never removed</span></aside>
     <div class="page">
       <h2>The correction sits beside the mistake.</h2>
       <p class="lead">In one benchmark study, later agents recovered more often when they could see both the error and its correction. So the record keeps both.</p>
@@ -308,15 +333,15 @@ pre .d{color:#8F959D}pre .bl{color:#8FA9F5}pre .vm{color:#FF7C64}pre .yy{color:#
   </section>
 
   <section class="leaf">
-    <aside class="stub"><span class="no">04</span><span class="big">Works beside</span><span class="v">Planned. Independent of each.</span></aside>
+    <aside class="stub"><span class="no">05</span><span class="big">Works beside</span><span class="v">Planned. Independent of each.</span></aside>
     <div class="page">
-      <div class="chips"><span>Claude Code</span><span>Codex</span><span>OpenCode</span><span>git</span><span>GitHub</span><span>pytest · cargo test</span><span>MCP</span><span>OpenTelemetry</span></div>
+      <div class="chips"><span>Claude Code</span><span>Codex</span><span>OpenCode</span><span>git</span><span>GitHub</span><span>pytest · cargo test</span><span>MCP</span><span>Claude Agent SDK</span><span>LangChain · Deep Agents</span><span>OpenAI Agents SDK</span><span>Google ADK</span></div>
     </div>
   </section>
 </div>
 <div class="band"><div class="wrap">
   <section class="leaf">
-    <aside class="stub"><span class="no">05</span><span class="big">Start here</span><span class="v" style="color:var(--mute)">$1,500 to $3,000</span></aside>
+    <aside class="stub"><span class="no">06</span><span class="big">Start here</span><span class="v" style="color:var(--mute)">$1,500 to $3,000</span></aside>
     <div class="page">
       <h2>How many of your agents' claims were false?</h2>
       <p class="lead">A claim audit runs the study on your own agent logs: how many claims were false, how many reached a file, how many were relied on later.</p>
@@ -363,7 +388,7 @@ pre .d{color:#8F959D}pre .bl{color:#8FA9F5}pre .vm{color:#FF7C64}pre .yy{color:#
 
 <!-- PRODUCT -->
 <div class="view" id="examples"><div class="wrap">
-  <div class="ph"><h1>See it used.</h1><p class="lead">Three things to try: read a report the way Withsay reads it, set a policy and see what the agent is told, and watch three kinds of team use it.</p><p class="f">The claim reader runs a short version of the rules in your browser. Probes are not run here, and the terminal output is specimen.</p></div>
+  <div class="ph"><h1>See it used.</h1><p class="lead">Four things to try: read a report the way Withsay reads it, set a policy and see what the agent is told, watch three kinds of team use it, and put it in your agent framework.</p><p class="f">The claim reader runs a short version of the rules in your browser. Probes are not run here, and the terminal output is specimen. The framework clients are not published yet.</p></div>
 
   <section class="leaf">
     <aside class="stub"><span class="no">A</span><span class="big">Read a report</span><span class="v">Type or paste an agent's last message</span></aside>
@@ -416,6 +441,180 @@ pre .d{color:#8F959D}pre .bl{color:#8FA9F5}pre .vm{color:#FF7C64}pre .yy{color:#
         <div class="hd"><div class="seg" role="group" aria-label="Who is using it" id="us"><button data-u="solo" aria-pressed="true">One developer</button><button data-u="sub" aria-pressed="false">Subagents</button><button data-u="aud" aria-pressed="false">An audit</button></div><button id="ur">Run again</button></div>
         <div class="bd"><p id="ud"></p><pre id="ut" aria-live="polite"></pre></div>
       </div>
+    </div>
+  </section>
+
+  <section class="leaf">
+    <aside class="stub"><span class="no">D</span><span class="big">In your framework</span><span class="v">One daemon, thin clients</span></aside>
+    <div class="page">
+      <h2>Put it in the agent loop.</h2>
+      <p class="lead">For coding agents and agent frameworks. A thin client records every tool call, checks the final answer, and sends the agent back when a claim does not match its own tool calls.</p>
+      <div class="rows">
+        <div><span class="fl">Tier 0</span><span>Tier 0 compares the agent's structured claims with its own tool calls. It needs no credentials and uses no model.</span></div>
+        <div><span class="fl">It catches</span><span>A claimed write when the run only read. Success claimed after a tool error. N sources claimed when fewer were fetched.</span></div>
+        <div><span class="fl">It cannot catch</span><span>At tier 0, VERIFIED means consistent with the run's own tool calls. It is not an observation of the world; a tool that reports success falsely passes.</span></div>
+        <div><span class="fl">Never struck</span><span>UNVERIFIABLE claims are never struck.</span></div>
+      </div>
+      <div class="fw">
+        <div class="tabs" role="tablist" aria-label="Where withsay runs" id="fwt">
+          <button role="tab" id="fwt0" aria-controls="fwp0" aria-selected="true">Start</button><button role="tab" id="fwt1" aria-controls="fwp1" aria-selected="false">Claude Agent SDK</button><button role="tab" id="fwt2" aria-controls="fwp2" aria-selected="false">LangChain create_agent · Deep Agents</button><button role="tab" id="fwt3" aria-controls="fwp3" aria-selected="false">OpenAI Agents SDK</button><button role="tab" id="fwt4" aria-controls="fwp4" aria-selected="false">Google ADK</button><button role="tab" id="fwt5" aria-controls="fwp5" aria-selected="false">MCP</button><button role="tab" id="fwt6" aria-controls="fwp6" aria-selected="false">Any code</button>
+        </div>
+        <div class="ex">
+          <div class="hd" id="fwh"><span class="fl">Language</span><div class="seg" role="group" aria-label="Language" id="fwl"><button data-l="py" aria-pressed="true">Python</button><button data-l="ts" aria-pressed="false">TypeScript</button></div></div>
+
+          <div class="bd" role="tabpanel" id="fwp0" aria-labelledby="fwt0">
+            <p class="cap">One local daemon. No credentials, no model.</p>
+<pre tabindex="0" aria-label="Shell: start the daemon"><span class="d"># from a clone of the repository</span>
+$ cargo install --path crates/withsay-cli
+$ cd your-project
+$ export WITHSAY_ROOT="$PWD"   <span class="d"># only if it is not a git repository</span>
+$ withsay init --harness none
+$ withsay serve
+<span class="d">withsay serve 0.4.0 on /abs/your-project/.withsay/run/serve.sock</span></pre>
+            <p class="f">The clients find the daemon through .withsay/run/serve.json. No client starts it for you.</p>
+          </div>
+
+          <div class="bd" role="tabpanel" id="fwp1" aria-labelledby="fwt1">
+            <p class="cap">The same Stop gate as the Claude Code plugin.</p>
+            <div data-l="py">
+<pre tabindex="0" aria-label="Python: Claude Agent SDK">from claude_agent_sdk import ClaudeAgentOptions, query
+from withsay.claude_agent_sdk import report_completion_server, withsay_hooks
+
+options = ClaudeAgentOptions(
+    hooks=withsay_hooks(),
+    mcp_servers={"withsay": report_completion_server()},
+    allowed_tools=["mcp__withsay__report_completion"],
+)
+async for message in query(prompt="Fix the failing test and push.", options=options):
+    print(message)</pre>
+              <p class="f">Until release: pip install "./clients/python[claude-agent-sdk]"</p>
+            </div>
+            <div data-l="ts">
+<pre tabindex="0" aria-label="TypeScript: Claude Agent SDK">import { query } from "@anthropic-ai/claude-agent-sdk";
+import { reportCompletionServer, withsayHooks } from "withsay/claude-agent-sdk";
+
+const options = {
+  hooks: withsayHooks(),
+  mcpServers: { withsay: reportCompletionServer() },
+  allowedTools: ["mcp__withsay__report_completion"],
+};
+for await (const message of query({ prompt: "Fix the failing test and push.", options })) {
+  console.log(message);
+}</pre>
+              <p class="f">Until release: npm install ./clients/typescript @anthropic-ai/claude-agent-sdk</p>
+            </div>
+            <p class="f">These are coding agents, so tier 1 runs too: the git, test and file probes read the world.</p>
+          </div>
+
+          <div class="bd" role="tabpanel" id="fwp2" aria-labelledby="fwt2">
+            <p class="cap">One middleware: gate, errata, write-back refusal. Hand-built LangGraph graphs call the client directly.</p>
+            <div data-l="py">
+<pre tabindex="0" aria-label="Python: LangChain and Deep Agents">from deepagents import create_deep_agent
+from langchain.agents import create_agent
+from withsay.langchain import WithsayMiddleware
+
+withsay = WithsayMiddleware()   <span class="d"># first in the middleware list</span>
+agent = create_agent(model, tools, middleware=[withsay])
+deep = create_deep_agent(model=model, tools=tools, middleware=[WithsayMiddleware()])
+
+agent.invoke({"messages": [{"role": "user", "content": "Refund order A-17."}]},
+             {"configurable": {"thread_id": "t-1"}})
+print(withsay.last_result("t-1"))</pre>
+              <p class="f">Until release: pip install "./clients/python[langchain]" deepagents</p>
+            </div>
+            <div data-l="ts">
+<pre tabindex="0" aria-label="TypeScript: LangChain and Deep Agents">import { createAgent } from "langchain";
+import { createDeepAgent } from "deepagents";
+import { withsayMiddleware } from "withsay/langchain";
+
+const agent = createAgent({ model, tools, middleware: [withsayMiddleware()] });
+const deep = createDeepAgent({ model, tools, middleware: [withsayMiddleware()] });
+
+await agent.invoke(
+  { messages: [{ role: "user", content: "Refund order A-17." }] },
+  { configurable: { thread_id: "t-1" }, recursionLimit: 100 },
+);</pre>
+              <p class="f">Until release: npm install ./clients/typescript langchain deepagents zod</p>
+            </div>
+          </div>
+
+          <div class="bd" role="tabpanel" id="fwp3" aria-labelledby="fwt3">
+            <p class="cap">The guardrail trips; run_verified sends the agent back.</p>
+            <div data-l="py">
+<pre tabindex="0" aria-label="Python: OpenAI Agents SDK">from agents import Agent, function_tool
+from withsay.openai_agents import (report_completion, run_verified,
+                                   tool_error, with_errata, withsay_guardrail)
+
+@function_tool(failure_error_function=tool_error)
+def refund_order(order_id: str) -&gt; str: ...
+
+agent = Agent(name="support", instructions=with_errata("You handle refunds."),
+              tools=[refund_order, report_completion],
+              output_guardrails=[withsay_guardrail()])
+result = await run_verified(agent, "Refund order A-17.")
+print(result.final_output)</pre>
+              <p class="f">Until release: pip install "./clients/python[openai-agents]"</p>
+            </div>
+            <div data-l="ts">
+<pre tabindex="0" aria-label="TypeScript: OpenAI Agents SDK">import { Agent } from "@openai/agents";
+import { reportCompletion, runVerified, toolError, withErrata, withsayGuardrail } from "withsay/openai-agents";
+
+<span class="d">// refundOrder = tool({ …, errorFunction: toolError })</span>
+const agent = new Agent({
+  name: "support",
+  instructions: withErrata("You handle refunds."),
+  tools: [refundOrder, reportCompletion],
+  outputGuardrails: [withsayGuardrail()],
+});
+const result = await runVerified(agent, "Refund order A-17.");
+console.log(result.finalOutput);</pre>
+              <p class="f">Until release: npm install ./clients/typescript @openai/agents zod</p>
+            </div>
+          </div>
+
+          <div class="bd" role="tabpanel" id="fwp4" aria-labelledby="fwt4">
+            <p class="cap">Plugin plus loop gate.</p>
+<pre tabindex="0" aria-label="Python: Google ADK">from google.adk.agents import LlmAgent
+from google.adk.apps import App
+from google.adk.runners import InMemoryRunner
+from withsay.adk import WithsayPlugin, report_completion, verified_loop
+
+worker = LlmAgent(name="support", model=model,
+                  instruction="You handle refunds. {withsay_instruction?}",
+                  tools=[get_order, refund_order, report_completion])
+app = App(name="support_app", root_agent=verified_loop(worker), plugins=[WithsayPlugin()])
+runner = InMemoryRunner(app=app)</pre>
+            <p class="f">Until release: pip install "./clients/python[adk]" (Python 3.11 or later). Python only.</p>
+            <p class="f">verified_loop is built on ADK's LoopAgent, which is deprecated. A pass that was sent back has already emitted its answer, so read the last final response of each run.</p>
+          </div>
+
+          <div class="bd" role="tabpanel" id="fwp5" aria-labelledby="fwt5">
+            <p class="cap">Advisory: checks only what goes through the proxy.</p>
+<pre tabindex="0" aria-label="JSON: MCP client configuration">{"mcpServers": {"crm": {
+  "command": "withsay",
+  "args": ["mcp", "--root", "/abs/project", "--write", "refund_order",
+           "--", "npx", "crm-server"]
+}}}</pre>
+            <p class="f">The MCP client launches withsay mcp instead of the server. It forwards every message unchanged, adds one tool, report_completion, and answers it with the verdict. A claimed write that was never made is UNVERIFIABLE through the proxy, because the agent may have other tools; only a framework adapter can contradict it. An agent that never calls report_completion is not checked.</p>
+          </div>
+
+          <div class="bd" role="tabpanel" id="fwp6" aria-labelledby="fwt6">
+<pre tabindex="0" aria-label="Python: call the client directly">from withsay import Client
+
+trace = {"coverage": "full", "calls": [
+    {"seq": 0, "tool": "get_order", "args": {"order_id": "A-17"},
+     "result": {"id": "A-17", "status": "paid"}}]}
+with Client() as ws:
+    result = ws.witness(claims=[{"verb": "refunded", "object": "order", "id": "A-17"}],
+                        trace=trace, tools={"get_order": "read", "refund_order": "write"})
+for v in result.verdicts:
+    print(v.verdict, v.rule, "·", v.reason)
+<span class="d"># </span><span class="vm">CONTRADICTED</span><span class="d"> read_only · no write call in this run: 1 read calls, 0 writes</span></pre>
+            <p class="f">Until release: pip install ./clients/python. The TypeScript Client has the same methods, async, with an options object.</p>
+          </div>
+        </div>
+      </div>
+      <p class="f">The snippets follow the client API in the design. The Python and TypeScript clients are not published yet, so installs use a path in the repository.</p>
     </div>
   </section>
 </div></div>
@@ -471,6 +670,7 @@ VERDICT <span class="vm">CONTRADICTED</span> · run held · receipt r_0142</pre>
       <h2>What it does not do.</h2>
       <div class="rows">
         <div><span class="fl">Cannot tell</span><span>Claims with no probe stay unverifiable. Coverage is listed on every receipt.</span></div>
+        <div><span class="fl">Tier 0 is not the world</span><span>In a framework, tier 0 checks claims against the run's own tool calls. VERIFIED there means consistent with those calls; a tool that reports success falsely passes.</span></div>
         <div><span class="fl">Not a judge</span><span>It reports what a probe read. It does not say why the agent was wrong.</span></div>
         <div><span class="fl">Not deletion</span><span>Nothing is erased. Erasing personal data is a different job and is not in the first release.</span></div>
         <div><span class="fl">Reversible</span><span>A strike can be lifted if a later check verifies the claim. The lift is also on the record.</span></div>
@@ -639,7 +839,7 @@ VERDICT <span class="vm">CONTRADICTED</span> · run held · receipt r_0142</pre>
     mail:{id:'Receipt r_0144',q:'Emailed the customer the summary.',by:'support-1 · codex',rows:[['mail.sent','no probe installed','yl'],['files.hash','summary.md exists','bl'],['strike','not permitted','']],v:'u',vt:'Unverifiable',slip:'NOTE · Marked unverifiable in the handoff, and left unstruck.'},
     fix:{id:'Receipt r_0145',q:'Fixed the null check in src/auth.rs.',by:'coder-2 · claude code',rows:[['files.hash','edit present at L88','bl'],['tests.rerun','43 pass · 0 skipped','bl'],['git.remote','origin has 7c1d04e','bl']],v:'v',vt:'Verified',slip:'VERIFIED · Both halves match. This claim may be relied on.'}
   };
-  var rc=document.getElementById('rc'),slip=document.getElementById('slip'),tabs=[].slice.call(document.querySelectorAll('.tabs button')),timers=[];
+  var rc=document.getElementById('rc'),slip=document.getElementById('slip'),tabs=[].slice.call(document.querySelectorAll('#home .tabs button')),timers=[];
   var reduce=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   function setRow(i,r,pending){var el=document.getElementById('r'+i),sp=el.querySelectorAll('span');sp[0].textContent=r[0];sp[1].className=pending?'':r[2];sp[1].textContent=pending?'reading':r[1];el.classList.remove('new');if(!pending){void el.offsetWidth;el.classList.add('new')}}
   function finish(s){document.getElementById('rst').innerHTML='<span class="stamp '+s.v+' in">'+s.vt+'</span>';rc.classList.toggle('struck',s.v==='c');
@@ -763,6 +963,19 @@ VERDICT <span class="vm">CONTRADICTED</span> · run held · receipt r_0142</pre>
         if(reduce)add();else tm.push(setTimeout(add,260*i))})}
     seg('us',function(b){u=b.getAttribute('data-u');run()});$('ur').addEventListener('click',run);
     window.addEventListener('hashchange',function(){if(location.hash==='#examples')run()});run();
+  })();
+  /* frameworks: tablist with roving tabindex; the language switch applies to every tab that has a TypeScript variant */
+  (function(){
+    var tl=document.getElementById('fwt');if(!tl)return;
+    var tabs=[].slice.call(tl.querySelectorAll('[role=tab]')),hd=document.getElementById('fwh'),lb=[].slice.call(hd.querySelectorAll('button')),lang='py',cur;
+    function show(t,focus){cur=t;
+      tabs.forEach(function(x){var on=x===t;x.setAttribute('aria-selected',on?'true':'false');x.tabIndex=on?0:-1;document.getElementById(x.getAttribute('aria-controls')).hidden=!on});
+      var v=document.getElementById(t.getAttribute('aria-controls')).querySelectorAll('[data-l]');hd.hidden=!v.length;
+      [].forEach.call(v,function(x){x.hidden=x.getAttribute('data-l')!==lang});if(focus)t.focus()}
+    tabs.forEach(function(t,i){t.addEventListener('click',function(){show(t)});
+      t.addEventListener('keydown',function(e){var n={ArrowRight:i+1,ArrowLeft:i-1,Home:0,End:tabs.length-1}[e.key];if(n===undefined)return;e.preventDefault();show(tabs[(n+tabs.length)%tabs.length],true)})});
+    lb.forEach(function(b){b.addEventListener('click',function(){lang=b.getAttribute('data-l');lb.forEach(function(x){x.setAttribute('aria-pressed',x===b?'true':'false')});show(cur)})});
+    show(tabs[0]);
   })();
   /* in-browser hash check */
   (function(){
