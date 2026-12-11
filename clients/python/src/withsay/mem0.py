@@ -23,25 +23,22 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
-from ._proto import Erratum, WithsayError
-from .client import Client, fail_open
+from ._strike import (
+    META_ERRATUM,
+    META_ORIGINAL,
+    META_RECEIPT,
+    META_STRUCK,
+    WithsayStruck,
+    intact,
+    refuse,
+    restored_meta,
+    struck_meta,
+    struck_text,
+)
+from .client import Client
 
 TESTED_WITH = "mem0ai 2.2.1"
-META_STRUCK, META_ERRATUM, META_RECEIPT, META_ORIGINAL = (
-    "withsay_struck",
-    "withsay_erratum",
-    "withsay_receipt",
-    "withsay_original",
-)
 PAGE_SIZE = 100  # platform get_all page size
-
-
-class WithsayStruck(WithsayError):
-    """Raised by `Mem0Connector.add` when the messages re-assert an active erratum; nothing was added."""
-
-    def __init__(self, erratum: Erratum) -> None:
-        super().__init__("struck", erratum.text)
-        self.erratum = erratum
 
 
 @dataclass(frozen=True)
@@ -106,17 +103,13 @@ class Mem0Connector:
         items, scanned, complete = self._scan()
         changes: list[Mem0Change] = []
         for it in items:
-            if _intact(it):  # already struck; a struck memory Mem0 rewrote since is checked again
+            if intact(it.text, it.meta):  # already struck; a struck memory Mem0 rewrote since is checked again
                 continue
             e = self.client.reasserts(it.text, self.session)
             if e is None:
                 continue
-            after = _struck_text(it.text, e)
-            skipped = None
-            if apply:
-                meta = {**it.meta, META_STRUCK: True, META_ERRATUM: e.erratum_id, META_RECEIPT: e.receipt,
-                        META_ORIGINAL: it.text}  # fmt: skip
-                skipped = self._update(it.id, after, meta)
+            after = struck_text(it.text, e)
+            skipped = self._update(it.id, after, struck_meta(it.meta, it.text, e)) if apply else None
             applied = apply and skipped is None
             changes.append(Mem0Change(it.id, e.erratum_id, e.receipt, it.text, after, applied, skipped))
         return Mem0Report(tuple(changes), scanned, complete)
@@ -138,10 +131,10 @@ class Mem0Connector:
         for it in struck:
             eid, original = str(it.meta.get(META_ERRATUM)), it.meta.get(META_ORIGINAL)
             receipt = str(it.meta.get(META_RECEIPT) or "")
-            if not isinstance(original, str) or not _intact(it):
+            if not isinstance(original, str) or not intact(it.text, it.meta):
                 changes.append(Mem0Change(it.id, eid, receipt, it.text, it.text, False, "changed"))
                 continue
-            skipped = self._update(it.id, original, {**it.meta, META_STRUCK: False, META_ORIGINAL: ""})
+            skipped = self._update(it.id, original, restored_meta(it.meta))
             changes.append(Mem0Change(it.id, eid, receipt, it.text, original, skipped is None, skipped))
         return Mem0Report(tuple(changes), scanned, complete)
 
@@ -150,15 +143,7 @@ class Mem0Connector:
 
         A daemon failure logs one warning per process and adds anyway, unless `strict`.
         """
-        hit = None
-        try:
-            for text in _texts(messages):
-                if (hit := self.client.reasserts(text, self.session)) is not None:
-                    break
-        except WithsayError as e:
-            fail_open(e, strict=self.strict)
-        if hit is not None:
-            raise WithsayStruck(hit)
+        refuse(self.client, _texts(messages), self.session, strict=self.strict)
         return self.memory.add(messages, **kwargs)
 
     def _scan(self) -> tuple[list[_Item], int, bool]:
@@ -186,19 +171,6 @@ class Mem0Connector:
         except Exception as e:
             return (str(e) or type(e).__name__)[:200]
         return None
-
-
-def _struck_text(text: str, e: Erratum) -> str:
-    """`contract.md` §9.1 marker form on every line, so the matcher no longer sees the claim."""
-    hex12 = e.receipt.removeprefix("sha256:")[:12]
-    reason = " ".join(e.reason.splitlines())
-    lines = [f"STRUCK {e.erratum_id}: {line}" for line in text.splitlines()]
-    return "\n".join([*lines, f"ERRATUM {e.erratum_id}: {reason}; receipt sha256:{hex12}…"])
-
-
-def _intact(it: _Item) -> bool:
-    """Struck by withsay, and the marker is still where the strike put it."""
-    return it.meta.get(META_STRUCK) is True and it.text.startswith(f"STRUCK {it.meta.get(META_ERRATUM)}: ")
 
 
 def _items(raw: list[Any]) -> list[_Item]:

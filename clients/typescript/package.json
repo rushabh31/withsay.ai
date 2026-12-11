@@ -30,6 +30,14 @@
     "./openai-agents": {
       "types": "./dist/openai-agents.d.ts",
       "default": "./dist/openai-agents.js"
+    },
+    "./strike": {
+      "types": "./dist/strike.d.ts",
+      "default": "./dist/strike.js"
+    },
+    "./mem0": {
+      "types": "./dist/mem0.d.ts",
+      "default": "./dist/mem0.js"
     }
   },
   "scripts": {
