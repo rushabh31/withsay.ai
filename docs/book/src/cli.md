@@ -30,6 +30,7 @@ Colour is used only on the verdict word: `VERIFIED` green, `CONTRADICTED` red, `
 | `withsay strike <claim>` | `--apply`, `--dry-run` (default), `--undo <erratum>` | v0.3 |
 | `withsay watch` | `--session <id>`, `--no-follow` | v0.8 |
 | `withsay export` | `--redact`, `--since <YYYY-MM-DD>`, `--out <path>` | v0.8 |
+| `withsay revocation-check` | `--request <path or ->`, `--json` | v0.9 |
 
 ### `withsay init`
 
@@ -102,14 +103,20 @@ Matching is exact (after normalisation) and near-duplicate (five-word shingles, 
 
 Requires the claim to be `CONTRADICTED` with an active erratum (otherwise exit 64). Traces the claim, plans the strikes and prints a preview of each. Nothing is changed unless `--apply` is given or `policy.strike = "auto"`; `policy.strike = "off"` exits 64. Applied strikes are recorded as one receipt listing every location. `--undo <erratum>` restores the journalled bytes; it exits 1 if any place could not be restored, and lists PR comments, which are not removed.
 
+### `withsay revocation-check`
+
+Reads one revocation request as JSON (the withdrawn source and its markers, tenant and effective time; the routes with what each returned; an optional control; the routes you did not test), looks for the source in what the routes returned and records one signed receipt per route, and per control, in one batch. It prints one line per receipt, the statement, the routes not observed and the fixed list of things it never looks at. `--json` prints the result object.
+
+It never exits 0. Exit 2: the withdrawn source was found on a tested route. Exit 3: anything else that ran. Exit 64: a usage error or a bad request, including a repeated key in the request. Exit 1: an internal error, or withsay is not initialised here. A not-observed answer is UNVERIFIABLE: it says nothing about routes you did not test. See `spec/receipt-v1.0-rc1.md` §6.5.
+
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | 0 | Success; in `check`, every claim verified (also when no claim was found) |
 | 1 | Internal error; `init` with an unparseable settings file; `strike --undo` with places not restored |
-| 2 | At least one claim contradicted (CLI mode only) |
-| 3 | No contradiction, at least one claim unverifiable |
+| 2 | At least one claim contradicted (CLI mode only); in `revocation-check`, the withdrawn source was found |
+| 3 | No contradiction, at least one claim unverifiable; `revocation-check` ends here whenever nothing was found |
 | 4 | Ledger or signature verification failed, or no trusted key |
 | 64 | Usage error; `init` outside a repository; a command or flag not available in this version |
 

@@ -54,7 +54,8 @@ This is pre-release software. The name, the withsay.ai domain and the crates.io 
 | v0.6 | Memory connectors: Mem0 for TypeScript, Graphiti, LangGraph Store, pgvector | built (Graphiti, LangGraph Store, pgvector: Python only) |
 | v0.7 | Source grounding: values in a summary checked against the document the app supplied | built, with the rows of one Markdown table, strict misquotes, `withsay mcp --source` and `trace_sources`; not yet: paraphrases, other units, relative dates |
 | v0.8 | Checkpoint anchoring to a git remote and to Rekor v2 (`withsay anchor`, `verify --against`; off by default), `withsay watch`, `withsay export --redact`, receipt spec v1.0 release candidate | built; Rekor is tested only against a local fake, so submission to the real log is unconfirmed; `watch` handles Ctrl-C and SIGTERM on Unix only |
-| v0.9+ | Receipt spec v1.0 final; grounding of paraphrases, units other than percent and money, and relative dates; `trace --embeddings`; OS keychain and SSH-key signing, a key rotation command | not started |
+| v0.9 | Source revocation checks (pilot): declare a source version withdrawn for one tenant, then look for it in what a retrieval route returned and in a saved checkpoint, with a control fact and signed receipts (`withsay revocation-check`, `withsay.revocation`, `withsay/revocation`) | built as a pilot: finds literal copies and version-tagged items only, never reports a pass (absence is UNVERIFIABLE and lists the routes not tested), and has a documented list of encodings it misses; the daemon op does not refuse a repeated key in the request |
+| v0.10+ | Receipt spec v1.0 final; grounding of paraphrases, units other than percent and money, and relative dates; `trace --embeddings`; OS keychain and SSH-key signing, a key rotation command | not started |
 
 ## Install from source
 

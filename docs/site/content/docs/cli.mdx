@@ -184,14 +184,24 @@ Writes one JSON line per log entry (receipts and errata) to `withsay-export-<dat
 - `--since`: only entries dated that day (UTC) or later. An invalid date exits 64.
 - `--redact`: each line keeps only the entry kind, claim type, verdict, erratum action, tier-0 rule, tier, probe kind, harness, the day and two hashes (`text_sha256` and the receipt hash). Excerpts, objects (paths, URLs, refs, remotes, values), reasons, session ids, observations and erratum text are dropped, and any kept value that matches the email or secrets patterns is dropped too. `text_sha256` is the hash of the normalised sentence, so a short, guessable sentence can be confirmed by hashing a guess.
 
+## `withsay revocation-check`
+
+```text
+withsay revocation-check --request <PATH or -> [--json]
+```
+
+Reads one revocation request as JSON (the `revocation_check` params: the withdrawn source, its markers, tenant and effective time; the routes with what each returned; an optional control; the routes you did not test), runs the check in this process and records one signed receipt per route, and per control, in one batch. It prints one line per receipt, the statement, the routes not observed and the fixed list of things it never looks at. `--json` prints the result object. See [Revocation checks](/concepts/revocation).
+
+It never exits 0. Exit 2: the withdrawn source was found on a tested route. Exit 3: anything else that ran. Exit 64: a usage error or a bad request, including a repeated key in the request. Exit 1: an internal error, or withsay is not initialised here.
+
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
 | 0 | Success; in `check`, every claim verified (also when no claim was found) |
 | 1 | Internal error; `init` with an unparseable settings file; `serve` not initialised or already running; `strike --undo` with places not restored |
-| 2 | At least one claim contradicted (CLI mode only) |
-| 3 | No contradiction, at least one claim unverifiable |
+| 2 | At least one claim contradicted (CLI mode only); in `revocation-check`, the withdrawn source was found |
+| 3 | No contradiction, at least one claim unverifiable; `revocation-check` ends here whenever nothing was found |
 | 4 | Ledger or signature verification failed, or no trusted key |
 | 64 | Usage error; `init` outside a repository; a command or flag not available in this version |
 

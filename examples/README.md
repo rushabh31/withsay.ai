@@ -32,6 +32,7 @@ export WITHSAY_BIN=$PWD/target/debug/withsay
 | [`pgvector-python/`](pgvector-python/) | `PgvectorConnector` on an in-file PEP 249 fake backed by `sqlite3`: compare-and-set strike of a text column, vector column untouched, refuse `insert`, undo | `uv run --locked main.py` |
 | [`summarizer-python/`](summarizer-python/) | Source grounding: a report summary checked against the report (`sources`), the "read all 40 pages" claim against the page reads, then trace, strike and the next session's errata | `uv run --locked main.py` |
 | [`summarizer-typescript/`](summarizer-typescript/) | The same source-grounding scenario in TypeScript: `witness({ text, sources, trace })`, then trace, strike, errata and `withsay verify` | `npm ci && npm start` |
+| [`revocation-python/`](revocation-python/) | Revocation checks: a withdrawn source looked for on a retrieval route and in a saved checkpoint, a control fact found on the same route, the routes not tested listed in the receipt (never a pass), and a ledger that verifies and holds no source text | `uv run --locked main.py` |
 
 ## Scenarios
 
@@ -49,7 +50,7 @@ Each framework example prints one line per scenario, `<letter> <name> … <verdi
 Exceptions: `cli` shows the coding flow instead. `mcp` shows A, C and D, and B as `UNVERIFIABLE incomplete`. The
 OpenAI Agents examples omit F, because that adapter cannot stop a tool before it runs.
 
-`otel-python`, `summarizer-*` and the memory examples (`mem0-*`, `graphiti-python`, `langgraph-store-python`, `pgvector-python`) have no agent loop and print their own lines. `otel-python` checks
+`otel-python`, `summarizer-*`, `revocation-python` and the memory examples (`mem0-*`, `graphiti-python`, `langgraph-store-python`, `pgvector-python`) have no agent loop and print their own lines. `otel-python` checks
 OTLP/JSON spans: a true success is VERIFIED. A read-only trace with a refund claim is UNVERIFIABLE `incomplete`
 without a coverage vouch, because an export cannot prove it holds every call, and CONTRADICTED `read_only` with
 `"coverage": "full"`. A failed tool span with `"coverage": "path"` is CONTRADICTED `all_failed`, both in spans built
