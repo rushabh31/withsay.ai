@@ -3029,6 +3029,7 @@ name = "withsay-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "getrandom 0.4.4",
  "insta",
  "miette",
  "serde",
@@ -3038,8 +3039,10 @@ dependencies = [
  "withsay-extract",
  "withsay-hooks",
  "withsay-ledger",
+ "withsay-mcp",
  "withsay-probe",
  "withsay-strike",
+ "withsay-tier0",
  "withsay-trace",
 ]
 
@@ -3097,6 +3100,11 @@ dependencies = [
 [[package]]
 name = "withsay-mcp"
 version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "withsay-probe"
@@ -3137,6 +3145,12 @@ dependencies = [
 [[package]]
 name = "withsay-tier0"
 version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+ "serde_json",
+ "withsay-core",
+]
 
 [[package]]
 name = "withsay-trace"

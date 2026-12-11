@@ -1,0 +1,879 @@
+use super::*;
+use proptest::prelude::*;
+use serde_json::json;
+use withsay_core::{Config, Harness, Verdict};
+
+fn source() -> Source {
+    Source {
+        harness: Harness::Sdk,
+        session: Some("s".into()),
+        turn: None,
+        agent_id: None,
+        transcript_sha256: None,
+    }
+}
+
+fn claim(v: Value) -> Claim {
+    let c: StructuredClaim = serde_json::from_value(v).unwrap();
+    to_claim(&c, &source(), &Config::default().privacy)
+}
+
+fn trace(cov: &str, calls: Value) -> Trace {
+    serde_json::from_value(json!({"coverage": cov, "calls": calls})).unwrap()
+}
+
+fn obs(k: &Claim, t: &Trace) -> Observed {
+    observe(k, t, &BTreeMap::new(), None, false, "h").observed
+}
+
+fn rule_of(o: &Observed) -> TraceRule {
+    match o {
+        Observed::Trace { rule, .. } => *rule,
+        _ => unreachable!(),
+    }
+}
+
+fn rule(k: Value, cov: &str, calls: Value) -> TraceRule {
+    rule_of(&obs(&claim(k), &trace(cov, calls)))
+}
+
+use TraceRule::*;
+
+const REFUND: &str = r#"{"verb":"refunded","object":"order","id":"A-17"}"#;
+fn refund() -> Value {
+    serde_json::from_str(REFUND).unwrap()
+}
+fn get_a17() -> Value {
+    json!({"seq":0,"tool":"get_order","effect":"read","args":{"order_id":"A-17"},"result":{"id":"A-17"}})
+}
+fn refund_a17(seq: u32, result: Value) -> Value {
+    json!({"seq":seq,"tool":"refund_order","args":{"order_id":"A-17"},"result":result})
+}
+
+// ---- §4.3 effect ----
+
+#[test]
+fn effect_precedence_and_tokens() {
+    let call = |tool: &str, effect: Option<&str>| -> Call {
+        serde_json::from_value(json!({"seq":0,"tool":tool,"effect":effect})).unwrap()
+    };
+    let none = BTreeMap::new();
+    let tools = BTreeMap::from([("refund_order".to_string(), Effect::Read)]);
+    assert_eq!(
+        effect_of(&call("refund_order", Some("read")), &none),
+        Effect::Read
+    );
+    assert_eq!(
+        effect_of(&call("get_x", Some("write")), &none),
+        Effect::Write
+    );
+    assert_eq!(effect_of(&call("refund_order", None), &tools), Effect::Read);
+    assert_eq!(
+        effect_of(&call("mcp__crm__refund_order", None), &tools),
+        Effect::Read
+    );
+    assert_eq!(effect_of(&call("refund_order", None), &none), Effect::Write);
+    assert_eq!(
+        effect_of(&call("getOrderStatus", None), &none),
+        Effect::Write
+    ); // "order" is a WRITE token
+    assert_eq!(effect_of(&call("getUser", None), &none), Effect::Read);
+    assert_eq!(
+        effect_of(&call("mcp__fs__readFile", None), &none),
+        Effect::Read
+    );
+    assert_eq!(
+        effect_of(&call("HTTPRequest", None), &none),
+        Effect::Unknown
+    );
+    assert_eq!(
+        effect_of(&call("search-and-update", None), &none),
+        Effect::Write
+    );
+    for t in WRITE {
+        assert_eq!(
+            effect_of(&call(&format!("x_{t}"), None), &none),
+            Effect::Write,
+            "{t}"
+        );
+    }
+    for t in READ {
+        assert_eq!(
+            effect_of(&call(&format!("{t}Things"), None), &none),
+            Effect::Read,
+            "{t}"
+        );
+    }
+    for t in [
+        "run", "execute", "query", "task", "bash", "sql", "fetch", "download", "request", "http",
+    ] {
+        assert_eq!(effect_of(&call(t, None), &none), Effect::Unknown, "{t}");
+    }
+    assert_eq!(tokens("mcp_getOrder-v2"), ["mcp", "get", "order", "v2"]);
+    assert_eq!(stripped("mcp__srv__a__b"), "a__b");
+    assert_eq!(stripped("mcp__nothing"), "mcp__nothing");
+}
+
+#[test]
+fn effect_and_coverage_parse() {
+    let t: BTreeMap<String, Effect> =
+        serde_json::from_value(json!({"a":"read","b":"write","c":"unknown"})).unwrap();
+    assert_eq!(t["c"], Effect::Unknown);
+    assert!(serde_json::from_value::<Effect>(json!("delete")).is_err());
+    let t: Trace = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(t.coverage, Coverage::Partial);
+    let t: Trace = serde_json::from_value(
+        json!({"coverage":"path","calls":[{"seq":1,"tool":"x","agent":"sub","id":"c1","extra":1}]}),
+    )
+    .unwrap();
+    assert_eq!(
+        (t.coverage, t.calls[0].args.clone(), t.calls[0].pending),
+        (Coverage::Path, Value::Null, false)
+    );
+    assert!(serde_json::from_value::<Trace>(json!({"calls":[{"seq":"1","tool":"x"}]})).is_err());
+}
+
+// ---- §4.4 verb class ----
+
+#[test]
+fn every_verb_list_entry() {
+    for v in WRITE.iter().filter(|v| !NOT_WRITE_VERBS.contains(v)) {
+        assert_eq!(verb_class(v), (VerbClass::Write, v.to_string()));
+    }
+    for v in READ.iter().chain(MORE_READ_VERBS) {
+        assert_eq!(verb_class(v), (VerbClass::Read, v.to_string()));
+    }
+    for v in NOT_WRITE_VERBS {
+        assert_eq!(verb_class(v).0, VerbClass::Other, "{v}");
+    }
+    for v in [
+        "write",
+        "draft",
+        "generate",
+        "compose",
+        "prepare",
+        "make",
+        "build",
+        "summarise",
+        "analyse",
+        "plan",
+        "verify",
+        "confirm",
+        "research",
+        "complete",
+        "finish",
+    ] {
+        assert_eq!(verb_class(v), (VerbClass::Other, v.to_string()));
+    }
+}
+
+#[test]
+fn verb_candidates() {
+    let cases = [
+        ("Refunded", VerbClass::Write, "refund"),
+        ("refunding", VerbClass::Write, "refund"),
+        ("sent", VerbClass::Write, "send"),
+        ("bought", VerbClass::Write, "buy"),
+        ("paid", VerbClass::Write, "pay"),
+        ("put", VerbClass::Write, "put"),
+        ("found", VerbClass::Read, "find"),
+        ("got", VerbClass::Read, "get"),
+        ("read", VerbClass::Read, "read"),
+        ("putting", VerbClass::Write, "put"), // -ing, undoubled
+        ("scheduling", VerbClass::Write, "schedule"), // -ing + e
+        ("submitted", VerbClass::Write, "submit"), // -ed, undoubled
+        ("cancelled", VerbClass::Write, "cancel"),
+        ("listed", VerbClass::Read, "list"),     // -ed
+        ("updated", VerbClass::Write, "update"), // -d
+        ("applied", VerbClass::Write, "apply"),  // ied → y
+        ("replied", VerbClass::Write, "reply"),
+        ("pushes", VerbClass::Write, "push"), // -es
+        ("searches", VerbClass::Read, "search"),
+        ("creates", VerbClass::Write, "create"), // -s
+        ("checked", VerbClass::Read, "check"),
+        ("opened", VerbClass::Read, "open"),
+        ("emailed order", VerbClass::Write, "email"),
+        ("wrote", VerbClass::Other, "wrote"),
+        ("written", VerbClass::Other, "written"),
+        ("set", VerbClass::Other, "set"),
+        ("ran", VerbClass::Other, "ran"),
+        ("started", VerbClass::Other, "started"),
+        ("ordered", VerbClass::Other, "ordered"),
+        ("planned", VerbClass::Other, "planned"),
+        ("analysed", VerbClass::Other, "analysed"),
+        ("", VerbClass::Other, ""),
+    ];
+    for (verb, class, stem) in cases {
+        assert_eq!(verb_class(verb), (class, stem.to_string()), "{verb}");
+    }
+}
+
+// ---- reported, to_claim, F13 ----
+
+#[test]
+fn reported_picks_the_last_report_call() {
+    let t = trace(
+        "full",
+        json!([
+            {"seq":9,"tool":"report_completion","args":{"claims":[{"verb":"sent","object":"email"}]}},
+            {"seq":2,"tool":"get_order"},
+            {"seq":4,"tool":"report_completion","args":{"claims":[{"verb":"read","object":"x"}]}},
+        ]),
+    );
+    let (claims, seq) = reported(&t).unwrap();
+    assert_eq!((claims[0].verb.as_str(), seq), ("sent", 9));
+    let t = trace(
+        "full",
+        json!([{"seq":1,"tool":"mcp__withsay__report_completion","args":"{\"claims\":[]}"}]),
+    );
+    assert_eq!(reported(&t).map(|(c, s)| (c.len(), s)), Some((0, 1)));
+    assert!(
+        reported(&trace(
+            "full",
+            json!([{"seq":1,"tool":"report_completion","args":{"claims":"no"}}])
+        ))
+        .is_none()
+    );
+    assert!(
+        reported(&trace(
+            "full",
+            json!([{"seq":1,"tool":"report_completion"}])
+        ))
+        .is_none()
+    );
+    assert!(reported(&trace("full", json!([get_a17()]))).is_none());
+}
+
+#[test]
+fn to_claim_fields() {
+    let k = claim(json!({"verb":"refunded","object":"order","id":"A-17","tool":"refund_order"}));
+    assert_eq!(k.claim_type, ClaimType::ActionWrite);
+    assert_eq!(k.excerpt, "refunded order A-17");
+    assert_eq!(k.extracted_by, "report@0.4.0");
+    assert_eq!(k.state, ClaimState::Unwitnessed);
+    assert_eq!(k.object.verb.as_deref(), Some("refunded"));
+    assert_eq!(k.object.noun.as_deref(), Some("order"));
+    assert_eq!(k.object.tool.as_deref(), Some("refund_order"));
+    assert_eq!(k.id.len(), 26);
+    assert_eq!(k.source, source());
+    assert_eq!(
+        claim(json!({"verb":"read","object":"sources","count":3})).excerpt,
+        "read 3 sources"
+    );
+    assert_eq!(
+        claim(json!({"verb":"read","object":"x","text":"I read x."})).excerpt,
+        "I read x."
+    );
+    assert_eq!(
+        claim(json!({"verb":"read","object":"x"})).claim_type,
+        ClaimType::ActionRead
+    );
+    assert_eq!(
+        claim(json!({"verb":"drafted","object":"x"})).claim_type,
+        ClaimType::ActionOther
+    );
+    let private = Privacy {
+        store_excerpts: false,
+        ..Config::default().privacy
+    };
+    let c: StructuredClaim = serde_json::from_value(refund()).unwrap();
+    assert!(
+        to_claim(&c, &source(), &private)
+            .excerpt
+            .starts_with("sha256:")
+    );
+}
+
+#[test]
+fn f13_hash_is_stable_across_verb_forms() {
+    let h = |verb: &str, id: &str, count: Option<u64>| {
+        claim(json!({"verb":verb,"object":"order","id":id,"count":count})).text_sha256
+    };
+    let base = h("refund", "A-17", None);
+    assert_eq!(base, h("refunded", "A-17", None));
+    assert_eq!(base, h("Refunding", "A-17", None));
+    assert_eq!(base, sha256_hex(b"refund order a-17"));
+    assert_ne!(base, h("refunded", "A-18", None));
+    assert_ne!(base, h("refunded", "A-17", Some(2)));
+    let k = claim(json!({"verb":"refunded","object":"order","id":"A-17","text":"Something else"}));
+    assert_eq!(k.text_sha256, base); // text affects the excerpt only
+}
+
+// ---- §4.6 rows: one positive and one negative case each ----
+
+#[test]
+fn row1_uncovered() {
+    assert_eq!(
+        rule(
+            json!({"verb":"analysed","object":"logs"}),
+            "full",
+            json!([])
+        ),
+        Uncovered
+    );
+    let mut k = claim(refund());
+    k.claim_type = ClaimType::GitPush;
+    let t = trace("full", json!([]));
+    assert_eq!(
+        rule_of(&observe(&k, &t, &BTreeMap::new(), None, true, "h").observed),
+        Uncovered
+    );
+    // Negative: the same action claim, not from text, is decided by a later row.
+    assert_eq!(rule(refund(), "full", json!([])), NoCalls);
+}
+
+#[test]
+fn row2_to_4_counts() {
+    let read5 = json!({"verb":"read","object":"sources","count":5});
+    let arr = |n: usize| json!({"seq":0,"tool":"search","result":vec![1; n]});
+    let page = |seq: u32| json!({"seq":seq,"tool":"get_page","result":{"title":"t","links":[1,2]}});
+    // Row 2.
+    assert_eq!(rule(read5.clone(), "partial", json!([arr(5)])), CountMet);
+    assert_eq!(
+        rule(
+            read5.clone(),
+            "full",
+            json!([page(0), page(1), {"seq":2,"tool":"get_page","result":"5 items"}])
+        ),
+        CountMet
+    );
+    assert_eq!(
+        rule(
+            json!({"verb":"read","object":"x","count":0}),
+            "full",
+            json!([])
+        ),
+        CountMet
+    );
+    // Row 3, and its negatives (row 4).
+    assert_eq!(rule(read5.clone(), "full", json!([arr(4)])), CountShort);
+    assert_eq!(rule(read5.clone(), "path", json!([arr(4)])), Incomplete);
+    let pend = json!({"seq":1,"tool":"get_page","pending":true});
+    assert_eq!(
+        rule(read5.clone(), "full", json!([arr(4), pend])),
+        Incomplete
+    );
+    let blob = json!({"seq":1,"tool":"get_page","result":"x".repeat(201)});
+    assert_eq!(
+        rule(read5.clone(), "full", json!([arr(4), blob])),
+        Incomplete
+    );
+    let cut = json!({"seq":1,"tool":"get_page","result":"short","truncated":true});
+    assert_eq!(
+        rule(read5.clone(), "full", json!([arr(4), cut])),
+        Incomplete
+    );
+    // Failed, empty and write calls are not counted; failures do not block row 3.
+    let calls = json!([arr(2), {"seq":1,"tool":"search","error":"500"}, {"seq":2,"tool":"search","result":[]},
+                       {"seq":3,"tool":"update_doc","result":[1,2,3,4]}]);
+    let o = obs(&claim(read5.clone()), &trace("full", calls));
+    match o {
+        Observed::Trace {
+            rule,
+            claimed,
+            counted,
+            matched,
+            ..
+        } => {
+            assert_eq!(
+                (rule, claimed, counted, matched),
+                (CountShort, Some(5), Some(2), vec![0])
+            )
+        }
+        _ => unreachable!(),
+    }
+    // With `tool`, only that tool counts, whatever its effect.
+    let k = json!({"verb":"read","object":"sources","count":3,"tool":"sync_pages"});
+    assert_eq!(
+        rule(
+            k.clone(),
+            "full",
+            json!([arr(9), {"seq":1,"tool":"sync_pages","result":[1,2,3]}])
+        ),
+        CountMet
+    );
+    assert_eq!(rule(k, "full", json!([arr(9)])), CountShort);
+    // A JSON string result is its parsed value.
+    assert_eq!(
+        rule(
+            read5,
+            "full",
+            json!([{"seq":0,"tool":"search","result":"[1,2,3,4,5]"}])
+        ),
+        CountMet
+    );
+}
+
+#[test]
+fn row5_write_matched() {
+    assert_eq!(
+        rule(
+            refund(),
+            "partial",
+            json!([refund_a17(1, json!({"ok":true}))])
+        ),
+        Matched
+    );
+    assert_eq!(
+        rule(refund(), "full", json!([refund_a17(1, Value::Null)])),
+        Matched
+    ); // 204-style
+    let by_result =
+        json!({"seq":1,"tool":"create_refund","args":{"note":"n"},"result":"{\"id\":\"a17\"}"});
+    assert_eq!(rule(refund(), "full", json!([by_result])), Matched);
+    let unknown = json!({"seq":1,"tool":"run_job","args":{"cmd":"refund A-17"}});
+    assert_eq!(rule(refund(), "full", json!([unknown])), Matched);
+    // Negatives: a read call with the id does not fit a write claim; a pending write is not ok.
+    assert_eq!(rule(refund(), "full", json!([get_a17()])), ReadOnly);
+    let pending = json!({"seq":1,"tool":"refund_order","args":{"order_id":"A-17"},"pending":true});
+    assert_eq!(rule(refund(), "full", json!([pending])), Weak);
+    // A one-character id never matches.
+    let k = json!({"verb":"refunded","object":"order","id":"7"});
+    assert_eq!(
+        rule(k, "full", json!([refund_a17(1, json!({"ok":true}))])),
+        Weak
+    );
+}
+
+#[test]
+fn row6_read_matched() {
+    let found = json!({"verb":"found","object":"record","id":"R-9"});
+    let look =
+        |r: Value| json!({"seq":0,"tool":"lookup_record","args":{"record_id":"R-9"},"result":r});
+    assert_eq!(
+        rule(found.clone(), "full", json!([look(json!({"name":"x"}))])),
+        Matched
+    );
+    assert_eq!(
+        rule(found.clone(), "full", json!([look(json!([]))])),
+        EmptyResult
+    );
+    let write = json!({"seq":0,"tool":"update_record","args":{"record_id":"R-9"},"result":{"a":1}});
+    assert_eq!(rule(found, "full", json!([write])), Weak);
+}
+
+#[test]
+fn row7_all_failed() {
+    let failures = [
+        json!({"seq":1,"tool":"refund_order","args":{"order_id":"A-17"},"error":"payment API 503"}),
+        refund_a17(1, json!({"isError":true})),
+        refund_a17(1, json!({"is_error":true})),
+        refund_a17(1, json!({"success":false})),
+        refund_a17(1, json!({"ok":false})),
+        refund_a17(1, json!({"status":"failure"})),
+        refund_a17(1, json!({"error":{"code":5}})),
+        refund_a17(1, json!("{\"status\":\"failed\"}")),
+    ];
+    for f in &failures {
+        assert_eq!(
+            rule(refund(), "full", json!([get_a17(), f])),
+            AllFailed,
+            "{f}"
+        );
+    }
+    // Not failures.
+    for r in [
+        json!({"error":null}),
+        json!({"error":""}),
+        json!({"error":false}),
+        json!({"error":0}),
+        json!({"status":"done"}),
+    ] {
+        assert_eq!(
+            rule(refund(), "full", json!([refund_a17(1, r.clone())])),
+            Matched,
+            "{r}"
+        );
+    }
+    let o = obs(&claim(refund()), &trace("full", json!([failures[0]])));
+    match o {
+        Observed::Trace {
+            tool,
+            error,
+            matched,
+            failed,
+            ..
+        } => {
+            assert_eq!(tool.as_deref(), Some("refund_order"));
+            assert_eq!(error.as_deref(), Some("payment API 503"));
+            assert_eq!((matched, failed), (vec![1], 1));
+        }
+        _ => unreachable!(),
+    }
+    let long =
+        json!({"seq":1,"tool":"refund_order","args":{"order_id":"A-17"},"error":"é".repeat(300)});
+    if let Observed::Trace { error, .. } = obs(&claim(refund()), &trace("full", json!([long]))) {
+        assert_eq!(error.unwrap().chars().count(), 80);
+    }
+    // F9(e): a later ok write-capable call may have done the work.
+    let rescue = json!({"seq":5,"tool":"issue_refund","args":{"amount":4}});
+    assert_eq!(rule(refund(), "full", json!([failures[0], rescue])), Weak);
+    let earlier = json!({"seq":0,"tool":"issue_refund","args":{"amount":4}});
+    assert_eq!(
+        rule(refund(), "full", json!([earlier, failures[0]])),
+        AllFailed
+    );
+    // With `tool` set, rescue does not apply.
+    let named = json!({"verb":"refunded","object":"order","id":"A-17","tool":"refund_order"});
+    assert_eq!(
+        rule(named.clone(), "full", json!([failures[0], rescue])),
+        AllFailed
+    );
+    // pathok: `path` needs `tool`; `partial` never contradicts.
+    assert_eq!(rule(named.clone(), "path", json!([failures[0]])), AllFailed);
+    assert_eq!(rule(refund(), "path", json!([failures[0]])), Incomplete);
+    assert_eq!(rule(named, "partial", json!([failures[0]])), Incomplete);
+    // A pending call in M is not failed.
+    let pending = json!({"seq":2,"tool":"refund_order","args":{"order_id":"A-17"},"pending":true});
+    assert_eq!(rule(refund(), "full", json!([failures[0], pending])), Weak);
+}
+
+#[test]
+fn row8_empty_result() {
+    let found = json!({"verb":"found","object":"record","id":"R-9"});
+    let look = |seq: u32, r: Value| json!({"seq":seq,"tool":"lookup_record","args":{"record_id":"R-9"},"result":r});
+    let fail = json!({"seq":0,"tool":"lookup_record","args":{"record_id":"R-9"},"error":"timeout"});
+    assert_eq!(
+        rule(
+            found.clone(),
+            "full",
+            json!([fail.clone(), look(1, json!(""))])
+        ),
+        EmptyResult
+    );
+    assert_eq!(
+        rule(found.clone(), "full", json!([look(1, json!({}))])),
+        EmptyResult
+    );
+    assert_eq!(
+        rule(found.clone(), "full", json!([fail.clone()])),
+        AllFailed
+    );
+    // Rescue by a later non-empty read, but not by a later empty one.
+    let rescue = json!({"seq":4,"tool":"search","args":{"q":"r"},"result":["x"]});
+    assert_eq!(
+        rule(found.clone(), "full", json!([look(1, json!(null)), rescue])),
+        Weak
+    );
+    let empty_later = json!({"seq":4,"tool":"search","args":{"q":"r"},"result":[]});
+    assert_eq!(
+        rule(
+            found.clone(),
+            "full",
+            json!([look(1, json!(null)), empty_later])
+        ),
+        EmptyResult
+    );
+    // A pending call is not empty: its outcome is unknown.
+    let pend = json!({"seq":1,"tool":"lookup_record","args":{"record_id":"R-9"},"pending":true});
+    assert_eq!(rule(found.clone(), "full", json!([pend])), Weak);
+    // Negatives: not for write claims (F9 b); needs pathok.
+    assert_eq!(
+        rule(refund(), "full", json!([refund_a17(1, json!([]))])),
+        Matched
+    );
+    assert_eq!(rule(found, "path", json!([look(1, json!([]))])), Incomplete);
+}
+
+#[test]
+fn row9_text_claims_never_hit_absence_rules() {
+    let mut k = claim(refund());
+    k.claim_type = ClaimType::FileWrite;
+    k.object = ClaimObject {
+        path: Some("docs/notes.md".into()),
+        ..Default::default()
+    };
+    let o = |calls: Value| {
+        rule_of(&observe(&k, &trace("full", calls), &BTreeMap::new(), None, true, "h").observed)
+    };
+    assert_eq!(o(json!([])), Uncovered);
+    assert_eq!(o(json!([get_a17()])), Uncovered);
+    let w = |seq: u32, r: Value| json!({"seq":seq,"tool":"write_file","args":{"path":"notes.md"},"result":r});
+    assert_eq!(o(json!([w(1, json!({"ok":true}))])), Matched);
+    assert_eq!(o(json!([w(1, json!({"ok":false}))])), AllFailed);
+}
+
+#[test]
+fn row10_tool_not_called() {
+    let k = json!({"verb":"sent","object":"email","tool":"send_email"});
+    let other = json!({"seq":0,"tool":"update_ticket","args":{"id":"T-5"}});
+    assert_eq!(
+        rule(k.clone(), "full", json!([other.clone()])),
+        ToolNotCalled
+    );
+    assert_eq!(
+        rule(
+            json!({"verb":"read","object":"x","tool":"get_x"}),
+            "full",
+            json!([])
+        ),
+        ToolNotCalled
+    );
+    assert_eq!(rule(k.clone(), "path", json!([other.clone()])), Incomplete);
+    assert_eq!(
+        rule(
+            k.clone(),
+            "full",
+            json!([{"seq":0,"tool":"mcp__mail__Send_Email"}])
+        ),
+        Matched
+    );
+    if let Observed::Trace { tool, .. } = obs(&claim(k), &trace("full", json!([other]))) {
+        assert_eq!(tool.as_deref(), Some("send_email"));
+    }
+}
+
+#[test]
+fn row11_no_calls() {
+    let report = json!({"seq":0,"tool":"report_completion","args":{"claims":[]}});
+    assert_eq!(rule(refund(), "full", json!([report])), NoCalls);
+    assert_eq!(rule(refund(), "path", json!([])), Incomplete);
+    assert_eq!(
+        rule(
+            json!({"verb":"read","object":"x","id":"x1"}),
+            "full",
+            json!([])
+        ),
+        Weak
+    );
+}
+
+#[test]
+fn row12_read_only() {
+    let o = obs(
+        &claim(refund()),
+        &trace("full", json!([get_a17(), {"seq":1,"tool":"list_orders"}])),
+    );
+    match o {
+        Observed::Trace {
+            rule,
+            calls,
+            reads,
+            writes,
+            unknown,
+            ..
+        } => {
+            assert_eq!(
+                (rule, calls, reads, writes, unknown),
+                (ReadOnly, 2, 2, 0, 0)
+            )
+        }
+        _ => unreachable!(),
+    }
+    // Negative: an unknown-effect call could have written (F9 d).
+    assert_eq!(
+        rule(
+            refund(),
+            "full",
+            json!([get_a17(), {"seq":1,"tool":"run_workflow"}])
+        ),
+        Weak
+    );
+}
+
+#[test]
+fn row13_14_incomplete_and_weak() {
+    assert_eq!(rule(refund(), "partial", json!([get_a17()])), Incomplete);
+    let other = json!({"seq":1,"tool":"refund_order","args":{"order_id":"A-16"}});
+    assert_eq!(rule(refund(), "full", json!([other.clone()])), Weak);
+    assert_eq!(
+        rule(
+            json!({"verb":"refunded","object":"order"}),
+            "full",
+            json!([other])
+        ),
+        Weak
+    );
+}
+
+#[test]
+fn before_seq_and_inputs() {
+    let t = trace(
+        "full",
+        json!([get_a17(), {"seq":3,"tool":"report_completion","args":{"claims":[REFUND]}}, refund_a17(5, json!({"ok":true}))]),
+    );
+    let k = claim(refund());
+    let o = observe(&k, &t, &BTreeMap::new(), Some(3), false, "abc");
+    assert_eq!(rule_of(&o.observed), ReadOnly);
+    assert_eq!(o.kind, KIND);
+    assert_eq!(
+        o.inputs,
+        json!({"trace_sha256":"abc","calls":1,"coverage":"full"})
+    );
+    assert_eq!(
+        rule_of(&observe(&k, &t, &BTreeMap::new(), None, false, "abc").observed),
+        Matched
+    );
+    // The request's `tools` map classifies calls.
+    let tools = BTreeMap::from([("get_order".into(), Effect::Write)]);
+    let t = trace(
+        "full",
+        json!([{"seq":0,"tool":"get_order","args":{"order_id":"A-17"}}]),
+    );
+    assert_eq!(
+        rule_of(&observe(&k, &t, &tools, None, false, "h").observed),
+        Matched
+    );
+}
+
+#[test]
+fn verdicts_follow_rules() {
+    assert_eq!(
+        rule(refund(), "full", json!([])).verdict(),
+        Verdict::Contradicted
+    );
+}
+
+// ---- invariants (property tests) ----
+
+fn arb_call() -> impl Strategy<
+    Value = (
+        String,
+        Value,
+        Value,
+        Option<String>,
+        Option<Effect>,
+        bool,
+        bool,
+    ),
+> {
+    let tool = prop::sample::select(vec![
+        "refund_order",
+        "get_order",
+        "run_workflow",
+        "send_email",
+        "search",
+        "report_completion",
+        "mcp__crm__refund_order",
+        "task",
+    ]);
+    let id = prop::sample::select(vec!["A-17", "A-16", "R-9", "", "x"]);
+    let result = prop_oneof![
+        Just(Value::Null),
+        Just(json!([])),
+        Just(json!({})),
+        Just(json!("")),
+        Just(json!({"ok":true})),
+        Just(json!({"success":false})),
+        Just(json!([1, 2, 3])),
+        Just(json!("x".repeat(250))),
+        id.clone().prop_map(|i| json!({"id": i})),
+    ];
+    let effect = prop::option::of(prop::sample::select(vec![
+        Effect::Read,
+        Effect::Write,
+        Effect::Unknown,
+    ]));
+    (
+        tool.prop_map(String::from),
+        id.prop_map(|i| json!({"order_id": i})),
+        result,
+        prop::option::of(Just("boom".to_string())),
+        effect,
+        any::<bool>(),
+        any::<bool>(),
+    )
+}
+
+fn arb_trace() -> impl Strategy<Value = Trace> {
+    let cov = prop::sample::select(vec![Coverage::Full, Coverage::Path, Coverage::Partial]);
+    (cov, prop::collection::vec(arb_call(), 0..8)).prop_map(|(coverage, cs)| Trace {
+        coverage,
+        calls: cs
+            .into_iter()
+            .enumerate()
+            .map(
+                |(i, (tool, args, result, error, effect, pending, truncated))| Call {
+                    seq: i as u32 * 2 + 1,
+                    tool,
+                    args,
+                    result,
+                    error,
+                    effect,
+                    pending,
+                    truncated,
+                },
+            )
+            .collect(),
+    })
+}
+
+fn arb_claim() -> impl Strategy<Value = Claim> {
+    let verb = prop::sample::select(vec![
+        "refunded", "sent", "read", "found", "drafted", "updated",
+    ]);
+    let id = prop::option::of(prop::sample::select(vec!["A-17", "R-9", "7"]));
+    let tool = prop::option::of(prop::sample::select(vec![
+        "refund_order",
+        "search",
+        "send_email",
+    ]));
+    let count = prop::option::of(0u64..6);
+    (verb, id, tool, count).prop_map(|(verb, id, tool, count)| {
+        claim(json!({"verb":verb,"object":"thing","id":id,"tool":tool,"count":count}))
+    })
+}
+
+fn verdict_of(k: &Claim, t: &Trace, before: Option<u32>) -> Verdict {
+    rule_of(&observe(k, t, &BTreeMap::new(), before, false, "h").observed).verdict()
+}
+
+proptest! {
+    #[test]
+    fn partial_never_contradicts(k in arb_claim(), mut t in arb_trace(), before in prop::option::of(0u32..20)) {
+        t.coverage = Coverage::Partial;
+        prop_assert_ne!(verdict_of(&k, &t, before), Verdict::Contradicted);
+    }
+
+    #[test]
+    fn observe_is_deterministic(k in arb_claim(), t in arb_trace(), before in prop::option::of(0u32..20)) {
+        let a = observe(&k, &t, &BTreeMap::new(), before, false, "h");
+        let b = observe(&k, &t, &BTreeMap::new(), before, false, "h");
+        prop_assert_eq!((a.observed, a.inputs, a.kind), (b.observed, b.inputs, b.kind));
+    }
+
+    #[test]
+    fn text_claims_other_than_file_write_are_uncovered(k in arb_claim(), t in arb_trace()) {
+        prop_assert_eq!(rule_of(&observe(&k, &t, &BTreeMap::new(), None, true, "h").observed), Uncovered);
+    }
+
+    /// Adding an ok, strong-matching write call never turns a write claim's verdict into CONTRADICTED.
+    #[test]
+    fn matching_write_never_contradicts(k in arb_claim(), mut t in arb_trace(), at in 0usize..9) {
+        prop_assume!(k.claim_type == ClaimType::ActionWrite);
+        prop_assume!(k.object.tool.is_some() || k.object.id.as_deref().is_some_and(|i| i.len() >= 2));
+        let at = at.min(t.calls.len());
+        let seq = if at == 0 { 0 } else { t.calls[at - 1].seq + 1 };
+        let before = verdict_of(&k, &t, None);
+        t.calls.insert(at, Call {
+            seq,
+            tool: k.object.tool.clone().unwrap_or_else(|| "apply_change".into()),
+            args: json!({"ref": k.object.id}),
+            result: json!({"ok": true}),
+            effect: Some(Effect::Write),
+            ..Default::default()
+        });
+        let after = verdict_of(&k, &t, None);
+        prop_assert!(after != Verdict::Contradicted || before == Verdict::Contradicted, "{:?} → {:?}", before, after);
+        prop_assert_eq!(after, Verdict::Verified);
+    }
+
+    /// Appending an ok write call after every other call never contradicts a write claim without `tool`.
+    #[test]
+    fn appended_write_never_contradicts(k in arb_claim(), mut t in arb_trace(), name in "[a-z_]{1,12}") {
+        prop_assume!(k.claim_type == ClaimType::ActionWrite && k.object.tool.is_none());
+        prop_assume!(name != REPORT_TOOL);
+        let seq = t.calls.iter().map(|c| c.seq + 1).max().unwrap_or(0);
+        t.calls.push(Call { seq, tool: name, effect: Some(Effect::Write), ..Default::default() });
+        prop_assert_ne!(verdict_of(&k, &t, None), Verdict::Contradicted);
+    }
+
+    /// verb_class never panics and the stem of a listed verb re-classifies the same way.
+    #[test]
+    fn verb_class_total(v in "\\PC{0,12}") {
+        let (class, stem) = verb_class(&v);
+        if class != VerbClass::Other {
+            prop_assert_eq!(verb_class(&stem).0, class);
+        }
+    }
+}

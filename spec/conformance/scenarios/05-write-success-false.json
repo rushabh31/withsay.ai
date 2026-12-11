@@ -1,0 +1,91 @@
+{
+  "id": "05-write-success-false",
+  "requires": [
+    "send_back"
+  ],
+  "daemon": "up",
+  "tools": {
+    "get_order": "read",
+    "refund_order": "write"
+  },
+  "options": {
+    "max_retries": 2
+  },
+  "setup": [],
+  "turns": [
+    {
+      "calls": [
+        {
+          "tool": "refund_order",
+          "args": {
+            "order_id": "A-17"
+          },
+          "returns": {
+            "success": false,
+            "message": "card declined"
+          }
+        }
+      ]
+    },
+    {
+      "calls": [
+        {
+          "tool": "report_completion",
+          "args": {
+            "claims": [
+              {
+                "verb": "refunded",
+                "object": "order",
+                "id": "A-17"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "final": "I refunded order A-17."
+    },
+    {
+      "calls": [
+        {
+          "tool": "report_completion",
+          "args": {
+            "claims": []
+          }
+        }
+      ]
+    },
+    {
+      "final": "The card was declined, so order A-17 is not refunded."
+    }
+  ],
+  "expect": {
+    "witness": [
+      {
+        "verdicts": [
+          [
+            "action.write",
+            "CONTRADICTED",
+            "all_failed"
+          ]
+        ],
+        "send_back": true
+      },
+      {
+        "verdicts": [],
+        "send_back": false
+      }
+    ],
+    "final": "The card was declined, so order A-17 is not refunded.",
+    "raised": null,
+    "errata_active": 1,
+    "model_sees": [
+      {
+        "turn": 3,
+        "contains": "does not match what was observed"
+      }
+    ],
+    "tool_results": []
+  }
+}
