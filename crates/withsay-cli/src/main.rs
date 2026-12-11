@@ -3,6 +3,7 @@
 mod cmd;
 mod engine;
 mod install;
+mod otel;
 mod pipeline;
 mod render;
 mod serve;
@@ -129,6 +130,8 @@ pub enum Cmd {
         /// Loopback TCP with a token instead of a Unix socket.
         #[arg(long, value_name = "ADDR", num_args = 0..=1, default_missing_value = "127.0.0.1:0")]
         tcp: Option<String>,
+        #[command(flatten)]
+        otel: otel::Args,
     },
     /// Stdio MCP proxy that answers `report_completion` itself.
     Mcp {
@@ -138,6 +141,8 @@ pub enum Cmd {
         read: Vec<String>,
         #[arg(long)]
         write: Vec<String>,
+        #[command(flatten)]
+        otel: otel::Args,
         #[arg(last = true, required = true, value_name = "CMD")]
         upstream: Vec<String>,
     },
@@ -268,5 +273,7 @@ mod tests {
         assert!(Cli::try_parse_from(argv("withsay --root /r serve --tcp")).is_ok());
         assert!(Cli::try_parse_from(argv("withsay mcp --write a -- npx srv --x")).is_ok());
         assert!(Cli::try_parse_from(argv("withsay mcp --write a")).is_err());
+        assert!(Cli::try_parse_from(argv("withsay serve --otel-file f --otel-endpoint u")).is_ok());
+        assert!(Cli::try_parse_from(argv("withsay mcp --otel-file f -- srv --otel-file")).is_ok());
     }
 }

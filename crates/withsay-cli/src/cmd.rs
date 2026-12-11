@@ -108,13 +108,14 @@ pub fn run(cli: Cli) -> i32 {
             Some(e) => strike_undo(&ctx, &e),
             None => strike(&ctx, claim.as_deref().unwrap_or_default(), apply, dry_run),
         },
-        Cmd::Serve { socket, tcp } => crate::serve::run(&ctx, socket, tcp),
+        Cmd::Serve { socket, tcp, otel } => crate::serve::run(&ctx, socket, tcp, &otel),
         Cmd::Mcp {
             session,
             read,
             write,
+            otel,
             upstream,
-        } => crate::engine::mcp(&ctx, session, read, write, upstream),
+        } => crate::engine::mcp(&ctx, session, read, write, &otel, upstream),
         Cmd::Watch { .. } | Cmd::Export { .. } => Err(usage("not available in this version")),
     };
     match res {

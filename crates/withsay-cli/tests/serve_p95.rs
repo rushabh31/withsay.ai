@@ -13,11 +13,29 @@ fn percentile(sorted: &[f64], p: f64) -> f64 {
 }
 
 /// §5.6 reference request: tiers [0], 3 structured claims (1 contradicted), 50 calls, results ≤ 2 KiB.
+/// Measured without sinks, then with both sinks on and the endpoint a listener that never accepts.
 #[test]
 fn serve_p95() {
+    measure("no sinks", &[]);
+    let env = Env::new();
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let file = env.root().join("spans.jsonl");
+    let url = format!("http://{}/v1/traces", held.local_addr().unwrap());
+    measure(
+        "both sinks, endpoint held",
+        &[
+            "--otel-file",
+            file.to_str().unwrap(),
+            "--otel-endpoint",
+            &url,
+        ],
+    );
+}
+
+fn measure(label: &str, extra: &[&str]) {
     let env = Env::new();
     let p = project(&env, false);
-    let d = Daemon::start(&env, &p, &[]);
+    let d = Daemon::start(&env, &p, extra);
     let mut c = d.client();
     let blob = "x".repeat(1500);
     let mut calls: Vec<Value> = (0..47)
@@ -75,7 +93,7 @@ fn serve_p95() {
         percentile(&ms, 0.99),
     );
     println!(
-        "serve_p95: p50 {p50:.1} ms, p95 {p95:.1} ms, p99 {p99:.1} ms (n = {})",
+        "serve_p95 ({label}): p50 {p50:.1} ms, p95 {p95:.1} ms, p99 {p99:.1} ms (n = {})",
         ms.len()
     );
     let bound = if std::env::var_os("CI").is_some() {
@@ -83,5 +101,5 @@ fn serve_p95() {
     } else {
         50.0
     };
-    assert!(p95 < bound, "p95 {p95:.1} ms >= {bound} ms");
+    assert!(p95 < bound, "{label}: p95 {p95:.1} ms >= {bound} ms");
 }

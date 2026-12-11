@@ -928,7 +928,7 @@ class Mem0Connector:
 Item: `id` = `item["id"]`, text = `item["memory"]` (skipped unless a non-empty `str`), `meta` = `item.get("metadata") or {}` ✔ (the key is absent when empty; platform shape (u)).
 
 **`strike`**, per item:
-1. `meta[META_STRUCK] is True` → skip (already struck).
+1. `meta[META_STRUCK] is True` **and** the text still starts with `STRUCK <id>: ` → skip (already struck). (Amended at merge: with the flag alone, a struck memory that Mem0 rewrote back into the claim was never struck again. A re-strike stores the rewritten text as `META_ORIGINAL`, so `undo` then restores that.)
 2. `e = client.reasserts(text, session)`; `None` → next item.
 3. Struck text, the `contract.md` §9.1 form on every line (the matcher ignores only lines that start with `STRUCK E-` / `ERRATUM E-`):
    ```
@@ -942,7 +942,7 @@ Item: `id` = `item["id"]`, text = `item["memory"]` (skipped unless a non-empty `
 
 **`add`** (write-back refusal, §7.3 rule 5): texts = `messages` if a `str`; `content` of a `dict`; each `content` of a `list`, skipping `role == "system"` and non-`str` contents ✔. For each text `client.reasserts(text, session)`; on a hit raise `WithsayStruck(erratum)` and do **not** call `memory.add`. Otherwise return `memory.add(messages, **kwargs)` untouched. A struck copy passes (the matcher ignores it). `WithsayUnavailable` or any other `WithsayError` → one warning per process, then add (fail open, F14); `strict=True` re-raises. `strike` and `undo` always raise on a daemon failure: there is nothing to fail open to.
 
-Limits, stated in the module docstring and README: (1) the match is `reasserts` (exact or near-exact); with `infer=True` Mem0's LLM rewrites facts before storing ✔, so a paraphrase is caught neither at `add` nor by `strike`; (2) Mem0's own consolidation may rewrite a struck memory (u); re-run `strike`, it is idempotent; (3) struck memories stay retrievable on purpose: the model sees the marker with the erratum; (4) `memory.update(...)` called directly is not guarded; (5) F32.
+Limits, stated in the module docstring and README: (1) the match is `reasserts` (exact or near-exact); with `infer=True` Mem0's LLM rewrites facts before storing ✔, so a paraphrase is caught neither at `add` nor by `strike`; (2) Mem0's own consolidation may rewrite a struck memory (u); re-run `strike`, it is idempotent; (3) struck memories stay retrievable on purpose: the model sees the marker with the erratum; (4) `memory.update(...)` called directly is not guarded; (5) F32. Also at merge: `add` skips system-role messages in a single `dict` as in a `list`; `limit < 1` → `ValueError`; newlines in the erratum reason become spaces so the `ERRATUM` line stays one line.
 
 ### 14.6 Work packages
 Three packages, no shared file. **Phase 0 (orchestrator, before the agents start):** land `crates/withsay-tier0/src/otel.rs` as a signature-only skeleton of the §14.2 seam (`SEMCONV`, `Converted`, `is_otlp` implemented, `to_trace` returning `Err("not implemented")`) plus `pub mod otel;`, so OE compiles from the first minute. Then OI, OE and M0 run in parallel; OE finishes test 37 and the ingest case of test 39 once OI has merged.
@@ -952,7 +952,7 @@ Three packages, no shared file. **Phase 0 (orchestrator, before the agents start
 | `otel-ingest` | OI | all of `crates/withsay-tier0/**` (expected edits: `src/otel.rs`; in `src/lib.rs` only the row-3 amendment; row-3 cases in `src/tests.rs`; new `tests/otel.rs`, which may share helpers with `tests/conformance.rs`; `Cargo.toml` dev-dependencies if needed, workspace crates only), `spec/conformance/otel/**` (new), `docs/design/framework-apis/otel-genai.md` (resolving (u) items) |
 | `otel-emit` | OE | `crates/withsay-cli/**`: `src/otel.rs` (new), `src/engine.rs`, `src/main.rs`, `src/serve.rs`, `Cargo.toml` (`ureq = { workspace = true }`), `tests/otel.rs` (new), `tests/serve_p95.rs`, `tests/common/**` |
 | `mem0` | M0 | `clients/python/src/withsay/mem0.py` (new), `clients/python/tests/mem0/**` (new), `docs/design/framework-apis/mem0.md` (resolving (u) items) |
-| — | orchestrator | phase 0 skeleton (above); `Cargo.lock`; `clients/python/pyproject.toml` (extra `mem0 = ["mem0ai>=2.2.1,<2.3"]`, declared for the tested range only; nothing imports it); `README.md` and `website/**` copy (the limits of F26, F29, §14.5); `deny.toml` if `cargo deny` asks; version `0.5.0` at release, not before; `docs/**` |
+| — | orchestrator | phase 0 skeleton (above); `Cargo.lock`; no `mem0` extra in `clients/python/pyproject.toml` (amended at merge: CI's `uv run --all-extras` would install `mem0ai` and re-lock; the tested range is `withsay.mem0.TESTED_WITH`); `README.md` and `website/**` copy (the limits of F26, F29, §14.5); `deny.toml` if `cargo deny` asks; version `0.5.0` at release, not before; `docs/**` |
 
 Not touched by anyone: `withsay-core`, `withsay-mcp`, `spec/schemas/**`, `clients/typescript/**`, the Python client core (`__init__.py`, `_proto.py`, `client.py`), CI (the new tests run inside the existing jobs; the `mem0` extra is **not** installed in CI).
 

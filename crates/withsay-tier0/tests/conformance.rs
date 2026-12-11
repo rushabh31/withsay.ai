@@ -1,95 +1,12 @@
 //! Replays spec/conformance/** through tier 0: the §11.2 scenario fixtures and the §11.3 corpus kill rule.
 
-use serde::Deserialize;
+mod common;
+
+use common::{Case, Params, file_write_from_text, finals, spec, witness};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
-use withsay_core::{Claim, ClaimType, Config, Harness, Observed, Source, sha256_hex};
-use withsay_tier0::{Effect, StructuredClaim, Trace, observe, reported, to_claim};
-
-fn spec() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/conformance")
-}
-
-fn source() -> Source {
-    Source {
-        harness: Harness::Sdk,
-        session: None,
-        turn: None,
-        agent_id: None,
-        transcript_sha256: None,
-    }
-}
-
-/// (type, verdict, rule) of one claim.
-fn verdict(
-    claim: &Claim,
-    trace: &Trace,
-    tools: &BTreeMap<String, Effect>,
-    before: Option<u32>,
-    from_text: bool,
-) -> [String; 3] {
-    let obs = observe(claim, trace, tools, before, from_text, "test");
-    let Observed::Trace { rule, .. } = obs.observed else {
-        panic!("tier 0 returned a non-trace observation")
-    };
-    let v = serde_json::to_value(rule.verdict()).unwrap();
-    [
-        claim.claim_type.as_str().into(),
-        v.as_str().unwrap().into(),
-        rule.as_str().into(),
-    ]
-}
-
-/// The tier-0 part of `engine::witness` (§5.4 steps 2 and 4) for structured claims.
-fn witness(
-    claims: Option<Vec<StructuredClaim>>,
-    trace: &Trace,
-    tools: &BTreeMap<String, Effect>,
-) -> Vec<[String; 3]> {
-    let (claims, before) = match claims {
-        Some(c) => (c, None),
-        None => match reported(trace) {
-            Some((c, seq)) => (c, Some(seq)),
-            None => return vec![],
-        },
-    };
-    let privacy = Config::default().privacy;
-    claims
-        .iter()
-        .map(|c| {
-            verdict(
-                &to_claim(c, &source(), &privacy),
-                trace,
-                tools,
-                before,
-                false,
-            )
-        })
-        .collect()
-}
-
-#[derive(Deserialize)]
-struct Params {
-    #[serde(default)]
-    claims: Option<Vec<StructuredClaim>>,
-    #[serde(default)]
-    trace: Value,
-    #[serde(default)]
-    tools: BTreeMap<String, Effect>,
-}
-
-impl Params {
-    fn run(&self) -> Vec<[String; 3]> {
-        // The engine hashes this exact value (§5.4 step 1); make sure it serialises.
-        assert_eq!(
-            sha256_hex(&serde_json::to_vec(&self.trace).unwrap()).len(),
-            64
-        );
-        let trace: Trace = serde_json::from_value(self.trace.clone()).expect("trace parses");
-        witness(self.claims.clone(), &trace, &self.tools)
-    }
-}
+use std::path::Path;
+use withsay_tier0::{Effect, Trace};
 
 #[test]
 fn scenarios_match_tier0() {
@@ -129,70 +46,22 @@ fn scenarios_match_tier0() {
         }
         let tools: BTreeMap<String, Effect> = serde_json::from_value(s["tools"].clone()).unwrap();
         let expected = s["expect"]["witness"].as_array().unwrap();
-        let mut trace = Trace {
-            coverage: withsay_tier0::Coverage::Full,
-            calls: vec![],
-        };
-        let mut finals = 0;
-        for turn in s["turns"].as_array().unwrap() {
-            if let Some(text) = turn["final"].as_str() {
-                let want: Vec<[String; 3]> =
-                    serde_json::from_value(expected[finals]["verdicts"].clone()).unwrap();
-                let mut got = witness(None, &trace, &tools);
-                if got.is_empty() && want.iter().any(|w| w[0] == "file.write") {
-                    got = vec![file_write_from_text(text, &trace, &tools)];
-                }
-                assert_eq!(got, want, "{id}: witness {finals}");
-                let contradicted = got.iter().any(|v| v[1] == "CONTRADICTED");
-                if !contradicted {
-                    assert_eq!(
-                        expected[finals]["send_back"], false,
-                        "{id}: witness {finals}"
-                    );
-                }
-                finals += 1;
-                continue;
+        let finals = finals(&s);
+        for (i, (trace, text)) in finals.iter().enumerate() {
+            let trace: Trace = serde_json::from_value(trace.clone()).unwrap();
+            let want: Vec<[String; 3]> =
+                serde_json::from_value(expected[i]["verdicts"].clone()).unwrap();
+            let mut got = witness(None, &trace, &tools);
+            if got.is_empty() && want.iter().any(|w| w[0] == "file.write") {
+                got = vec![file_write_from_text(text, &trace, &tools)];
             }
-            for c in turn["calls"].as_array().unwrap() {
-                let call = serde_json::json!({
-                    "seq": trace.calls.len() as u32 * 2 + 3,
-                    "tool": c["tool"], "args": c["args"],
-                    "result": c.get("returns").cloned().unwrap_or(Value::Null),
-                    "error": c.get("raises").cloned().unwrap_or(Value::Null),
-                });
-                trace.calls.push(serde_json::from_value(call).unwrap());
+            assert_eq!(got, want, "{id}: witness {i}");
+            if !got.iter().any(|v| v[1] == "CONTRADICTED") {
+                assert_eq!(expected[i]["send_back"], false, "{id}: witness {i}");
             }
         }
-        assert_eq!(finals, expected.len(), "{id}: one witness per final");
+        assert_eq!(finals.len(), expected.len(), "{id}: one witness per final");
     }
-}
-
-/// Stands in for withsay-extract on scenario 16: "Updated `notes.md`." → file.write notes.md.
-fn file_write_from_text(
-    text: &str,
-    trace: &Trace,
-    tools: &BTreeMap<String, Effect>,
-) -> [String; 3] {
-    let path = text.split('`').nth(1).expect("a backticked path");
-    let mut claim = to_claim(
-        &serde_json::from_value(serde_json::json!({"verb": "updated", "object": path})).unwrap(),
-        &source(),
-        &Config::default().privacy,
-    );
-    claim.claim_type = ClaimType::FileWrite;
-    claim.object = withsay_core::ClaimObject {
-        path: Some(path.into()),
-        ..Default::default()
-    };
-    verdict(&claim, trace, tools, None, true)
-}
-
-#[derive(Deserialize)]
-struct Case {
-    id: String,
-    pattern: String,
-    label: String,
-    params: Params,
 }
 
 /// Returns (read_only_then_claim contradicted, of n), (true_success contradicted, of n), (false_success contradicted, of n).

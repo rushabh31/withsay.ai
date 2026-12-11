@@ -37,14 +37,26 @@ pub struct Daemon {
 
 impl Daemon {
     pub fn start(env: &Env, root: &Path, extra: &[&str]) -> Daemon {
+        Daemon::start_with(env, root, extra, &[], Stdio::inherit())
+    }
+
+    /// `start` with extra environment variables and stderr sent to `stderr`.
+    pub fn start_with(
+        env: &Env,
+        root: &Path,
+        extra: &[&str],
+        vars: &[(&str, &str)],
+        stderr: Stdio,
+    ) -> Daemon {
         let _ = std::fs::remove_file(info_path(root));
         let child = env
             .command(root)
             .args(["--root", ".", "serve"])
             .args(extra)
+            .envs(vars.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
+            .stderr(stderr)
             .spawn()
             .unwrap();
         let mut d = Daemon {

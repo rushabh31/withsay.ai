@@ -3,6 +3,7 @@
 
 use crate::cmd::{Ctx, Fail, Out, usage};
 use crate::engine::{Engine, OpError, op_err};
+use crate::otel;
 use crate::pipeline::withsay_dir;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -29,11 +30,12 @@ fn fatal(msg: impl Into<String>) -> Fail {
     Fail(exit::INTERNAL, msg.into())
 }
 
-pub fn run(ctx: &Ctx, socket: Option<PathBuf>, tcp: Option<String>) -> Out {
-    let engine = Engine::new(ctx)?;
+pub fn run(ctx: &Ctx, socket: Option<PathBuf>, tcp: Option<String>, otel: &otel::Args) -> Out {
+    let mut engine = Engine::new(ctx)?;
     let not_init = || fatal("withsay is not initialised here (run withsay init)");
     let dir = withsay_dir(&engine.paths).ok_or_else(not_init)?;
     Signer::load(&engine.paths.key_dir).map_err(|_| not_init())?;
+    engine.otel = otel::Sinks::open(otel)?;
     let tcp_addr = match (&tcp, cfg!(unix)) {
         (Some(a), _) => Some(loopback(a)?),
         (None, false) => Some(loopback("127.0.0.1:0")?),

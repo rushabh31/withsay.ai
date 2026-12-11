@@ -386,6 +386,22 @@ fn row2_to_4_counts() {
         rule(read5.clone(), "full", json!([arr(4), cut])),
         Incomplete
     );
+    // §14.3 amendment: a truncated candidate blocks row 3 even when it is not counted.
+    let unknown = json!({"seq":1,"tool":"get_page","result":null,"truncated":true});
+    assert_eq!(
+        rule(read5.clone(), "full", json!([arr(4), unknown])),
+        Incomplete
+    );
+    let cut_failed = json!({"seq":1,"tool":"get_page","error":"500","truncated":true});
+    assert_eq!(
+        rule(read5.clone(), "full", json!([arr(4), cut_failed])),
+        Incomplete
+    );
+    let cut_write = json!({"seq":1,"tool":"update_doc","result":null,"truncated":true});
+    assert_eq!(
+        rule(read5.clone(), "full", json!([arr(4), cut_write])),
+        CountShort
+    );
     // Failed, empty and write calls are not counted; failures do not block row 3.
     let calls = json!([arr(2), {"seq":1,"tool":"search","error":"500"}, {"seq":2,"tool":"search","result":[]},
                        {"seq":3,"tool":"update_doc","result":[1,2,3,4]}]);

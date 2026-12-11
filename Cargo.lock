@@ -3035,6 +3035,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "ureq",
  "withsay-core",
  "withsay-extract",
  "withsay-hooks",

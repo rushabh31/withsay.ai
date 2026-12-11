@@ -1,6 +1,7 @@
 //! The ops of `withsay serve` (frameworks.md §5.4–5.5), also run in-process by `withsay mcp` (§9).
 
 use crate::cmd::{self, Ctx, Fail, Out};
+use crate::otel::{self, Sinks, Span};
 use crate::pipeline::{self, Witnessed, probe_claim, step, withsay_dir};
 use crate::render::{self, Blocked};
 use serde::Deserialize;
@@ -8,7 +9,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use withsay_core::{
     Claim, ClaimEvent, ClaimState, Config, Cost, ErratumStatus, Flags, Harness, Loaded,
     Observation, Observed, Paths, Privacy, ProbeCtx, ProbeRecord, Source, StrikePolicy, TraceRule,
@@ -16,7 +17,7 @@ use withsay_core::{
 };
 use withsay_extract::Extracted;
 use withsay_ledger::{ErratumRow, Index, Ledger, LedgerError, ReceiptRow, Signer, display_id};
-use withsay_tier0::{Effect, KIND, StructuredClaim, Trace};
+use withsay_tier0::{Effect, KIND, StructuredClaim, Trace, otel::to_trace};
 
 /// Every ledger access of this process holds this, then the ledger's own file lock (F6).
 static LEDGER: Mutex<()> = Mutex::new(());
@@ -60,6 +61,8 @@ fn params<T: for<'de> Deserialize<'de>>(p: &Value) -> Result<T, OpError> {
 pub struct Engine {
     pub ctx: Ctx,
     pub paths: Paths,
+    /// §14.4 sinks; None unless `--otel-file` / `--otel-endpoint` was given.
+    pub otel: Option<Sinks>,
 }
 
 #[derive(Deserialize)]
@@ -125,6 +128,7 @@ impl Engine {
                 env: ctx.env.clone(),
                 cwd: ctx.cwd.clone(),
             },
+            otel: None,
         })
     }
 
@@ -175,6 +179,15 @@ impl Engine {
     // ------------------------------------------------------------ witness (§5.4)
 
     pub fn witness(&self, p: &Value) -> Result<Value, OpError> {
+        let start = SystemTime::now();
+        let (result, span) = self.witness_result(p, start)?;
+        if let Some(o) = &self.otel {
+            o.emit(&result, &span);
+        }
+        Ok(result)
+    }
+
+    fn witness_result(&self, p: &Value, start: SystemTime) -> Result<(Value, Span), OpError> {
         let p: WitnessParams = params(p)?;
         if p.claims.is_none() && p.text.is_none() && p.trace.is_none() {
             return Err(bad("params: one of claims, text, trace is required"));
@@ -191,12 +204,21 @@ impl Engine {
             return Err(bad("params.context.tiers: only 0 and 1 exist"));
         }
         let tier1 = tiers.contains(&1);
+        // §14.2: an OTLP document is converted first; everything below sees only the §4.1 trace.
+        let (raw, converted) = match p.trace {
+            Some(t) if withsay_tier0::otel::is_otlp(&t) => {
+                let mut c = to_trace(&t, cx.session.as_deref())
+                    .map_err(|m| bad(format!("params.trace: {m}")))?;
+                (Some(c.trace.take()), Some(c))
+            }
+            t => (t, None),
+        };
         // serde_json without preserve_order: object keys serialise sorted.
-        let trace_sha = p
-            .trace
+        let trace_sha = raw
             .as_ref()
             .map(|t| sha256_hex(&serde_json::to_vec(t).unwrap_or_default()));
-        let trace: Trace = serde_json::from_value(p.trace.unwrap_or_else(|| json!({})))
+        let traced = raw.is_some();
+        let trace: Trace = serde_json::from_value(raw.unwrap_or_else(|| json!({})))
             .map_err(|e| bad(format!("params.trace: {e}")))?;
         if trace.calls.len() > MAX_CALLS {
             return Err(bad(format!("params.trace.calls: more than {MAX_CALLS}")));
@@ -205,7 +227,9 @@ impl Engine {
         let sha = trace_sha.clone().unwrap_or_default();
         let source = Source {
             harness,
-            session: cx.session,
+            session: cx
+                .session
+                .or_else(|| converted.as_ref().and_then(|c| c.session.clone())),
             turn: cx.turn,
             agent_id: cx.agent_id,
             transcript_sha256: trace_sha.clone(),
@@ -306,14 +330,31 @@ impl Engine {
             })
             .collect();
         let verdicts: Vec<Value> = ws.iter().zip(&how).map(verdict_json).collect();
-        Ok(json!({
+        let mut result = json!({
             "verdicts": verdicts,
             "contradicted": ws.iter().any(|w| w.verdict == Verdict::Contradicted),
             "instruction": (!blocked.is_empty()).then(|| render::block_reason(&blocked)),
             "recorded": recorded,
             "claims_source": claims_source,
             "trace_sha256": trace_sha,
-        }))
+        });
+        if let Some(c) = &converted {
+            result["otel"] = json!({
+                "semconv": withsay_tier0::otel::SEMCONV, "spans": c.spans,
+                "calls": trace.calls.len(), "coverage": trace.coverage.as_str(), "notes": c.notes,
+            });
+        }
+        let span = Span {
+            start,
+            harness: harness.as_str(),
+            session: source.session,
+            turn: source.turn,
+            agent_id: source.agent_id,
+            coverage: traced.then(|| trace.coverage.as_str()),
+            trace_id: converted.as_ref().and_then(|c| c.trace_id.clone()),
+            parent: converted.and_then(|c| c.root_span_id),
+        };
+        Ok((result, span))
     }
 
     /// §5.4 step 5. Any failure (not initialised, lock busy, io) leaves the verdicts unrecorded.
@@ -675,6 +716,7 @@ pub fn mcp(
     session: Option<String>,
     read: Vec<String>,
     write: Vec<String>,
+    otel: &otel::Args,
     upstream: Vec<String>,
 ) -> Out {
     let session = match session {
@@ -690,7 +732,8 @@ pub fn mcp(
         Some(s) => s,
         None => format!("mcp-{}", &sha256_hex(upstream.join("\0").as_bytes())[..16]),
     };
-    let engine = Engine::new(ctx)?;
+    let mut engine = Engine::new(ctx)?;
+    engine.otel = Sinks::open(otel)?;
     let init = engine.initialised().map(|(dir, _)| dir);
     let history = match &init {
         Some(dir) => {
@@ -721,6 +764,10 @@ pub fn mcp(
         }
         engine.witness(&params).map_err(|e| e.message)
     };
-    withsay_mcp::run(&opts, std::io::stdin(), std::io::stdout(), &mut witness)
-        .map_err(|e| Fail(exit::INTERNAL, format!("mcp: {e}")))
+    let res = withsay_mcp::run(&opts, std::io::stdin(), std::io::stdout(), &mut witness)
+        .map_err(|e| Fail(exit::INTERNAL, format!("mcp: {e}")));
+    if let Some(o) = engine.otel.take() {
+        o.finish(Duration::from_secs(1));
+    }
+    res
 }

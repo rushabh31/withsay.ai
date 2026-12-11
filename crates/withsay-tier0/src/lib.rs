@@ -645,7 +645,9 @@ fn rows(claim: &Claim, calls: &[Seen], coverage: Coverage, from_text: bool) -> D
             .filter(|c| c.ok() && !c.empty())
             .collect();
         let n: u64 = used.iter().filter_map(|c| c.items()).sum();
-        let unbounded = used.iter().any(|c| c.items().is_none());
+        // §14.3 F27: a truncated candidate, used or not, may hold uncounted items.
+        let unbounded =
+            used.iter().any(|c| c.items().is_none()) || cands.iter().any(|c| c.call.truncated);
         let unsure = cands.iter().any(|c| c.call.pending || c.doubt) || calls.iter().any(near);
         let r = if n >= count {
             CountMet

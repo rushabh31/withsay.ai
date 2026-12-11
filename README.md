@@ -18,7 +18,8 @@ This is pre-release software. The name, the withsay.ai domain and the crates.io 
 | v0.2 | Sandboxed test re-run with background rewake; GitHub PR and CI probes; re-probe and `STALE` | in progress |
 | v0.3 | `trace`; `strike` with undo; git notes and PR comments; Codex and OpenCode adapters | in progress |
 | v0.4 | Library mode: `withsay serve`, tier-0 trace consistency, Python and TypeScript clients, adapters for the Claude Agent SDK, LangChain and Deep Agents, OpenAI Agents SDK and Google ADK; `withsay mcp` proxy | in progress |
-| v0.5+ | OpenTelemetry events, checkpoint anchoring, receipt spec v1.0 | not started |
+| v0.5 | OpenTelemetry GenAI trace ingest and verdict export; Mem0 strike and write-back refusal | in progress |
+| v0.6+ | Checkpoint anchoring, receipt spec v1.0 | not started |
 
 ## Install from source
 
@@ -78,6 +79,16 @@ withsay serve
 The Python client is in [`clients/python`](clients/python) and the TypeScript client in [`clients/typescript`](clients/typescript); neither is published yet, so install from the path. Adapters gate the agent's final answer, send a contradicted one back, and keep errata in front of later runs. `withsay mcp -- <server>` puts the same check in front of any MCP server.
 
 Every framework has a runnable, offline example in [`examples/`](examples/): no API keys, no network, and nothing outside a temp directory.
+
+### OpenTelemetry
+
+A framework already instrumented with OpenTelemetry GenAI spans (semconv `v0.1.0`, still Development) can be witnessed without an adapter: pass the OTLP/JSON document (`{"resourceSpans": …}`) as `trace` to `witness`. Spans with `gen_ai.operation.name = execute_tool` (or MCP `tools/call`) become the tool calls. An export cannot prove it holds every call, so by default such a trace is `partial`: it can verify a claim but never contradict one. Pass `"coverage": "full"` only when you know the export is complete; a false `full` can contradict wrongly.
+
+`withsay serve` and `withsay mcp` can also export each verdict as a `withsay.witness` span, off unless asked: `--otel-file <path>` appends OTLP/JSON lines, `--otel-endpoint <url>` posts them (2 s timeout, dropped on failure, never delaying the answer). `OTEL_*` variables are not read. The span carries claim excerpts and reasons, so an endpoint sends them off the machine.
+
+### Mem0
+
+`withsay.mem0.Mem0Connector(memory, client)` wraps a Mem0 `Memory` or `MemoryClient` (tested with `mem0ai` 2.2.1; withsay never imports it). `strike(apply=True)` marks every memory that restates a contradicted claim with `STRUCK <erratum>:` and the erratum, never deleting it; `undo()` restores the original text once the erratum is withdrawn; `add(...)` refuses to store a struck claim again. Limits: matching is exact or near-exact, so a paraphrase written by Mem0's own LLM (`infer=True`) is not caught; Mem0's consolidation may rewrite a struck memory (re-run `strike`, it is idempotent); `memory.update` called directly is not guarded; and a Mem0 strike is not a ledger receipt: the trail is Mem0's `history()` plus the `withsay_*` metadata keys.
 
 ## Exit codes
 
