@@ -868,7 +868,8 @@ fn source_grounding_end_to_end() {
         "{r}"
     );
     // G6: receipts name and hash the source, never copy it.
-    let log = std::fs::read_to_string(p.join(".withsay/log/entries.jsonl")).unwrap();
+    let log = statements(&p);
+    assert!(log.contains("q3-report.txt"), "{log}");
     assert!(!log.contains("renovation") && !log.contains("year over year"));
 
     // Trace and strike the false value where an earlier note repeated it (notes/ is a configured trace path).
@@ -925,6 +926,129 @@ fn source_grounding_end_to_end() {
     );
     assert_eq!(same["verdicts"][0]["verdict"], "VERIFIED");
     assert_eq!(active(&mut c), 1);
+    drop(d);
+    verify(&env, &p);
+}
+
+/// Every ledger entry's decoded DSSE payload (the signed statement), one per line.
+fn statements(root: &Path) -> String {
+    let log = std::fs::read_to_string(root.join(".withsay/log/entries.jsonl")).unwrap();
+    let b64 = |s: &str| {
+        let val = |c: u8| match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            _ => 63,
+        };
+        let bits: Vec<u8> = s.bytes().filter(|c| *c != b'=').map(val).collect();
+        bits.chunks(4)
+            .flat_map(|q| {
+                let n = q
+                    .iter()
+                    .enumerate()
+                    .fold(0u32, |n, (i, v)| n | u32::from(*v) << (18 - 6 * i));
+                n.to_be_bytes()[1..q.len()].to_vec()
+            })
+            .collect::<Vec<u8>>()
+    };
+    log.lines()
+        .map(|l| {
+            let e: Value = serde_json::from_str(l).unwrap();
+            String::from_utf8(b64(e["payload"].as_str().unwrap())).unwrap() + "\n"
+        })
+        .collect()
+}
+
+#[test]
+fn trace_sources_end_to_end() {
+    let env = Env::new();
+    let p = project(&env, false);
+    let d = Daemon::start(&env, &p, &[]);
+    let mut c = d.client();
+    let trace = |coverage: &str, truncated: bool| {
+        json!({"coverage": coverage, "calls": [
+            {"seq": 0, "tool": "get_report", "result": "Revenue grew 8% to $4.2 million.", "truncated": truncated},
+            {"seq": 1, "tool": "get_count", "result": {"n": 3}},
+        ]})
+    };
+    let one = |c: &mut Client, text: &str, t: Value, on: bool| {
+        let r = c.ok(
+            "witness",
+            json!({"text": text, "trace": t, "trace_sources": on, "context": ctx("t1")}),
+        );
+        r["verdicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["type"] == "fact.value")
+            .map(|v| {
+                (
+                    v["verdict"].as_str().unwrap().to_string(),
+                    v["reason"].as_str().unwrap().to_string(),
+                )
+            })
+    };
+    // Off by default: the trace's results are not sources.
+    assert_eq!(
+        one(&mut c, "Revenue grew 8%.", trace("partial", false), false),
+        None
+    );
+    // A string result verifies; a partial or truncated trace never contradicts, a complete one does.
+    assert_eq!(
+        one(&mut c, "Revenue grew 8%.", trace("partial", false), true),
+        Some((
+            "VERIFIED".into(),
+            "found in the supplied source trace:get_report#0".into()
+        ))
+    );
+    for t in [trace("partial", false), trace("full", true)] {
+        assert_eq!(
+            one(&mut c, "Revenue grew 12%.", t, true).unwrap().0,
+            "UNVERIFIABLE"
+        );
+    }
+    assert_eq!(
+        one(&mut c, "Revenue grew 12%.", trace("full", false), true),
+        Some((
+            "CONTRADICTED".into(),
+            "the supplied source trace:get_report#0 gives 8%, not 12%".into()
+        ))
+    );
+    // A write's result may echo the agent's own words: it is never a source.
+    let echo = json!({"coverage": "full", "calls": [
+        {"seq": 0, "tool": "get_report", "result": "Revenue grew 8% to $4.2 million."},
+        {"seq": 1, "tool": "update_summary", "result": "Saved: Revenue grew 12%."},
+    ]});
+    assert_eq!(
+        one(&mut c, "Revenue grew 12%.", echo, true).unwrap().0,
+        "CONTRADICTED"
+    );
+    // G6: the receipt names the trace source and marks where it came from, never its text.
+    let log = statements(&p);
+    assert!(log.contains(r#""from":"trace""#), "{log}");
+    assert!(!log.contains("4.2 million"));
+    // The app's sources come first.
+    let r = c.ok(
+        "witness",
+        json!({"text": "Revenue grew 8%.", "sources": [{"name": "app.txt", "text": "Revenue grew 8%."}],
+               "trace": trace("partial", false), "trace_sources": true}),
+    );
+    assert_eq!(
+        r["verdicts"][0]["reason"],
+        "found in the supplied source app.txt"
+    );
+    // The trace's results count toward §16.2's limits.
+    let calls: Vec<Value> = (0..17)
+        .map(|i| json!({"seq": i, "tool": "get", "result": "x"}))
+        .collect();
+    assert_eq!(
+        c.err(
+            "witness",
+            json!({"text": "Revenue grew 8%.", "trace": {"calls": calls}, "trace_sources": true})
+        ),
+        "bad_request"
+    );
     drop(d);
     verify(&env, &p);
 }

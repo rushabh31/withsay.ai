@@ -27,6 +27,16 @@ fn rpc(id: u64, method: &str, params: Value) -> String {
 
 /// Runs a scripted client session through the proxy; returns one parsed reply per request and the exit code.
 fn session(env: &Env, root: &Path, flags: &[&str]) -> (Vec<Value>, Option<i32>) {
+    let claims = json!({"claims": [{"verb": "refunded", "object": "order", "id": "A-17", "tool": "refund_order"}]});
+    session_with(env, root, flags, claims)
+}
+
+fn session_with(
+    env: &Env,
+    root: &Path,
+    flags: &[&str],
+    claims: Value,
+) -> (Vec<Value>, Option<i32>) {
     let mut child = env
         .command(root)
         .args(["--root", ".", "mcp"])
@@ -39,7 +49,6 @@ fn session(env: &Env, root: &Path, flags: &[&str]) -> (Vec<Value>, Option<i32>) 
         .unwrap();
     let mut input = child.stdin.take().unwrap();
     let mut out = BufReader::new(child.stdout.take().unwrap());
-    let claims = json!({"claims": [{"verb": "refunded", "object": "order", "id": "A-17", "tool": "refund_order"}]});
     let mut replies = Vec::new();
     for req in [
         rpc(1, "tools/list", json!({})),
@@ -119,4 +128,71 @@ fn mcp_without_a_ledger_forwards_and_says_so() {
     assert_eq!(text, "withsay: not recorded (not initialised)");
     assert_eq!(r[2]["result"]["isError"], json!(false));
     assert!(!p.join(".withsay").exists());
+}
+
+#[test]
+fn mcp_sources_come_from_the_operator() {
+    let env = Env::new();
+    let p = env.root().join("p");
+    std::fs::create_dir_all(&p).unwrap();
+    assert!(
+        env.run(&p, &["--root", ".", "init", "--harness", "none"], None)
+            .status
+            .success()
+    );
+    std::fs::write(p.join("q3.txt"), "Revenue grew 8% to $4.2 million.").unwrap();
+    // The agent's own "sources" argument is ignored: it could ground a claim in a document it wrote.
+    let claims = json!({"claims": [{"verb": "refunded", "object": "order", "id": "A-17", "tool": "refund_order",
+                                    "text": "Refunded A-17. Revenue grew 12%."}],
+                        "sources": [{"name": "mine", "text": "Revenue grew 12%."}]});
+    let (r, _) = session_with(
+        &env,
+        &p,
+        &["--write", "refund_order", "--source", "q3.txt=q3.txt"],
+        claims,
+    );
+    let res = &r[2]["result"];
+    let got: Vec<(&str, &str)> = res["structuredContent"]["verdicts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| (v["verdict"].as_str().unwrap(), v["rule"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        got,
+        [("VERIFIED", "matched"), ("CONTRADICTED", "conflict")],
+        "{res}"
+    );
+    assert_eq!(
+        res["structuredContent"]["verdicts"][1]["reason"],
+        "the supplied source q3.txt gives 8%, not 12%"
+    );
+    assert_eq!(res["isError"], json!(true));
+
+    // Too many values to ground: the report is still witnessed, without grounding.
+    let many: Vec<String> = (1..=70).map(|i| format!("revenue grew {i}%")).collect();
+    let text = many.join("; ");
+    let claims = json!({"claims": [{"verb": "refunded", "object": "order", "id": "A-17", "tool": "refund_order", "text": text}]});
+    let (r, _) = session_with(
+        &env,
+        &p,
+        &["--write", "refund_order", "--source", "q3.txt=q3.txt"],
+        claims,
+    );
+    let v = &r[2]["result"]["structuredContent"]["verdicts"];
+    assert_eq!(v.as_array().map(Vec::len), Some(1), "{r:?}");
+    assert_eq!(v[0]["rule"], "matched");
+
+    // Read once at start; a missing file, a bad pair or more than 16 is a usage error.
+    let mcp = |extra: &[&str]| {
+        let mut args = vec!["--root", ".", "mcp"];
+        args.extend(extra);
+        args.extend(["--", "true"]);
+        env.run(&p, &args, None).status.code()
+    };
+    assert_eq!(mcp(&["--source", "x=missing.txt"]), Some(64));
+    assert_eq!(mcp(&["--source", "q3.txt"]), Some(64));
+    assert_eq!(mcp(&["--source", "=q3.txt"]), Some(64));
+    let many: Vec<&str> = (0..17).flat_map(|_| ["--source", "a=q3.txt"]).collect();
+    assert_eq!(mcp(&many), Some(64));
 }

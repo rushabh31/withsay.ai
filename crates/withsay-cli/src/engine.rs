@@ -77,6 +77,9 @@ struct WitnessParams {
     /// §16.2: documents the app supplied, for source grounding.
     #[serde(default)]
     sources: Option<Vec<SourceDoc>>,
+    /// §17 G14: the trace's string results become sources too.
+    #[serde(default)]
+    trace_sources: bool,
     #[serde(default)]
     context: Option<Context>,
 }
@@ -261,6 +264,47 @@ impl Engine {
             return Err(bad(format!("params.trace.calls: more than {MAX_CALLS}")));
         }
         let tools = p.tools.unwrap_or_default();
+        // §17 G14: each string result of a trace call is a source, after the app's, within the same limits. Unless
+        // the trace is complete, nothing truncated or pending, they may verify a value but never contradict one.
+        let from_trace: Vec<(String, &str, bool)> = match (p.trace_sources && traced, &p.text) {
+            (true, Some(_)) => trace
+                .calls
+                .iter()
+                .enumerate()
+                // A write's result may echo what the agent wrote: it must not ground the agent's own claim.
+                .filter(|(_, c)| {
+                    c.error.is_none()
+                        && !withsay_tier0::is_report(c)
+                        && withsay_tier0::effect_of(c, &tools) != Effect::Write
+                })
+                .filter_map(|(i, c)| {
+                    let name = format!("trace:{}#{i}", c.tool);
+                    // The name is capped as an app source's is; the index stays at its end.
+                    let keep = name.chars().count().saturating_sub(128);
+                    let name = match keep {
+                        0 => name,
+                        k => format!("trace:{}#{i}", c.tool.chars().skip(k).collect::<String>()),
+                    };
+                    Some((name, c.result.as_str()?, c.truncated))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        if sources.len() + from_trace.len() > MAX_SOURCES {
+            return Err(bad(format!(
+                "params.trace_sources: with the trace's results, more than {MAX_SOURCES} sources"
+            )));
+        }
+        if sources.iter().map(|s| s.text.len()).sum::<usize>()
+            + from_trace.iter().map(|t| t.1.len()).sum::<usize>()
+            > MAX_SOURCE_BYTES
+        {
+            return Err(bad(
+                "params.trace_sources: with the trace's results, more than 4 MiB of text",
+            ));
+        }
+        let complete = trace.coverage == withsay_tier0::Coverage::Full
+            && !trace.calls.iter().any(|c| c.truncated || c.pending);
         let sha = trace_sha.clone().unwrap_or_default();
         let source = Source {
             harness,
@@ -357,7 +401,24 @@ impl Engine {
         }
 
         // §16.2 step 3b: source grounding, whenever sources are supplied.
-        if let (false, Some(text)) = (sources.is_empty(), p.text.as_deref()) {
+        let docs: Vec<ground::Doc> = sources
+            .iter()
+            .zip(&names)
+            .map(|(s, name)| ground::Doc {
+                name,
+                text: &s.text,
+                origin: ground::Origin::App,
+            })
+            .chain(from_trace.iter().map(|(name, text, cut)| ground::Doc {
+                name,
+                text,
+                origin: ground::Origin::Trace {
+                    conflicts: complete,
+                    cut: *cut,
+                },
+            }))
+            .collect();
+        if let (false, Some(text)) = (docs.is_empty(), p.text.as_deref()) {
             let found = ground::claims(text);
             if found.len() > MAX_CLAIMS {
                 return Err(bad(format!(
@@ -367,14 +428,6 @@ impl Engine {
             if claims_source == "none" && !found.is_empty() {
                 claims_source = "text";
             }
-            let docs: Vec<ground::Doc> = sources
-                .iter()
-                .zip(&names)
-                .map(|(s, name)| ground::Doc {
-                    name,
-                    text: &s.text,
-                })
-                .collect();
             let ix = ground::index(&docs);
             let inputs = ground::inputs(&docs, &config.privacy);
             for g in &found {
@@ -800,11 +853,37 @@ fn plan_json(p: &withsay_strike::Plan) -> Value {
 
 // ---------------------------------------------------------------- `withsay mcp` (§9)
 
+/// §17 G13: `--source NAME=PATH`, read once, within §16.2's limits; anything else is a usage error.
+fn mcp_sources(args: &[String]) -> Result<Vec<(String, String)>, Fail> {
+    if args.len() > MAX_SOURCES {
+        return Err(cmd::usage(format!("--source: more than {MAX_SOURCES}")));
+    }
+    let mut out = Vec::new();
+    for a in args {
+        let Some((name, path)) = a.split_once('=') else {
+            return Err(cmd::usage(format!("--source {a}: expected NAME=PATH")));
+        };
+        if name.is_empty() || name.chars().count() > 128 || path.is_empty() {
+            return Err(cmd::usage(format!(
+                "--source {a}: NAME is 1 to 128 characters"
+            )));
+        }
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| cmd::usage(format!("--source {name}: {path}: {e}")))?;
+        out.push((name.to_string(), text));
+    }
+    if out.iter().map(|s| s.1.len()).sum::<usize>() > MAX_SOURCE_BYTES {
+        return Err(cmd::usage("--source: more than 4 MiB of text"));
+    }
+    Ok(out)
+}
+
 pub fn mcp(
     ctx: &Ctx,
     session: Option<String>,
     read: Vec<String>,
     write: Vec<String>,
+    sources: &[String],
     otel: &otel::Args,
     upstream: Vec<String>,
 ) -> Out {
@@ -821,6 +900,7 @@ pub fn mcp(
         Some(s) => s,
         None => format!("mcp-{}", &sha256_hex(upstream.join("\0").as_bytes())[..16]),
     };
+    let sources = mcp_sources(sources)?;
     let mut engine = Engine::new(ctx)?;
     engine.otel = Sinks::open(otel)?;
     let init = engine.initialised().map(|(dir, _)| dir);
@@ -846,12 +926,24 @@ pub fn mcp(
         history,
         read,
         write,
+        sources,
     };
     let mut witness = |params: Value| -> Result<Value, String> {
         if init.is_none() {
             return Err("not initialised".into());
         }
-        engine.witness(&params).map_err(|e| e.message)
+        // §17 G13: grounding the report's sentences must never cost the report its tier-0 check.
+        engine
+            .witness(&params)
+            .or_else(|e| match params.as_object() {
+                Some(o) if o.contains_key("sources") => {
+                    let mut plain = o.clone();
+                    plain.remove("sources");
+                    plain.remove("text");
+                    engine.witness(&Value::Object(plain)).map_err(|e| e.message)
+                }
+                _ => Err(e.message),
+            })
     };
     let res = withsay_mcp::run(&opts, std::io::stdin(), std::io::stdout(), &mut witness)
         .map_err(|e| Fail(exit::INTERNAL, format!("mcp: {e}")));

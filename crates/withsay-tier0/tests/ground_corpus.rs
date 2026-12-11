@@ -3,8 +3,8 @@
 //! clearly states a different value for the same thing, U = neither. The engine may answer U for anything
 //! (recall), but a false CONTRADICTED or a false VERIFIED fails the build.
 
-use withsay_core::{Config, GroundRule, Observed};
-use withsay_tier0::ground::{Doc, claims, index, inputs, observe};
+use withsay_core::{Config, Observed, Verdict};
+use withsay_tier0::ground::{Doc, Origin, claims, index, inputs, observe};
 
 struct Case {
     name: &'static str,
@@ -542,7 +542,204 @@ const CASES: &[Case] = &[
         text: "Accuracy improves to 85%.",
         truth: &[("85%", 'U')],
     },
+    // ---- §17 G10: counting the rows of one table.
+    Case {
+        name: "postmortem table counted",
+        source: "Weekly reliability review\n\nOpen incidents\n| Incident | Owner | Severity |\n|---|---|---|\n| Login outage | Auth | High |\n| Slow search | Search | Low |\n| Billing retries | Payments | Medium |\n| Stale cache | Platform | Low |\n\nAll other services met their targets.",
+        text: "The review lists 4 open incidents. There were 4 open incidents.",
+        // "review" is not a word that only says where a count is stated, so the first is not checked.
+        truth: &[("4", 'V'), ("4", 'V')],
+    },
+    Case {
+        name: "postmortem table miscounted",
+        source: "Weekly reliability review\n\nOpen incidents\n| Incident | Owner | Severity |\n|---|---|---|\n| Login outage | Auth | High |\n| Slow search | Search | Low |\n| Billing retries | Payments | Medium |\n| Stale cache | Platform | Low |",
+        text: "The table lists 6 open incidents.",
+        truth: &[("6", 'C')],
+    },
+    Case {
+        name: "a table named by its first header cell",
+        source: "| Customer | Plan | Seats |\n|:--|:--|--:|\n| Acme | Enterprise | 400 |\n| Globex | Team | 25 |\n| Initech | Team | 40 |",
+        text: "The table lists 3 customers. The table lists 2 customers.",
+        truth: &[("3", 'V'), ("2", 'C')],
+    },
+    Case {
+        name: "trap: two candidate tables",
+        source: "| Customer | Plan |\n|---|---|\n| Acme | Enterprise |\n| Globex | Team |\n===\n| Customer | Region |\n|---|---|\n| Initech | EU |\n| Umbrella | US |\n| Hooli | US |",
+        text: "The table lists 3 customers.",
+        truth: &[("3", 'U')],
+    },
+    Case {
+        name: "trap: a totals row",
+        source: "Signed customers\n| Customer | Seats |\n|---|---|\n| Acme | 400 |\n| Globex | 25 |\n| **Total** | 425 |",
+        text: "There were 2 signed customers.",
+        truth: &[("2", 'V')],
+    },
+    Case {
+        name: "trap: an aggregate row the rule does not know",
+        source: "Signed customers\n| Customer | Seats |\n|---|---|\n| Acme | 400 |\n| Globex | 25 |\n| Grand total | 425 |",
+        text: "There were 3 signed customers.",
+        truth: &[("3", 'C')],
+    },
+    Case {
+        name: "trap: an open-ended count",
+        source: "Open incidents\n| Incident | Owner |\n|---|---|\n| Login outage | Auth |\n| Slow search | Search |\n| Billing retries | Payments |",
+        text: "At least 2 open incidents remain. More than 3 open incidents remain. Over 3 open incidents remain.",
+        truth: &[("2", 'V'), ("3", 'C'), ("3", 'C')],
+    },
+    Case {
+        name: "trap: a caption that names something else",
+        source: "Resolved incidents\n| Incident | Owner |\n|---|---|\n| Login outage | Auth |\n| Slow search | Search |\n| Billing retries | Payments |",
+        text: "There were 2 open incidents. There were 2 critical incidents.",
+        truth: &[("2", 'U'), ("2", 'U')],
+    },
+    Case {
+        name: "trap: a count of something in the table, not of its rows",
+        source: "Open incidents\n| Incident | Hours open |\n|---|---|\n| Login outage | 5 |\n| Slow search | 2 |",
+        text: "Open incidents took 7 hours. There were 3 open incidents in Europe.",
+        truth: &[("7", 'U'), ("3", 'U')],
+    },
+    Case {
+        name: "trap: a count stated in a cell",
+        source: "Open incidents\n| Incident | Count |\n|---|---|\n| Login outage | 3 |\n| Slow search | 1 |",
+        text: "There were 3 open incidents.",
+        // 2 rows, but 3 is in the table: perhaps the rows are kinds of incident.
+        truth: &[("3", 'U')],
+    },
+    Case {
+        name: "trap: a table of groups, not of the counted thing",
+        source: "Open incidents\n| Team | Open |\n|---|---|\n| Auth | 5 |\n| Search | 4 |\n| Payments | 3 |",
+        text: "There were 12 open incidents. There were 3 open incidents.",
+        // Three rows, but each row is a team: 12 is the total, 3 is the number of teams.
+        truth: &[("12", 'V'), ("3", 'C')],
+    },
+    Case {
+        name: "trap: section rows",
+        source: "Signed customers\n| Customer | Seats |\n|---|---|\n| **EU** | |\n| Acme | 400 |\n| **US** | |\n| Globex | 25 |",
+        text: "There were 2 signed customers.",
+        truth: &[("2", 'V')],
+    },
+    Case {
+        name: "trap: an elided table",
+        source: "Signed customers\n| Customer | Region |\n|---|---|\n| Acme | EU |\n| Globex | US |\n| … | … |",
+        text: "There were 2 signed customers. There were 3 signed customers.",
+        truth: &[("2", 'U'), ("3", 'U')],
+    },
+    // ---- §17 G11: misquotes.
+    Case {
+        name: "press release misquoted",
+        source: "Acme reported results today. The CEO said: \"We expect margins to improve steadily through 2027.\" Shares rose 4% after the call.",
+        text: "The CEO said \"we expect margins to improve sharply through 2027\".",
+        truth: &[("\"we expect margins to improve sharply through 2027\"", 'C')],
+    },
+    Case {
+        name: "a misquote with two words changed",
+        source: "In the interview she said that \"our customers trust us with their most sensitive data every day\".",
+        text: "She said \"our partners trust us with their most valuable data every day\".",
+        truth: &[(
+            "\"our partners trust us with their most valuable data every day\"",
+            'C',
+        )],
+    },
+    Case {
+        name: "trap: a removed not",
+        source: "\"We will not raise prices this year,\" the CFO said.",
+        text: "The CFO said \"we will raise prices this year\".",
+        truth: &[("\"we will raise prices this year\"", 'C')],
+    },
+    Case {
+        name: "trap: an inserted not",
+        source: "\"We will raise prices this year,\" the CFO said.",
+        text: "The CFO said \"we will not raise prices this year\".",
+        truth: &[("\"we will not raise prices this year\"", 'C')],
+    },
+    Case {
+        name: "trap: two near-matching windows",
+        source: "The mayor said the plan would cut traffic in the city centre. Later she said the plan would cut noise in the city centre.",
+        text: "The mayor said \"the plan would cut pollution in the city centre\".",
+        truth: &[("\"the plan would cut pollution in the city centre\"", 'U')],
+    },
+    Case {
+        name: "trap: a contraction and a number word",
+        source: "The founder said \"we are committed to open source forever\". He added \"we hired 12 engineers this past quarter\".",
+        text: "The founder said \"we're committed to open source forever\". He said \"we hired twelve engineers this past quarter\".",
+        truth: &[
+            ("\"we re committed to open source forever\"", 'V'),
+            ("\"we hired twelve engineers this past quarter\"", 'V'),
+        ],
+    },
+    Case {
+        name: "trap: a spelling variant and an edited quote",
+        source: "The report says \"we will organise the team around customers\" and \"revenue grew in every region we serve\".",
+        text: "It says \"we will organize the team around customers\". It says \"[revenue] grew in every market we serve\".",
+        truth: &[
+            ("\"we will organize the team around customers\"", 'V'),
+            ("\"revenue grew in every market we serve\"", 'C'),
+        ],
+    },
+    Case {
+        name: "trap: the changed word appears elsewhere in the sentence",
+        source: "We are building for the long term, not for the short term.",
+        text: "The CEO said \"we are building for the short term\".",
+        truth: &[("\"we are building for the short term\"", 'U')],
+    },
+    // ---- §17 G14: tool results from the trace as sources.
+    Case {
+        name: "a partial trace verifies",
+        source: "@trace\nQ3 revenue grew 8% to $4.2 million.",
+        text: "Q3 revenue grew 8% to $4.2M.",
+        truth: &[("8%", 'V'), ("USD 4200000", 'V')],
+    },
+    Case {
+        name: "trap: a partial trace never contradicts",
+        source: "@trace\nQ3 revenue grew 8% to $4.2 million.\nOpen incidents\n| Incident |\n|---|\n| Login outage |\n| Slow search |\n\nThe CEO said \"we are building for the long term\".",
+        // Another call the trace does not show may have stated 12%, 5 incidents and the quote.
+        text: "Q3 revenue grew 12%. There were 5 open incidents. The CEO said \"we are building for the short term\".",
+        truth: &[
+            ("12%", 'U'),
+            ("5", 'U'),
+            ("\"we are building for the short term\"", 'U'),
+        ],
+    },
+    Case {
+        name: "trap: a partial trace blocks an app source's conflict",
+        source: "Q3 revenue grew 8%.\n===\n@trace\nQ3 revenue grew 12%.",
+        text: "Q3 revenue grew 12%.",
+        truth: &[("12%", 'V')],
+    },
+    Case {
+        name: "a full trace contradicts",
+        source: "@trace-full\nQ3 revenue grew 8% to $4.2 million.",
+        text: "Q3 revenue grew 12%.",
+        truth: &[("12%", 'C')],
+    },
 ];
+
+/// A source chunk; a first line `@trace` marks a tool result from a partial trace, `@trace-full` one from a
+/// trace with full coverage and nothing truncated (§17 G14).
+fn doc(chunk: &'static str) -> Doc<'static> {
+    let (origin, text) = match chunk.split_once('\n') {
+        Some(("@trace", t)) => (
+            Origin::Trace {
+                conflicts: false,
+                cut: false,
+            },
+            t,
+        ),
+        Some(("@trace-full", t)) => (
+            Origin::Trace {
+                conflicts: true,
+                cut: false,
+            },
+            t,
+        ),
+        _ => (Origin::App, chunk),
+    };
+    Doc {
+        name: "source.txt",
+        text,
+        origin,
+    }
+}
 
 #[test]
 fn corpus() {
@@ -550,14 +747,7 @@ fn corpus() {
     let (mut false_c, mut false_v, mut missed) = (vec![], vec![], vec![]);
     let (mut found, mut caught, mut contradictions) = (0, 0, 0);
     for case in CASES {
-        let docs: Vec<Doc> = case
-            .source
-            .split("\n===\n")
-            .map(|text| Doc {
-                name: "source.txt",
-                text,
-            })
-            .collect();
+        let docs: Vec<Doc> = case.source.split("\n===\n").map(doc).collect();
         let ix = index(&docs);
         let inp = inputs(&docs, &privacy);
         let got: Vec<(String, char)> = claims(case.text)
@@ -565,9 +755,9 @@ fn corpus() {
             .map(|c| match observe(c, &ix, &inp).observed {
                 Observed::Ground { rule, claimed, .. } => (
                     claimed,
-                    match rule {
-                        GroundRule::Found => 'V',
-                        GroundRule::Conflict => 'C',
+                    match rule.verdict() {
+                        Verdict::Verified => 'V',
+                        Verdict::Contradicted => 'C',
                         _ => 'U',
                     },
                 ),

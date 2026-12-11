@@ -196,7 +196,7 @@ fn stripped(name: &str) -> &str {
         .map_or(name, |(_, tool)| tool)
 }
 
-fn is_report(call: &Call) -> bool {
+pub fn is_report(call: &Call) -> bool {
     stripped(&call.tool) == REPORT_TOOL
 }
 

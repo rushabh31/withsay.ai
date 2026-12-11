@@ -100,6 +100,17 @@ describe('client against the stub', STUB_ONLY, () => {
     await stub.close();
   });
 
+  test('witness sends trace_sources only when true (frameworks.md §17.2)', async () => {
+    const stub = await StubServer.start({ handlers: { witness: () => CONTRADICTED } });
+    const c = new Client({ endpoint: stub.endpoint });
+    await c.witness({ text: 'Revenue grew 8%.', trace: { calls: [] }, traceSources: true });
+    await c.witness({ text: 'Revenue grew 8%.', trace: { calls: [] }, traceSources: false });
+    assert.equal(stub.requests.at(-2)!.params.trace_sources, true);
+    assert.equal('trace_sources' in stub.requests.at(-1)!.params, false);
+    await c.close();
+    await stub.close();
+  });
+
   test('errata, reasserts, strike, unstrike, trace parse their results', async () => {
     const stub = await StubServer.start({
       handlers: {

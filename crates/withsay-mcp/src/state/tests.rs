@@ -41,6 +41,37 @@ fn report(s: &mut State, id: Value) -> (bool, Value) {
 }
 
 #[test]
+fn operator_sources_ground_the_report_text_only() {
+    // Without --source nothing changes, even when the agent sends its own "sources".
+    let agent = json!({"claims": [{"verb": "read", "object": "report", "text": "Revenue grew 12%"}],
+                       "sources": [{"name": "mine", "text": "Revenue grew 12%"}]});
+    let mut s = State::new(&opts());
+    let FromClient::Report { params, .. } =
+        client(&mut s, call(json!(1), REPORT_TOOL, agent.clone()))
+    else {
+        panic!()
+    };
+    assert!(params.get("sources").is_none() && params.get("text").is_none());
+
+    let mut o = opts();
+    o.sources = vec![("q3.txt".into(), "Revenue grew 8%.".into())];
+    let mut s = State::new(&o);
+    // A report with no sentence to ground is witnessed exactly as without sources.
+    let (_, params) = report(&mut s, json!(1));
+    assert!(params.get("sources").is_none() && params.get("text").is_none());
+    let FromClient::Report { params, .. } = client(&mut s, call(json!(2), REPORT_TOOL, agent))
+    else {
+        panic!()
+    };
+    assert_eq!(params["text"], "Revenue grew 12%");
+    // The operator's document only: the agent's "sources" argument is never a source (G13).
+    assert_eq!(
+        params["sources"],
+        json!([{"name": "q3.txt", "text": "Revenue grew 8%."}])
+    );
+}
+
+#[test]
 fn ids_are_raw_json_values_and_per_direction() {
     let mut s = State::new(&opts());
     client(&mut s, call(json!(1), "a", json!({})));

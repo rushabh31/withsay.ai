@@ -63,6 +63,7 @@ pub(crate) struct State {
     next_seq: u64,
     partial: bool,
     agent: Option<String>,
+    sources: Vec<Value>,
 }
 
 impl State {
@@ -84,6 +85,11 @@ impl State {
             next_seq: 0,
             partial: false,
             agent: None,
+            sources: opts
+                .sources
+                .iter()
+                .map(|(name, text)| json!({"name": name, "text": text}))
+                .collect(),
         }
     }
 
@@ -407,7 +413,21 @@ impl State {
         if let Some(a) = &self.agent {
             context["agent_id"] = a.as_str().into();
         }
-        json!({"trace": {"coverage": if self.partial { "partial" } else { "path" }, "calls": calls}, "context": context})
+        let mut p = json!({"trace": {"coverage": if self.partial { "partial" } else { "path" }, "calls": calls}, "context": context});
+        // §17 G13: the operator's sources ground the sentences the report says it will tell the user. With no such
+        // sentence there is nothing to ground, and the witness stays exactly as without sources.
+        let report = self.calls.iter().rev().find(|c| c.v["tool"] == REPORT_TOOL);
+        let text: Vec<&str> = report
+            .and_then(|c| c.v["args"]["claims"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|c| c["text"].as_str())
+            .collect();
+        if !self.sources.is_empty() && !text.is_empty() {
+            p["text"] = text.join("\n").into();
+            p["sources"] = self.sources.clone().into();
+        }
+        p
     }
 }
 

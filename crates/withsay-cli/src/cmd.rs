@@ -114,9 +114,10 @@ pub fn run(cli: Cli) -> i32 {
             session,
             read,
             write,
+            sources,
             otel,
             upstream,
-        } => crate::engine::mcp(&ctx, session, read, write, &otel, upstream),
+        } => crate::engine::mcp(&ctx, session, read, write, &sources, &otel, upstream),
         Cmd::Watch { session, no_follow } => crate::watch::run(&ctx, session, no_follow),
         Cmd::Export { redact, since, out } => crate::export::run(&ctx, redact, since, out),
     };

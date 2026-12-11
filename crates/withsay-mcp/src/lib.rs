@@ -28,6 +28,9 @@ pub struct Options {
     /// Per-tool effect overrides; `write` wins over `read`.
     pub read: Vec<String>,
     pub write: Vec<String>,
+    /// `--source NAME=PATH` documents, read by the operator before start (§17 G13): `(name, text)`, attached to
+    /// every witness. Never taken from the agent.
+    pub sources: Vec<(String, String)>,
 }
 
 /// Witness params (§5.4) in, witness result out. Err = message for the tool result text.

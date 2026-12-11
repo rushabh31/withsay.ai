@@ -237,7 +237,7 @@ The claim's `object` has `object` (the anchor stems that name what the value is 
 | `rows_conflict` | `CONTRADICTED` | `the table in the supplied source q3-report.txt has 4 rows, not 3` |
 | `misquote` | `CONTRADICTED` | `the supplied source q3-report.txt words this differently (sentence 7)` |
 
-`rows_found` and `rows_conflict` count the data rows of the one Markdown table whose caption names what the count is about; `found` holds the row count for `rows_conflict`. `misquote` means one source sentence matches the quote except for one or two substituted words; its `found` is `null`, so no source text enters the receipt.
+`rows_found` and `rows_conflict` count the data rows of the one Markdown table whose caption names what the count is about; `found` holds the table's row count and `evidence` the `[source, sentence]` of its header line. `misquote` means one source sentence matches the quote except for one or two substituted words; `found` is `null`, so no source text enters the receipt, and `evidence` holds the `[source, sentence]` of that sentence (0-based, as in every `evidence` pair).
 
 An entry of `inputs.sources` may carry `"from": "trace"`: the document is the result of a tool call in the trace the caller supplied, named `trace:<tool>#<i>`. App-supplied documents carry no `from` key. A trace-derived document can support `found` and `rows_found`; it is evidence for `conflict` or `rows_conflict` only when the trace's coverage is full.
 
