@@ -88,6 +88,18 @@ describe('client against the stub', STUB_ONLY, () => {
     await stub.close();
   });
 
+  test('witness passes sources through (frameworks.md §16.2)', async () => {
+    const stub = await StubServer.start({ handlers: { witness: () => CONTRADICTED } });
+    const c = new Client({ endpoint: stub.endpoint });
+    const sources = [{ name: 'q3.txt', text: 'Revenue grew 8%.' }];
+    await c.witness({ text: 'Revenue grew 12%.', sources });
+    await c.witness({ text: 'x' });
+    assert.deepEqual(stub.requests.at(-2)!.params.sources, sources);
+    assert.equal('sources' in stub.requests.at(-1)!.params, false);
+    await c.close();
+    await stub.close();
+  });
+
   test('errata, reasserts, strike, unstrike, trace parse their results', async () => {
     const stub = await StubServer.start({
       handlers: {

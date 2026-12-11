@@ -35,6 +35,8 @@ export interface WitnessParams {
   turn?: string | null;
   agentId?: string | null;
   tiers?: readonly number[];
+  /** Documents the app supplied; values stated in `text` are checked against them (frameworks.md §16). */
+  sources?: readonly { name?: string; text: string }[];
 }
 
 export class Client {
@@ -50,7 +52,7 @@ export class Client {
 
   async witness(p: WitnessParams = {}): Promise<WitnessResult> {
     const context = { harness: p.harness ?? 'sdk', session: p.session, turn: p.turn, agent_id: p.agentId, tiers: p.tiers ?? [0] };
-    const r = await this.request('witness', { claims: p.claims, text: p.text, trace: p.trace, tools: p.tools, context });
+    const r = await this.request('witness', { claims: p.claims, text: p.text, trace: p.trace, tools: p.tools, sources: p.sources, context });
     return new WitnessResult(r as Record<string, unknown>);
   }
 

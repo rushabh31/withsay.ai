@@ -73,6 +73,16 @@ def test_request_shape(stub: StubServer) -> None:
     assert stub.ops("witness")[0]["context"]["harness"] == "langchain"
 
 
+def test_sources_passed_through(stub: StubServer) -> None:
+    """frameworks.md §16.2: `sources` goes to the daemon unchanged; omitted, it is not sent."""
+    docs = [{"name": "q3.txt", "text": "Revenue grew 8%."}]
+    with Client(stub.endpoint) as c:
+        c.witness(text="Revenue grew 12%.", sources=docs)
+        c.witness(text="x")
+    assert stub.requests[0]["params"]["sources"] == docs
+    assert "sources" not in stub.requests[1]["params"]
+
+
 def test_other_ops(stub: StubServer) -> None:
     stub.on("strike", {"erratum_id": "E-0003", "applied": False, "plans": [], "locations": [], "receipt": None})
     stub.on("trace", {"occurrences": [{"path": "MEMORY.md"}], "editable": 1})
