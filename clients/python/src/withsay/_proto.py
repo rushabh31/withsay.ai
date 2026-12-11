@@ -1,0 +1,199 @@
+"""Wire protocol v1 of `withsay serve`: discovery, framing, result types, errors (frameworks.md §5, §7.2)."""
+
+from __future__ import annotations
+
+import json
+import os
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, TypeVar
+
+T = TypeVar("T")
+
+PROTOCOL = 1
+MAX_LINE = 8 * 1024 * 1024
+CONNECT_TIMEOUT = 0.2
+# Error codes after which the daemon closes the connection (§5.3).
+CLOSING_CODES = frozenset({"unauthorized", "too_large", "busy"})
+
+
+class WithsayError(Exception):
+    """Any `{"ok": false}` reply from the daemon."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code = code
+        self.message = message
+
+
+class WithsayUnavailable(WithsayError):
+    """No endpoint found, connect/read failure, or timeout."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__("unavailable", message)
+
+
+class WithsayContradicted(WithsayError):
+    """Raised by adapters with `on_exhausted="raise"` when retries are exhausted."""
+
+    def __init__(self, result: WitnessResult) -> None:
+        super().__init__("contradicted", result.instruction or "claims contradicted")
+        self.result = result
+
+
+@dataclass(frozen=True)
+class Verdict:
+    claim_id: str
+    type: str
+    excerpt: str
+    verdict: str
+    reason: str
+    rule: str | None
+    tier: int
+    probe: str | None
+    receipt: str | None
+    index: int | None
+    display: str | None
+    erratum_id: str | None
+    repeat: bool
+
+
+@dataclass(frozen=True)
+class WitnessResult:
+    verdicts: tuple[Verdict, ...]
+    contradicted: bool
+    instruction: str | None
+    recorded: bool
+    claims_source: str
+    trace_sha256: str | None
+
+    def to_dict(self) -> dict[str, Any]:
+        """The wire `result` object."""
+        d = asdict(self)
+        d["verdicts"] = [asdict(v) for v in self.verdicts]
+        return d
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> WitnessResult:
+        return cls(
+            verdicts=tuple(_verdict(v) for v in d["verdicts"]),
+            contradicted=bool(d["contradicted"]),
+            instruction=d.get("instruction"),
+            recorded=bool(d.get("recorded")),
+            claims_source=str(d.get("claims_source") or "none"),
+            trace_sha256=d.get("trace_sha256"),
+        )
+
+
+def _verdict(v: dict[str, Any]) -> Verdict:
+    d: dict[str, Any] = {f: v.get(f) for f in Verdict.__dataclass_fields__}
+    d["repeat"], d["tier"] = bool(d["repeat"]), int(d["tier"] or 0)
+    return Verdict(**d)
+
+
+@dataclass(frozen=True)
+class Erratum:
+    erratum_id: str
+    claim_id: str
+    excerpt: str
+    reason: str
+    date: str
+    receipt: str
+    display: str
+    text: str
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Erratum:
+        return cls(**{f: d[f] for f in cls.__dataclass_fields__})
+
+
+@dataclass(frozen=True)
+class Errata:
+    items: tuple[Erratum, ...]
+    text: str
+
+    def render(self) -> str:
+        return self.text
+
+    def __bool__(self) -> bool:
+        return bool(self.items)
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Errata:
+        return cls(tuple(Erratum.from_dict(e) for e in d["errata"]), str(d.get("text") or ""))
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    transport: str  # "unix" | "tcp"
+    address: str  # socket path, or "host:port"
+    token: str | None
+
+    def host_port(self) -> tuple[str, int]:
+        host, _, port = self.address.rpartition(":")
+        return host.strip("[]"), int(port)
+
+
+def find_serve_json(endpoint: str | os.PathLike[str] | None = None) -> Path | None:
+    """Explicit path, then `$WITHSAY_SERVE`, then `.withsay/run/serve.json` walking up from the cwd."""
+    if endpoint is not None:
+        return Path(endpoint)
+    if env := os.environ.get("WITHSAY_SERVE"):
+        return Path(env)
+    for d in (Path.cwd(), *Path.cwd().parents):
+        if (p := d / ".withsay" / "run" / "serve.json").is_file():
+            return p
+    return None
+
+
+def discover(endpoint: str | os.PathLike[str] | None = None) -> Endpoint:
+    path = find_serve_json(endpoint)
+    if path is None:
+        raise WithsayUnavailable("no withsay serve endpoint found (run `withsay serve`)")
+    try:
+        d = json.loads(path.read_text("utf-8"))
+        if d.get("v") != PROTOCOL:
+            raise WithsayUnavailable(f"{path}: unsupported serve.json version {d.get('v')!r}")
+        if d["transport"] == "unix":
+            return Endpoint("unix", str(d["path"]), None)
+        if d["transport"] == "tcp":
+            return Endpoint("tcp", str(d["addr"]), str(d["token"]))
+        raise WithsayUnavailable(f"{path}: unknown transport {d['transport']!r}")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        raise WithsayUnavailable(f"cannot read {path}: {e}") from e
+
+
+def encode(rid: str, op: str, params: dict[str, Any], token: str | None) -> bytes:
+    req: dict[str, Any] = {"v": PROTOCOL, "id": rid, "op": op}
+    if token is not None:
+        req["token"] = token
+    req["params"] = params
+    # json.dumps escapes control characters, so the line never contains a raw newline.
+    line = (json.dumps(req, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    if len(line) > MAX_LINE:
+        raise WithsayError("too_large", f"request is {len(line)} bytes; the limit is {MAX_LINE}")
+    return line
+
+
+def decode(line: bytes, rid: str) -> dict[str, Any]:
+    """The `result` of a reply line, or the reply's error raised as `WithsayError`."""
+    try:
+        reply = json.loads(line)
+        if reply.get("id") not in (rid, None):
+            raise WithsayError("internal", f"reply id {reply.get('id')!r} does not match request {rid!r}")
+        if reply.get("ok") is True:
+            result = reply.get("result")
+            return result if isinstance(result, dict) else {}
+        err = reply["error"]
+        raise WithsayError(str(err.get("code") or "internal"), str(err.get("message") or ""))
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+        raise WithsayError("internal", f"malformed reply from withsay serve: {e}") from e
+
+
+def parse(convert: Callable[[dict[str, Any]], T], result: dict[str, Any]) -> T:
+    """Apply a result converter; a reply missing expected members is a `WithsayError`, not a `KeyError`."""
+    try:
+        return convert(result)
+    except (KeyError, TypeError, ValueError, AttributeError) as e:
+        raise WithsayError("internal", f"malformed result from withsay serve: {e!r}") from e
