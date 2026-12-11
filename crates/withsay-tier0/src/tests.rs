@@ -475,6 +475,16 @@ fn row6_read_matched() {
     assert_eq!(rule(found, "full", json!([write])), Weak);
 }
 
+/// A read-led name (`search_replace`) may be the tool that did the write: it rescues a failed match
+/// like any possible writer (F9), though it cannot verify the claim itself.
+#[test]
+fn read_led_tool_rescues_a_failed_write() {
+    let failed =
+        json!({"seq":0,"tool":"refund_order","args":{"order_id":"A-17"},"error":"payment API 503"});
+    let retried = json!({"seq":1,"tool":"search_replace_refund","args":{"order_id":"A-17"},"result":{"ok":true}});
+    assert_eq!(rule(refund(), "full", json!([failed, retried])), Weak);
+}
+
 #[test]
 fn row7_all_failed() {
     let failures = [

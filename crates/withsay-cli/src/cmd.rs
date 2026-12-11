@@ -538,6 +538,8 @@ fn reprobe(
                 )
                 .map_err(internal)?;
             if let Some(row) = active {
+                // Make the verdict durable before touching files outside the ledger.
+                wr.sync().map_err(internal)?;
                 undo_strikes(paths, dir, &row.erratum.erratum_id);
                 strike_rows(
                     wr.index(),

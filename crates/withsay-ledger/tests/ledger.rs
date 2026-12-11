@@ -632,3 +632,56 @@ fn index_catches_up_or_rebuilds_from_the_log() {
     assert_eq!(l.size(), 3);
     assert_eq!(l.index().claim(&c.id).unwrap().unwrap().index, 2);
 }
+
+/// A crash before fsync loses the batch's tail: reopen rebuilds, a kept occurrence of the lost
+/// claim does not block it, and the ledger takes new appends and still verifies.
+#[test]
+fn lost_unsynced_batch_reopens_appends_and_verifies() {
+    let (_t, dir) = setup();
+    let s = signer();
+    populate(&dir, &s);
+    let log = dir.join("log/entries.jsonl");
+    let synced = fs::read(&log).unwrap();
+    let lost = claim("01JF3M8Q2TLLLLLLLLLLLLLLLL", None, "lost");
+    {
+        let mut l = Ledger::open(&dir).unwrap();
+        let mut w = l.writer(&s, WAIT).unwrap();
+        w.append(&verdict(&lost, Verdict::Verified)).unwrap();
+        let occ = w
+            .index()
+            .put_occurrences(
+                &lost.id,
+                &[Occurrence {
+                    id: None,
+                    claim_id: lost.id.clone(),
+                    artifact_kind: ArtifactKind::Memory,
+                    locator: "MEMORY.md".into(),
+                    byte_start: None,
+                    byte_end: None,
+                    similarity: 1.0,
+                    stage: Stage::Exact,
+                    first_seen: "2026-12-10T09:14:02Z".into(),
+                    derived_from: None,
+                }],
+            )
+            .unwrap();
+        w.index()
+            .set_strike("E-0002", occ[0].id.unwrap(), StrikeState::Proposed)
+            .unwrap();
+    }
+    fs::write(&log, &synced).unwrap();
+    let mut l = Ledger::open(&dir).unwrap();
+    assert_eq!(l.size(), 2);
+    assert!(l.index().claim(&lost.id).unwrap().is_none());
+    assert!(l.index().strikes("E-0002").unwrap().is_empty());
+    let next = claim("01JF3M8Q2TNNNNNNNNNNNNNNNN", None, "next");
+    let mut w = l.writer(&s, WAIT).unwrap();
+    assert_eq!(
+        w.append(&verdict(&next, Verdict::Verified)).unwrap().index,
+        2
+    );
+    w.checkpoint(CFG).unwrap();
+    drop(w);
+    drop(l);
+    assert!(ok(&dir, &[s.public()]));
+}

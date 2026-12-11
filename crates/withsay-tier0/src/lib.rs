@@ -669,8 +669,12 @@ fn rows(claim: &Claim, calls: &[Seen], coverage: Coverage, from_text: bool) -> D
     };
     // F9(e): another fitting call, before or after, may have done the work. Only a raised
     // error rules a call out; `good` never holds for a call in M.
+    // A read-led name (`search_replace`) may be the writer, so it rescues a write claim too.
     let rescued = |good: &dyn Fn(&Seen) -> bool| {
-        tool.is_none() && calls.iter().any(|c| fits(c.effect) && !c.failed && good(c))
+        tool.is_none()
+            && calls
+                .iter()
+                .any(|c| (fits(c.effect) || (write && c.guessed)) && !c.failed && good(c))
     };
 
     // Rows 5-6.

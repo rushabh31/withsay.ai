@@ -297,10 +297,12 @@ impl Index {
             f.read_exact(&mut byte).map_err(io)?;
             Ok(byte[0] == b'\n')
         };
+        let mut rebuilt = false;
         let start = match done {
             Some(b) if b == len => return Ok(tx.commit()?),
             Some(b) if b < len && at_line_start(b)? => b,
             _ => {
+                rebuilt = true;
                 tx.execute_batch(
                     // occurrence rows reference claim ids that are re-inserted below (FKs are on in bundled SQLite).
                     "PRAGMA defer_foreign_keys = ON;
@@ -317,6 +319,17 @@ impl Index {
         let lines = tail[..complete].split_inclusive(|&b| b == b'\n');
         for (idx, line) in (size_of(&tx)?..).zip(lines) {
             ingest(&tx, idx, &line[..line.len() - 1])?;
+        }
+        if rebuilt {
+            // A log cut short (crash before fsync) loses claims; their derived rows go with them.
+            tx.execute_batch(
+                "CREATE TEMP TABLE IF NOT EXISTS lost AS SELECT id FROM occurrence WHERE 0;
+                 DELETE FROM lost;
+                 INSERT INTO lost SELECT id FROM occurrence WHERE claim_id NOT IN (SELECT id FROM claim);
+                 DELETE FROM strike WHERE occurrence_id IN (SELECT id FROM lost);
+                 UPDATE occurrence SET derived_from = NULL WHERE derived_from IN (SELECT id FROM lost);
+                 DELETE FROM occurrence WHERE id IN (SELECT id FROM lost);",
+            )?;
         }
         set_meta(&tx, "log_bytes", &(start + complete as u64).to_string())?;
         Ok(tx.commit()?)
