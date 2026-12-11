@@ -68,11 +68,14 @@ class WitnessResult:
     recorded: bool
     claims_source: str
     trace_sha256: str | None
+    otel: dict[str, Any] | None = None  # set only when the trace was an OTLP document (frameworks.md §14.2)
 
     def to_dict(self) -> dict[str, Any]:
         """The wire `result` object."""
         d = asdict(self)
         d["verdicts"] = [asdict(v) for v in self.verdicts]
+        if d["otel"] is None:
+            del d["otel"]
         return d
 
     @classmethod
@@ -84,6 +87,7 @@ class WitnessResult:
             recorded=bool(d.get("recorded")),
             claims_source=str(d.get("claims_source") or "none"),
             trace_sha256=d.get("trace_sha256"),
+            otel=d.get("otel"),
         )
 
 

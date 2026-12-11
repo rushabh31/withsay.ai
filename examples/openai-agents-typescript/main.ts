@@ -15,7 +15,7 @@ import { Daemon, RecordingClient } from 'withsay/testing';
 import { z } from 'zod';
 
 const REAL = process.env.WITHSAY_EXAMPLE_REAL === '1';
-const BIN = process.env.WITHSAY_BIN || resolve(dirname(fileURLToPath(import.meta.url)), '../../target/orch/debug/withsay');
+const BIN = process.env.WITHSAY_BIN || resolve(dirname(fileURLToPath(import.meta.url)), '../../target/debug/withsay');
 setTracingDisabled(true); // no trace export, offline or real
 
 const ORDERS: Record<string, { status: string; total: number; card: string }> = {

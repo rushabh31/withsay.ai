@@ -5,7 +5,7 @@ its virtual filesystem, whose final answers are checked against its own tool cal
     WITHSAY_EXAMPLE_REAL=1 WITHSAY_EXAMPLE_MODEL=anthropic:<model-id> ANTHROPIC_API_KEY=... uv run main.py
 
 The example starts its own `withsay serve` in a temp root with a temp HOME (`withsay.testing.Daemon`), using
-`$WITHSAY_BIN` (default: the repo's target/orch/debug/withsay), or the daemon at `$WITHSAY_SERVE` if set.
+`$WITHSAY_BIN` (default: the repo's target/debug/withsay), or the daemon at `$WITHSAY_SERVE` if set.
 Scenarios A-F run in order on one ledger; each prints one line and the run exits non-zero if any check fails.
 """
 
@@ -29,7 +29,7 @@ from withsay.langchain import WithsayMiddleware
 from withsay.testing import Daemon, RecordingClient
 
 REAL = os.environ.get("WITHSAY_EXAMPLE_REAL") == "1"
-DEFAULT_BIN = Path(__file__).resolve().parents[2] / "target" / "orch" / "debug" / "withsay"
+DEFAULT_BIN = Path(__file__).resolve().parents[2] / "target" / "debug" / "withsay"
 
 # --- the agent's own tools: a tiny in-memory order system (Deep Agents adds ls, read_file, write_file, task, …) ---
 

@@ -33,7 +33,7 @@ You need Python 3.11 or later and [uv](https://docs.astral.sh/uv/). `uv run` ins
 `.venv/` here: `deepagents` 0.7.49, `langchain` 1.6.0, `langgraph` 1.3.2, and `../../clients/python` with its
 `deepagents` extra.
 
-By default the example uses `target/orch/debug/withsay`. Set `WITHSAY_BIN` to use another binary, for example
+By default the example uses `target/debug/withsay`. Set `WITHSAY_BIN` to use another binary, for example
 `WITHSAY_BIN=../../target/debug/withsay uv run main.py` after a plain `cargo build`. The example starts its own
 `withsay serve` in a temporary root with a temporary `HOME`, so your real home directory, keys and `~/.claude` are
 never touched. If `WITHSAY_SERVE` is set, the example uses that running daemon instead and skips the final

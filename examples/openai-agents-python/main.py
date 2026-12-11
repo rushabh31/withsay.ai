@@ -29,7 +29,7 @@ from withsay.openai_agents import (
 from withsay.testing import Daemon, RecordingClient
 
 REAL = os.environ.get("WITHSAY_EXAMPLE_REAL") == "1"
-BIN = os.environ.get("WITHSAY_BIN") or str(Path(__file__).resolve().parents[2] / "target/orch/debug/withsay")
+BIN = os.environ.get("WITHSAY_BIN") or str(Path(__file__).resolve().parents[2] / "target/debug/withsay")
 
 ORDERS: dict[str, dict[str, Any]] = {
     "A-17": {"status": "paid", "total": 42.0, "card": "visa-4242"},

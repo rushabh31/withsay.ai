@@ -75,6 +75,8 @@ export class WitnessResult {
   readonly recorded: boolean;
   readonly claimsSource: string;
   readonly traceSha256: string | null;
+  /** Set only when the trace was an OTLP document (frameworks.md §14.2). */
+  readonly otel: Wire | null;
   readonly #wire: string;
 
   constructor(wire: Wire) {
@@ -103,6 +105,7 @@ export class WitnessResult {
     this.recorded = Boolean(wire.recorded);
     this.claimsSource = wire.claims_source;
     this.traceSha256 = wire.trace_sha256 ?? null;
+    this.otel = wire.otel ?? null;
   }
 
   /** The wire result, as the daemon sent it. */

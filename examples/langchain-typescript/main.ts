@@ -5,7 +5,7 @@
 //   WITHSAY_EXAMPLE_REAL=1 WITHSAY_EXAMPLE_MODEL=anthropic:<model-id> ANTHROPIC_API_KEY=... npm start
 //
 // The example starts its own `withsay serve` in a temp root with a temp HOME (`Daemon` from withsay/testing), using
-// $WITHSAY_BIN (default: the repo's target/orch/debug/withsay), or the daemon at $WITHSAY_SERVE if set.
+// $WITHSAY_BIN (default: the repo's target/debug/withsay), or the daemon at $WITHSAY_SERVE if set.
 // Scenarios A-F run in order on one ledger; each prints one line and the run exits non-zero if any check fails.
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -26,7 +26,7 @@ import type { ChatResult } from '@langchain/core/outputs';
 import type { WitnessResult } from 'withsay';
 
 const REAL = process.env.WITHSAY_EXAMPLE_REAL === '1';
-const DEFAULT_BIN = fileURLToPath(new URL('../../target/orch/debug/withsay', import.meta.url));
+const DEFAULT_BIN = fileURLToPath(new URL('../../target/debug/withsay', import.meta.url));
 
 // --- the agent's tools: a tiny in-memory order system -----------------------------------------------------
 

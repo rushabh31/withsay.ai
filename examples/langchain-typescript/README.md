@@ -40,7 +40,7 @@ The client then uses this directory's `langchain`, not the dev copy in `clients/
 is taken from `clients/typescript/dist`, so build the client (`npm run build` there) before installing, and run
 `npm install` again after you change it.
 
-By default the example uses `target/orch/debug/withsay`. Set `WITHSAY_BIN` to use another binary, for example
+By default the example uses `target/debug/withsay`. Set `WITHSAY_BIN` to use another binary, for example
 `WITHSAY_BIN=../../target/debug/withsay npm start` after a plain `cargo build`. The example starts its own
 `withsay serve` in a temporary root with a temporary `HOME`, so your real home directory, keys and `~/.claude` are
 never touched. If `WITHSAY_SERVE` is set, the example uses that running daemon instead and skips the final

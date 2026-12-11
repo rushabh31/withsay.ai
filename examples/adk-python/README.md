@@ -28,7 +28,7 @@ uv run main.py
 You need Python 3.11 or later and [uv](https://docs.astral.sh/uv/). `uv run` installs the locked dependencies into
 `.venv/` here: `google-adk` 2.16.x and `../../clients/python` with its `adk` extra.
 
-By default the example uses `target/orch/debug/withsay`. Set `WITHSAY_BIN` to use another binary, for example
+By default the example uses `target/debug/withsay`. Set `WITHSAY_BIN` to use another binary, for example
 `WITHSAY_BIN=../../target/debug/withsay uv run main.py` after a plain `cargo build`. The example starts
 its own `withsay serve` in a temporary root with a temporary `HOME`, so your real home directory, keys and
 `~/.claude` are never touched. If `WITHSAY_SERVE` is set, the example uses that running daemon instead and skips the

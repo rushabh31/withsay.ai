@@ -5,7 +5,7 @@ checked against its own tool calls.
     WITHSAY_EXAMPLE_REAL=1 GOOGLE_API_KEY=... uv run main.py   # real Gemini; prints verdicts, asserts nothing
 
 The example starts its own `withsay serve` in a temp root with a temp HOME (`withsay.testing.Daemon`), using
-`$WITHSAY_BIN` (default: the repo's target/orch/debug/withsay), or the daemon at `$WITHSAY_SERVE` if set.
+`$WITHSAY_BIN` (default: the repo's target/debug/withsay), or the daemon at `$WITHSAY_SERVE` if set.
 Scenarios A-F run in order on one ledger; each prints one line and the run exits non-zero if any check fails.
 """
 
@@ -36,7 +36,7 @@ warnings.filterwarnings("ignore")  # ADK's experimental-feature warnings would b
 logging.getLogger("google_adk.google.adk.telemetry").setLevel(logging.ERROR)  # scripted responses carry no token usage
 
 REAL = os.environ.get("WITHSAY_EXAMPLE_REAL") == "1"
-DEFAULT_BIN = Path(__file__).resolve().parents[2] / "target" / "orch" / "debug" / "withsay"
+DEFAULT_BIN = Path(__file__).resolve().parents[2] / "target" / "debug" / "withsay"
 APP = "order_support"
 
 # --- the agent's tools: a tiny in-memory order system -----------------------------------------------------

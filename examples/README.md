@@ -24,6 +24,8 @@ export WITHSAY_BIN=$PWD/target/debug/withsay
 | [`openai-agents-python/`](openai-agents-python/) | OpenAI Agents SDK: `withsay_guardrail()`, `with_errata()` and `run_verified()` with a scripted model | `uv run main.py` |
 | [`openai-agents-typescript/`](openai-agents-typescript/) | OpenAI Agents JS: `withsayGuardrail()`, `withErrata()` and `runVerified()` with a scripted model | `npm ci && npm start` |
 | [`adk-python/`](adk-python/) | Google ADK `WithsayPlugin` with a scripted `BaseLlm` | `uv run main.py` |
+| [`otel-python/`](otel-python/) | OpenTelemetry GenAI: claims checked against OTLP/JSON `execute_tool` spans (built in code, plus a real pydantic-ai export), and `serve --otel-file` emitting one `withsay.witness` span per call | `uv run main.py` |
+| [`mem0-python/`](mem0-python/) | `Mem0Connector` on an in-file fake of `mem0.Memory`: strike a memory that repeats an erratum, refuse its write-back, undo after a VERIFIED re-run | `uv run main.py` |
 
 ## Scenarios
 
@@ -40,6 +42,15 @@ Each framework example prints one line per scenario, `<letter> <name> … <verdi
 
 Exceptions: `cli` shows the coding flow instead. `mcp` shows A, C and D, and B as `UNVERIFIABLE incomplete`. The
 OpenAI Agents examples omit F, because that adapter cannot stop a tool before it runs.
+
+`otel-python` and `mem0-python` have no agent loop and print their own lettered lines. `otel-python` checks
+OTLP/JSON spans: a true success is VERIFIED. A read-only trace with a refund claim is UNVERIFIABLE `incomplete`
+without a coverage vouch, because an export cannot prove it holds every call, and CONTRADICTED `read_only` with
+`"coverage": "full"`. A failed tool span with `"coverage": "path"` is CONTRADICTED `all_failed`, both in spans built
+in code and in a real pydantic-ai export. The emitted spans are checked last. `mem0-python` plants a `read_only`
+erratum and strikes the memory that repeats it. It then refuses the claim's write-back and restores the memory
+byte-identical after a VERIFIED re-run withdraws the erratum. A memory restating an UNVERIFIABLE claim is never
+struck.
 
 ## Options every example honours
 

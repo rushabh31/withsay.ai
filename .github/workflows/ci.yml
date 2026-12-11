@@ -153,6 +153,8 @@ jobs:
           - openai-agents-python
           - openai-agents-typescript
           - adk-python
+          - otel-python
+          - mem0-python
     steps:
       - shell: bash
         run: echo "WITHSAY_HOME=$RUNNER_TEMP/withsay-home" >> "$GITHUB_ENV"

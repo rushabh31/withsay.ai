@@ -227,9 +227,17 @@ class Daemon:
     daemon is used and nothing is started.
     """
 
-    def __init__(self, bin: str | os.PathLike[str] | None = None, *, tcp: bool = False, timeout: float = 10.0):
+    def __init__(
+        self,
+        bin: str | os.PathLike[str] | None = None,
+        *,
+        tcp: bool = False,
+        timeout: float = 10.0,
+        serve_args: tuple[str, ...] = (),
+    ):
         self.bin = bin
         self.tcp = tcp
+        self.serve_args = serve_args  # extra `withsay serve` flags, e.g. ("--otel-file", path)
         self.timeout = timeout
         self.endpoint: Path | None = None
         self.root: Path | None = None
@@ -260,7 +268,8 @@ class Daemon:
         )  # fmt: skip
         self.bin = binary
         self.run("init", "--harness", "none", check=True)
-        serve = [str(binary), "--root", str(self.root), "serve", *(["--tcp", "127.0.0.1:0"] if self.tcp else [])]
+        tcp = ["--tcp", "127.0.0.1:0"] if self.tcp else []
+        serve = [str(binary), "--root", str(self.root), "serve", *tcp, *self.serve_args]
         with open(t / "serve.log", "wb") as log:
             self._proc = subprocess.Popen(serve, env=self.env, cwd=self.root, stdin=subprocess.DEVNULL,
                                           stdout=subprocess.DEVNULL, stderr=log)  # fmt: skip

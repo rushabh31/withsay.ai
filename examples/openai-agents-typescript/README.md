@@ -14,7 +14,7 @@ npm start
 installed as a copy, not a symlink (`install-links=true` in `.npmrc`), so it uses this directory's `@openai/agents`.
 It needs `../../clients/typescript/dist` to be built.
 
-The binary comes from `WITHSAY_BIN` (default `../../target/orch/debug/withsay`; the example does not build it). The
+The binary comes from `WITHSAY_BIN` (default `../../target/debug/withsay`; the example does not build it). The
 example starts its own `withsay serve` in a temp root with a temp `HOME`, `WITHSAY_HOME` and `WITHSAY_ROOT`, and
 removes it on exit. Set `WITHSAY_SERVE=<path to serve.json>` to use a daemon that is already running.
 

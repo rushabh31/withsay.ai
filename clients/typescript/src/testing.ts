@@ -143,7 +143,7 @@ export class StubServer {
 export class Daemon {
   private constructor(readonly root: string, readonly env: NodeJS.ProcessEnv, readonly endpoint: string, readonly child: ChildProcess) {}
 
-  static async start(opts: { bin?: string; timeoutMs?: number } = {}): Promise<Daemon> {
+  static async start(opts: { bin?: string; timeoutMs?: number; serveArgs?: readonly string[] } = {}): Promise<Daemon> {
     const bin = opts.bin ?? process.env.WITHSAY_BIN;
     if (!bin) throw new Error('withsay: set WITHSAY_BIN to a built withsay binary');
     // Short names: the socket path must stay under 100 bytes.
@@ -173,7 +173,7 @@ export class Daemon {
       rmSync(root, { recursive: true, force: true });
       throw new Error(`withsay init failed (${init.status}): ${init.stderr}`);
     }
-    const child = spawn(bin, ['serve'], { cwd: work, env, stdio: ['ignore', 'ignore', 'pipe'] });
+    const child = spawn(bin, ['serve', ...(opts.serveArgs ?? [])], { cwd: work, env, stdio: ['ignore', 'ignore', 'pipe'] });
     let stderr = '';
     child.stderr!.on('data', (d) => (stderr += d));
     const endpoint = join(work, '.withsay', 'run', 'serve.json');
