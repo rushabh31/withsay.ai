@@ -37,6 +37,8 @@ export interface WitnessParams {
   tiers?: readonly number[];
   /** Documents the app supplied; values stated in `text` are checked against them (frameworks.md §16). */
   sources?: readonly { name?: string; text: string }[];
+  /** The trace's string tool results are sources too; they verify a value but contradict one only when the trace is complete (frameworks.md §17 G14). */
+  traceSources?: boolean;
 }
 
 export class Client {
@@ -52,7 +54,7 @@ export class Client {
 
   async witness(p: WitnessParams = {}): Promise<WitnessResult> {
     const context = { harness: p.harness ?? 'sdk', session: p.session, turn: p.turn, agent_id: p.agentId, tiers: p.tiers ?? [0] };
-    const r = await this.request('witness', { claims: p.claims, text: p.text, trace: p.trace, tools: p.tools, sources: p.sources, context });
+    const r = await this.request('witness', { claims: p.claims, text: p.text, trace: p.trace, tools: p.tools, sources: p.sources, trace_sources: p.traceSources || undefined, context });
     return new WitnessResult(r as Record<string, unknown>);
   }
 

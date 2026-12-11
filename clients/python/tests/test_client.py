@@ -83,6 +83,15 @@ def test_sources_passed_through(stub: StubServer) -> None:
     assert "sources" not in stub.requests[1]["params"]
 
 
+def test_trace_sources_sent_only_when_true(stub: StubServer) -> None:
+    """frameworks.md §17.2: `trace_sources` is sent only when true."""
+    with Client(stub.endpoint) as c:
+        c.witness(text="Revenue grew 8%.", trace={"calls": []}, trace_sources=True)
+        c.witness(text="Revenue grew 8%.", trace={"calls": []})
+    assert stub.requests[0]["params"]["trace_sources"] is True
+    assert "trace_sources" not in stub.requests[1]["params"]
+
+
 def test_other_ops(stub: StubServer) -> None:
     stub.on("strike", {"erratum_id": "E-0003", "applied": False, "plans": [], "locations": [], "receipt": None})
     stub.on("trace", {"occurrences": [{"path": "MEMORY.md"}], "editable": 1})

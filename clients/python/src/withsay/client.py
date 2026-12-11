@@ -64,9 +64,12 @@ def _witness(
     agent_id: str | None,
     tiers: tuple[int, ...],
     sources: list[dict[str, str]] | None = None,
+    trace_sources: bool = False,
 ) -> _Req[WitnessResult]:
     pairs = (("claims", claims), ("text", text), ("trace", trace), ("tools", tools), ("sources", sources))
     params: dict[str, Any] = {k: v for k, v in pairs if v is not None}
+    if trace_sources:
+        params["trace_sources"] = True
     ctx = {"harness": harness, "session": session, "turn": turn, "agent_id": agent_id}
     params["context"] = {k: v for k, v in ctx.items() if v is not None} | {"tiers": list(tiers)}
     return _Req("witness", params, WitnessResult.from_dict)
@@ -113,10 +116,14 @@ class Client:
         agent_id: str | None = None,
         tiers: tuple[int, ...] = (0,),
         sources: list[dict[str, str]] | None = None,
+        trace_sources: bool = False,
     ) -> WitnessResult:
         """`sources`: documents the app supplied, `[{"name": ..., "text": ...}]`; values stated in `text` are
-        checked against them (frameworks.md §16)."""
-        return self._do(_witness(claims, text, trace, tools, harness, session, turn, agent_id, tiers, sources))
+        checked against them (frameworks.md §16). `trace_sources`: the trace's string tool results are sources too;
+        they verify a value but contradict one only when the trace is complete (frameworks.md §17 G14)."""
+        return self._do(
+            _witness(claims, text, trace, tools, harness, session, turn, agent_id, tiers, sources, trace_sources)
+        )
 
     def errata(self, session: str | None = None, *, snapshot: bool = False) -> Errata:
         return self._do(_Req("errata", {"session": session, "snapshot": snapshot}, Errata.from_dict))
@@ -244,9 +251,12 @@ class AsyncClient:
         agent_id: str | None = None,
         tiers: tuple[int, ...] = (0,),
         sources: list[dict[str, str]] | None = None,
+        trace_sources: bool = False,
     ) -> WitnessResult:
         """As `Client.witness`."""
-        return await self._do(_witness(claims, text, trace, tools, harness, session, turn, agent_id, tiers, sources))
+        return await self._do(
+            _witness(claims, text, trace, tools, harness, session, turn, agent_id, tiers, sources, trace_sources)
+        )
 
     async def errata(self, session: str | None = None, *, snapshot: bool = False) -> Errata:
         return await self._do(_Req("errata", {"session": session, "snapshot": snapshot}, Errata.from_dict))
